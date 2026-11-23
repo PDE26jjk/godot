@@ -34,6 +34,7 @@
 #include "core/io/dir_access.h"
 #include "core/io/file_access_compressed.h"
 #include "core/io/missing_resource.h"
+#include "core/io/resource_load_change_guard.h"
 #include "core/object/class_db.h"
 #include "core/object/script_language.h"
 #include "core/version.h"
@@ -683,6 +684,7 @@ Error ResourceLoaderBinary::load() {
 		String t = get_unicode_string();
 
 		Ref<Resource> res;
+		ResourceLoadChangeGuard change_guard;
 		Resource *r = nullptr;
 
 		Ref<MissingResource> missing_resource;
@@ -690,12 +692,16 @@ Error ResourceLoaderBinary::load() {
 		if (main) {
 			res = ResourceLoader::get_resource_ref_override(local_path);
 			r = res.ptr();
+			if (r) {
+				change_guard.begin(res);
+			}
 		}
 		if (!r) {
 			if (cache_mode == ResourceFormatLoader::CACHE_MODE_REPLACE && ResourceCache::has(path)) {
 				//use the existing one
 				Ref<Resource> cached = ResourceCache::get_ref(path);
 				if (cached->get_class() == t) {
+					change_guard.begin(cached);
 					cached->reset_state();
 					res = cached;
 				}

@@ -34,6 +34,7 @@
 #include "core/error/error_macros.h"
 #include "core/io/dir_access.h"
 #include "core/io/missing_resource.h"
+#include "core/io/resource_load_change_guard.h"
 #include "core/object/class_db.h"
 #include "core/object/script_language.h"
 #include "scene/property_utils.h"
@@ -550,6 +551,7 @@ Error ResourceLoaderText::load() {
 		String path = local_path + "::" + id;
 
 		Ref<Resource> res;
+		ResourceLoadChangeGuard change_guard;
 		bool do_assign = false;
 
 		if (cache_mode == ResourceFormatLoader::CACHE_MODE_REPLACE && ResourceCache::has(path)) {
@@ -557,6 +559,7 @@ Error ResourceLoaderText::load() {
 			Ref<Resource> cache = ResourceCache::get_ref(path);
 			if (cache.is_valid() && cache->get_class() == type) {
 				res = cache;
+				change_guard.begin(res);
 				res->reset_state();
 				do_assign = true;
 			}
@@ -701,17 +704,24 @@ Error ResourceLoaderText::load() {
 		}
 	}
 
+	ResourceLoadChangeGuard scene_change_guard;
+	if (packed_scene.is_valid()) {
+		scene_change_guard.begin(packed_scene);
+	}
+
 	while (true) {
 		if (next_tag.name != "resource") {
 			break;
 		}
 
 		Ref<MissingResource> missing_resource;
+		ResourceLoadChangeGuard change_guard;
 		if (!is_scene) {
 			resource = ResourceLoader::get_resource_ref_override(local_path);
 			if (resource.is_null()) {
 				Ref<Resource> cache = ResourceCache::get_ref(local_path);
 				if (cache_mode == ResourceFormatLoader::CACHE_MODE_REPLACE && cache.is_valid() && cache->get_class() == res_type) {
+					change_guard.begin(cache);
 					cache->reset_state();
 					resource = cache;
 				}
