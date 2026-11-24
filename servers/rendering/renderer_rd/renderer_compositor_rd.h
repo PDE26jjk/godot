@@ -46,6 +46,9 @@
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 
 class RendererCompositorRD : public RendererCompositor {
+public:
+	typedef RendererSceneRenderRD *(*CustomSceneRenderFactory)();
+
 protected:
 	UniformSetCacheRD *uniform_set_cache = nullptr;
 	FramebufferCacheRD *framebuffer_cache = nullptr;
@@ -113,6 +116,7 @@ protected:
 
 	static uint64_t frame;
 	static RendererCompositorRD *singleton;
+	static CustomSceneRenderFactory custom_scene_render_factory;
 
 	BlitPipelines _get_blit_pipelines_for_format(RenderingDevice::FramebufferFormatID format);
 	float _compute_reference_multiplier(RD::ColorSpace p_color_space, const float p_reference_luminance, const float p_linear_luminance_scale);
@@ -164,6 +168,7 @@ public:
 	}
 
 	static RendererCompositorRD *get_singleton() { return singleton; }
+	static void set_custom_scene_render_factory(CustomSceneRenderFactory p_factory);
 	RendererCompositorRD();
 	~RendererCompositorRD();
 };

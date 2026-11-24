@@ -170,6 +170,11 @@ void RendererCompositorRD::initialize() {
 }
 
 uint64_t RendererCompositorRD::frame = 1;
+RendererCompositorRD::CustomSceneRenderFactory RendererCompositorRD::custom_scene_render_factory = nullptr;
+
+void RendererCompositorRD::set_custom_scene_render_factory(CustomSceneRenderFactory p_factory) {
+	custom_scene_render_factory = p_factory;
+}
 
 void RendererCompositorRD::finalize() {
 	texture_storage->_tex_blit_shader_free();
@@ -374,7 +379,9 @@ RendererCompositorRD::RendererCompositorRD() {
 	String rendering_method = OS::get_singleton()->get_current_rendering_method();
 	uint64_t textures_per_stage = RD::get_singleton()->limit_get(RD::LIMIT_MAX_TEXTURES_PER_SHADER_STAGE);
 
-	if (rendering_method == "mobile" || textures_per_stage < 48) {
+	if (rendering_method == "custom_base_color" && custom_scene_render_factory) {
+		scene = custom_scene_render_factory();
+	} else if (rendering_method == "mobile" || textures_per_stage < 48) {
 		if (rendering_method == "forward_plus") {
 			WARN_PRINT_ONCE("Platform supports less than 48 textures per stage which is less than required by the Clustered renderer. Attempting to fallback to the Mobile renderer.");
 		}
