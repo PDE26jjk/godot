@@ -31,6 +31,7 @@
 #include "register_types.h"
 
 #include "base_color_renderer.h"
+#include "direct_path_benchmark.h"
 #include "render_base_color.h"
 #include "core/object/class_db.h"
 #include "servers/rendering/renderer_rd/renderer_compositor_rd.h"
@@ -47,6 +48,8 @@ void initialize_custom_renderer_module(ModuleInitializationLevel p_level) {
 
 	if (p_level == MODULE_INITIALIZATION_LEVEL_SCENE) {
 		GDREGISTER_CLASS(BaseColorRenderer);
+		GDREGISTER_CLASS(DirectPathBenchmarkConfig);
+		GDREGISTER_CLASS(DirectPathBenchmark);
 	}
 }
 

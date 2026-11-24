@@ -32,6 +32,7 @@
 
 #include "custom_geometry_instance.h"
 #include "custom_renderer_profiling.h"
+#include "direct_path_statistics.h"
 #include "shaders/base_color.glsl.gen.h"
 
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
@@ -145,13 +146,16 @@ RID BaseColorShadingStrategy::_get_pipeline(const PipelineKey &p_key) {
 	if (pipelines.has(p_key)) {
 		const RID cached = pipelines[p_key];
 		if (rd->render_pipeline_is_valid(cached)) {
+			DirectPathStatistics::get_singleton().record_pipeline_cache_hit();
 			return cached;
 		}
 		pipelines.erase(p_key);
 	}
+	DirectPathStatistics::get_singleton().record_pipeline_cache_miss();
 
 	const RD::RenderPrimitive primitive = get_render_primitive(p_key.primitive);
 	if (primitive == RD::RENDER_PRIMITIVE_MAX) {
+		DirectPathStatistics::get_singleton().record_pipeline_creation_failure();
 		return RID();
 	}
 
@@ -170,6 +174,7 @@ RID BaseColorShadingStrategy::_get_pipeline(const PipelineKey &p_key) {
 			? RD::PipelineColorBlendState::create_blend()
 			: RD::PipelineColorBlendState::create_disabled();
 
+	DirectPathStatistics::get_singleton().record_pipeline_creation_request();
 	const RID pipeline = rd->render_pipeline_create(
 			shader,
 			p_key.framebuffer_format,
@@ -182,6 +187,9 @@ RID BaseColorShadingStrategy::_get_pipeline(const PipelineKey &p_key) {
 			0);
 	if (pipeline.is_valid()) {
 		pipelines[p_key] = pipeline;
+		DirectPathStatistics::get_singleton().record_pipeline_creation_success();
+	} else {
+		DirectPathStatistics::get_singleton().record_pipeline_creation_failure();
 	}
 	return pipeline;
 }
@@ -246,6 +254,7 @@ void BaseColorShadingStrategy::_clear_pipeline_cache() {
 
 bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_framebuffer) {
 	CUSTOM_RENDERER_PROFILE_STAGE("Initialize Shading Strategy");
+	DirectPathStatistics::get_singleton().begin_frame();
 
 	ERR_FAIL_NULL_V(p_render_data, false);
 	ERR_FAIL_COND_V(p_render_data->render_buffers.is_null(), false);
@@ -353,6 +362,9 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 
 	CUSTOM_RENDERER_PROFILE_STAGE("Sort Draw Items");
 	draw_items.sort_custom<DrawItemComparator>();
+	DirectPathStatistics::get_singleton().set_visible_surfaces(draw_items.size());
+	DirectPathStatistics::get_singleton().set_skinned_draws(skinned_count);
+	DirectPathStatistics::get_singleton().set_active_pipeline_cache_size(pipelines.size());
 
 	CUSTOM_RENDERER_PROFILE_STAGE("Upload Camera Data");
 	const Projection correction = Projection::create_depth_correction(true);
@@ -383,8 +395,11 @@ void BaseColorShadingStrategy::render(RenderDataRD *p_render_data, RID p_framebu
 	const RD::DrawListID draw_list = rd->draw_list_begin(p_framebuffer, RD::DRAW_CLEAR_ALL, clear_colors, 0.0f, 0);
 
 	for (const DrawItem &item : draw_items) {
+		DirectPathStatistics::get_singleton().record_pipeline_bind();
 		rd->draw_list_bind_render_pipeline(draw_list, item.pipeline);
+		DirectPathStatistics::get_singleton().record_material_bind();
 		rd->draw_list_bind_uniform_set(draw_list, item.material_uniform_set, 0);
+		DirectPathStatistics::get_singleton().record_vertex_array_bind();
 		rd->draw_list_bind_vertex_array(draw_list, item.vertex_array);
 		if (item.index_array.is_valid()) {
 			rd->draw_list_bind_index_array(draw_list, item.index_array);
@@ -395,6 +410,12 @@ void BaseColorShadingStrategy::render(RenderDataRD *p_render_data, RID p_framebu
 		} else {
 			rd->draw_list_draw(draw_list, false, 1, item.vertex_count);
 		}
+		if (item.transparent) {
+			DirectPathStatistics::get_singleton().record_transparent_draw();
+		} else {
+			DirectPathStatistics::get_singleton().record_opaque_draw();
+		}
+		DirectPathStatistics::get_singleton().record_direct_fallback_draw();
 	}
 
 	rd->draw_list_end();

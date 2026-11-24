@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "scene": "res://tests/direct_path_benchmark.tscn",
+  "scene_identifier": "orthographic-1/main.tscn",
+  "main_scene_path": "res://main.tscn",
+  "benchmark_viewport_path": "Viewport",
+  "camera_path": "Viewport/Main/Camera3D",
+  "animation_path": "Viewport/Main/Player/AnimationTree",
+  "renderer_method": "custom_base_color",
+  "rendering_driver": "vulkan",
+  "viewport": [1280, 720],
+  "msaa": 4,
+  "warmup_frames": 300,
+  "measured_frames": 120,
+  "repeat_count": 3,
+  "unstable_threshold_percent": 40.0,
+  "output_directory": "res://renders/benchmarks",
+  "timeout_seconds": 300
+}

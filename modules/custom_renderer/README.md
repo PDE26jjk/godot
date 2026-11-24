@@ -86,6 +86,15 @@ identify Forward+.
 - `openspec/changes/pipeline-warmup`: deferred project-manifest, priority and
   fallback-family work.
 
+## Performance Baseline
+
+The accepted direct-path benchmark and RenderDoc reference are documented in
+`docs/direct_path_benchmark.md`. Run the repeatable benchmark with:
+
+```powershell
+node .\benchmarks\run_direct_path_benchmark.mjs
+```
+
 ## Build
 
 Rider and command-line incremental builds must use the existing Ninja wrapper:
