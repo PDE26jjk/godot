@@ -77,6 +77,8 @@ identify Forward+.
 
 - `docs/dynamic_shader_batching.md`: current lower-layer batching design and
   backend constraints.
+- `docs/pipeline_identity_cache.md`: versioned identity, scoped cache,
+  off-draw-list creation and device-cache behavior.
 - `openspec/changes/custom-renderer-foundation`: independent scene host and
   replaceable shading strategy.
 - `openspec/changes/pipeline-identity-cache`: versioned pipeline identity,
@@ -94,6 +96,9 @@ The accepted direct-path benchmark and RenderDoc reference are documented in
 ```powershell
 node .\benchmarks\run_direct_path_benchmark.mjs
 ```
+
+Pipeline identity cache behavior and diagnostics are documented in
+`docs/pipeline_identity_cache.md`.
 
 ## Build
 

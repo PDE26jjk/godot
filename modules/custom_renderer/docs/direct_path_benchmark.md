@@ -20,6 +20,10 @@ The default configuration is in
 The benchmark window is moved offscreen, marked non-focusable and set to pass
 all mouse input through. It does not use editor or keyboard/mouse automation.
 
+The current benchmark includes the `CR: Resolve Pipelines` stage and pipeline
+cache identity, wait, eviction, failure, device-cache and draw-list violation
+counters.
+
 ## Command
 
 From the module directory:

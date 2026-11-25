@@ -1,0 +1,964 @@
+{
+  "schema_version": 1,
+  "status": "success",
+  "timestamp": "2026-11-25T12:01:25.513Z",
+  "config": {
+    "schema_version": 1,
+    "scene": "res://tests/direct_path_benchmark.tscn",
+    "scene_identifier": "orthographic-1/main.tscn",
+    "main_scene_path": "res://main.tscn",
+    "benchmark_viewport_path": "Viewport",
+    "camera_path": "Viewport/Main/Camera3D",
+    "animation_path": "Viewport/Main/Player/AnimationTree",
+    "renderer_method": "custom_base_color",
+    "rendering_driver": "vulkan",
+    "viewport": [
+      1280,
+      720
+    ],
+    "msaa": 4,
+    "warmup_frames": 300,
+    "measured_frames": 120,
+    "repeat_count": 3,
+    "unstable_threshold_percent": 40,
+    "output_directory": "res://renders/benchmarks",
+    "timeout_seconds": 300
+  },
+  "comparability": {
+    "comparable": true,
+    "signatures": [
+      "{\"engine_version\":\"4.8.beta.custom_build\",\"engine_hash\":\"f854d224560dc3ab470da4ef003b12cbfd657a8a\",\"gpu_vendor\":\"NVIDIA\",\"gpu\":\"NVIDIA GeForce RTX 3070 Laptop GPU\",\"graphics_api\":\"Vulkan\",\"graphics_api_version\":\"1.4.357\",\"scene\":\"orthographic-1/main.tscn\",\"scene_hash\":\"3fec730e259d489b47328b2bcc514ea7\",\"renderer_method\":\"custom_base_color\",\"rendering_driver\":\"vulkan\",\"viewport\":[1280,720],\"msaa\":4,\"warmup_frames\":300,\"measured_frames\":120}",
+      "{\"engine_version\":\"4.8.beta.custom_build\",\"engine_hash\":\"f854d224560dc3ab470da4ef003b12cbfd657a8a\",\"gpu_vendor\":\"NVIDIA\",\"gpu\":\"NVIDIA GeForce RTX 3070 Laptop GPU\",\"graphics_api\":\"Vulkan\",\"graphics_api_version\":\"1.4.357\",\"scene\":\"orthographic-1/main.tscn\",\"scene_hash\":\"3fec730e259d489b47328b2bcc514ea7\",\"renderer_method\":\"custom_base_color\",\"rendering_driver\":\"vulkan\",\"viewport\":[1280,720],\"msaa\":4,\"warmup_frames\":300,\"measured_frames\":120}",
+      "{\"engine_version\":\"4.8.beta.custom_build\",\"engine_hash\":\"f854d224560dc3ab470da4ef003b12cbfd657a8a\",\"gpu_vendor\":\"NVIDIA\",\"gpu\":\"NVIDIA GeForce RTX 3070 Laptop GPU\",\"graphics_api\":\"Vulkan\",\"graphics_api_version\":\"1.4.357\",\"scene\":\"orthographic-1/main.tscn\",\"scene_hash\":\"3fec730e259d489b47328b2bcc514ea7\",\"renderer_method\":\"custom_base_color\",\"rendering_driver\":\"vulkan\",\"viewport\":[1280,720],\"msaa\":4,\"warmup_frames\":300,\"measured_frames\":120}"
+    ]
+  },
+  "structural_counters_identical": true,
+  "stability": {
+    "state": "stable",
+    "threshold_percent": 40,
+    "cpu_variation_percent": 1.6771215913153763,
+    "gpu_variation_percent": 35.979622160900014,
+    "cpu_medians_msec": [
+      5.1615,
+      5.1465,
+      5.0755
+    ],
+    "gpu_medians_msec": [
+      0.78,
+      0.929,
+      0.6465000000000001
+    ]
+  },
+  "dominant": {
+    "cpu": {
+      "name": "Collect Draw Items",
+      "median_msec": 2.316333333333333
+    },
+    "gpu": {
+      "name": "Record BaseColor Pass",
+      "median_msec": 0.7393333333333333
+    }
+  },
+  "runs": [
+    {
+      "index": 1,
+      "engine": {
+        "hash": "f854d224560dc3ab470da4ef003b12cbfd657a8a",
+        "version": "4.8.beta.custom_build"
+      },
+      "hardware": {
+        "cpu": "AMD Ryzen 7 5800H with Radeon Graphics",
+        "cpu_count": 16,
+        "gpu": "NVIDIA GeForce RTX 3070 Laptop GPU",
+        "gpu_vendor": "NVIDIA",
+        "graphics_api": "Vulkan",
+        "graphics_api_version": "1.4.357",
+        "os": "Windows",
+        "os_version": "10.0.22631"
+      },
+      "scene": {
+        "animation_path": "Viewport/Main/Player/AnimationTree",
+        "benchmark_scene": "res://tests/direct_path_benchmark.tscn",
+        "benchmark_viewport_path": "Viewport",
+        "camera_path": "Viewport/Main/Camera3D",
+        "hash_md5": "3fec730e259d489b47328b2bcc514ea7",
+        "identifier": "orthographic-1/main.tscn",
+        "path": "res://main.tscn"
+      },
+      "summary": {
+        "counters": {
+          "active_pipeline_cache_size": {
+            "last": 3,
+            "max": 3,
+            "min": 3,
+            "sum": 360
+          },
+          "direct_fallback_draws": {
+            "last": 1977,
+            "max": 1977,
+            "min": 1977,
+            "sum": 237240
+          },
+          "material_binds": {
+            "last": 1977,
+            "max": 1977,
+            "min": 1977,
+            "sum": 237240
+          },
+          "opaque_draws": {
+            "last": 1407,
+            "max": 1407,
+            "min": 1407,
+            "sum": 168840
+          },
+          "pipeline_binds": {
+            "last": 1977,
+            "max": 1977,
+            "min": 1977,
+            "sum": 237240
+          },
+          "pipeline_cache_evictions": {
+            "last": 0,
+            "max": 0,
+            "min": 0,
+            "sum": 0
+          },
+          "pipeline_cache_hits": {
+            "last": 3,
+            "max": 3,
+            "min": 3,
+            "sum": 360
+          },
+          "pipeline_cache_limit": {
+            "last": 64,
+            "max": 64,
+            "min": 64,
+            "sum": 7680
+          },
+          "pipeline_cache_misses": {
+            "last": 0,
+            "max": 0,
+            "min": 0,
+            "sum": 0
+          },
+          "pipeline_creation_failures": {
+            "last": 0,
+            "max": 0,
+            "min": 0,
+            "sum": 0
+          },
+          "pipeline_creation_requests": {
+            "last": 0,
+            "max": 0,
+            "min": 0,
+            "sum": 0
+          },
+          "pipeline_creation_successes": {
+            "last": 0,
+            "max": 0,
+            "min": 0,
+            "sum": 0
+          },
+          "pipeline_draw_list_violations": {
+            "last": 0,
+            "max": 0,
+            "min": 0,
+            "sum": 0
+          },
+          "pipeline_failed_identity_reuses": {
+            "last": 0,
+            "max": 0,
+            "min": 0,
+            "sum": 0
+          },
+          "pipeline_pre_draw_wait_usec": {
+            "last": 0,
+            "max": 0,
+            "min": 0,
+            "sum": 0
+          },
+          "skinned_draws": {
+            "last": 2,
+            "max": 2,
+            "min": 2,
+            "sum": 240
+          },
+          "transparent_draws": {
+            "last": 570,
+            "max": 570,
+            "min": 570,
+            "sum": 68400
+          },
+          "vertex_array_binds": {
+            "last": 1977,
+            "max": 1977,
+            "min": 1977,
+            "sum": 237240
+          },
+          "visible_surfaces": {
+            "last": 1977,
+            "max": 1977,
+            "min": 1977,
+            "sum": 237240
+          }
+        },
+        "stages": {
+          "Collect Draw Items": {
+            "cpu": {
+              "mean_msec": 2.3711916666666673,
+              "median_msec": 2.3325,
+              "p95_msec": 2.737
+            },
+            "gpu": {
+              "mean_msec": 0,
+              "median_msec": 0,
+              "p95_msec": 0
+            }
+          },
+          "Initialize Shading Strategy": {
+            "cpu": {
+              "mean_msec": 0.008183333333333338,
+              "median_msec": 0.008000000000000007,
+              "p95_msec": 0.010999999999999954
+            },
+            "gpu": {
+              "mean_msec": 0.0005083333333333337,
+              "median_msec": 0.001,
+              "p95_msec": 0.001
+            }
+          },
+          "Post Process + Tonemap": {
+            "cpu": {
+              "mean_msec": 0.03554999999999998,
+              "median_msec": 0.03399999999999981,
+              "p95_msec": 0.04900000000000038
+            },
+            "gpu": {
+              "mean_msec": 0.022100000000000047,
+              "median_msec": 0.02200000000000002,
+              "p95_msec": 0.02400000000000002
+            }
+          },
+          "Prepare Complete": {
+            "cpu": {
+              "mean_msec": 0.0016083333333333338,
+              "median_msec": 0.0019999999999997797,
+              "p95_msec": 0.002000000000000668
+            },
+            "gpu": {
+              "mean_msec": 0.00005,
+              "median_msec": 0,
+              "p95_msec": 0
+            }
+          },
+          "Record BaseColor Pass": {
+            "cpu": {
+              "mean_msec": 1.8361833333333337,
+              "median_msec": 1.7880000000000003,
+              "p95_msec": 2.1719999999999997
+            },
+            "gpu": {
+              "mean_msec": 0.7430083333333333,
+              "median_msec": 0.734,
+              "p95_msec": 0.753
+            }
+          },
+          "Resolve Pipelines": {
+            "cpu": {
+              "mean_msec": 0.19562500000000002,
+              "median_msec": 0.1889999999999996,
+              "p95_msec": 0.23999999999999977
+            },
+            "gpu": {
+              "mean_msec": 0,
+              "median_msec": 0,
+              "p95_msec": 0
+            }
+          },
+          "Scene Complete": {
+            "cpu": {
+              "mean_msec": 0.005341666666666622,
+              "median_msec": 0.004999999999999893,
+              "p95_msec": 0.009000000000000341
+            },
+            "gpu": {
+              "mean_msec": 0.00000833333333333334,
+              "median_msec": 0,
+              "p95_msec": 0
+            }
+          },
+          "Scene Setup": {
+            "cpu": {
+              "mean_msec": 0.00834166666666667,
+              "median_msec": 0.008000000000000007,
+              "p95_msec": 0.010000000000000009
+            },
+            "gpu": {
+              "mean_msec": 0.000491666666666667,
+              "median_msec": 0,
+              "p95_msec": 0.001
+            }
+          },
+          "Sort Draw Items": {
+            "cpu": {
+              "mean_msec": 0.4262166666666665,
+              "median_msec": 0.41800000000000015,
+              "p95_msec": 0.48199999999999976
+            },
+            "gpu": {
+              "mean_msec": 0,
+              "median_msec": 0,
+              "p95_msec": 0
+            }
+          },
+          "Upload Camera Data": {
+            "cpu": {
+              "mean_msec": 0.009433333333333313,
+              "median_msec": 0.008999999999999897,
+              "p95_msec": 0.013999999999999346
+            },
+            "gpu": {
+              "mean_msec": 0.003025000000000002,
+              "median_msec": 0.003,
+              "p95_msec": 0.003
+            }
+          }
+        },
+        "structural_counters": {
+          "active_pipeline_cache_size": 3,
+          "device_pipeline_cache_enabled": true,
+          "device_pipeline_cache_uuid": "a12e1222424436b1ea9f3748a65de4d2-driver-2605056000",
+          "direct_fallback_draws": 1977,
+          "material_binds": 1977,
+          "opaque_draws": 1407,
+          "pipeline_binds": 1977,
+          "pipeline_cache_limit": 64,
+          "pipeline_draw_list_violations": 0,
+          "skinned_draws": 2,
+          "transparent_draws": 570,
+          "vertex_array_binds": 1977,
+          "visible_surfaces": 1977
+        },
+        "total_cpu": {
+          "mean_msec": 5.231483333333334,
+          "median_msec": 5.1615,
+          "p95_msec": 5.912
+        },
+        "total_gpu": {
+          "mean_msec": 0.7890500000000006,
+          "median_msec": 0.78,
+          "p95_msec": 0.801
+        }
+      },
+      "artifacts": {
+        "image": {
+          "capture_msaa": 0,
+          "hash_md5": "c51fc41af64962783759a2ef762777a8",
+          "measurement_msaa": 4,
+          "note": "Reference image renders without MSAA because MSAA SubViewport readback is unavailable.",
+          "path": "R:/git/godot_projects/orthographic-1/renders/pipeline_cache/run-01.png"
+        }
+      }
+    },
+    {
+      "index": 2,
+      "engine": {
+        "hash": "f854d224560dc3ab470da4ef003b12cbfd657a8a",
+        "version": "4.8.beta.custom_build"
+      },
+      "hardware": {
+        "cpu": "AMD Ryzen 7 5800H with Radeon Graphics",
+        "cpu_count": 16,
+        "gpu": "NVIDIA GeForce RTX 3070 Laptop GPU",
+        "gpu_vendor": "NVIDIA",
+        "graphics_api": "Vulkan",
+        "graphics_api_version": "1.4.357",
+        "os": "Windows",
+        "os_version": "10.0.22631"
+      },
+      "scene": {
+        "animation_path": "Viewport/Main/Player/AnimationTree",
+        "benchmark_scene": "res://tests/direct_path_benchmark.tscn",
+        "benchmark_viewport_path": "Viewport",
+        "camera_path": "Viewport/Main/Camera3D",
+        "hash_md5": "3fec730e259d489b47328b2bcc514ea7",
+        "identifier": "orthographic-1/main.tscn",
+        "path": "res://main.tscn"
+      },
+      "summary": {
+        "counters": {
+          "active_pipeline_cache_size": {
+            "last": 3,
+            "max": 3,
+            "min": 3,
+            "sum": 360
+          },
+          "direct_fallback_draws": {
+            "last": 1977,
+            "max": 1977,
+            "min": 1977,
+            "sum": 237240
+          },
+          "material_binds": {
+            "last": 1977,
+            "max": 1977,
+            "min": 1977,
+            "sum": 237240
+          },
+          "opaque_draws": {
+            "last": 1407,
+            "max": 1407,
+            "min": 1407,
+            "sum": 168840
+          },
+          "pipeline_binds": {
+            "last": 1977,
+            "max": 1977,
+            "min": 1977,
+            "sum": 237240
+          },
+          "pipeline_cache_evictions": {
+            "last": 0,
+            "max": 0,
+            "min": 0,
+            "sum": 0
+          },
+          "pipeline_cache_hits": {
+            "last": 3,
+            "max": 3,
+            "min": 3,
+            "sum": 360
+          },
+          "pipeline_cache_limit": {
+            "last": 64,
+            "max": 64,
+            "min": 64,
+            "sum": 7680
+          },
+          "pipeline_cache_misses": {
+            "last": 0,
+            "max": 0,
+            "min": 0,
+            "sum": 0
+          },
+          "pipeline_creation_failures": {
+            "last": 0,
+            "max": 0,
+            "min": 0,
+            "sum": 0
+          },
+          "pipeline_creation_requests": {
+            "last": 0,
+            "max": 0,
+            "min": 0,
+            "sum": 0
+          },
+          "pipeline_creation_successes": {
+            "last": 0,
+            "max": 0,
+            "min": 0,
+            "sum": 0
+          },
+          "pipeline_draw_list_violations": {
+            "last": 0,
+            "max": 0,
+            "min": 0,
+            "sum": 0
+          },
+          "pipeline_failed_identity_reuses": {
+            "last": 0,
+            "max": 0,
+            "min": 0,
+            "sum": 0
+          },
+          "pipeline_pre_draw_wait_usec": {
+            "last": 0,
+            "max": 0,
+            "min": 0,
+            "sum": 0
+          },
+          "skinned_draws": {
+            "last": 2,
+            "max": 2,
+            "min": 2,
+            "sum": 240
+          },
+          "transparent_draws": {
+            "last": 570,
+            "max": 570,
+            "min": 570,
+            "sum": 68400
+          },
+          "vertex_array_binds": {
+            "last": 1977,
+            "max": 1977,
+            "min": 1977,
+            "sum": 237240
+          },
+          "visible_surfaces": {
+            "last": 1977,
+            "max": 1977,
+            "min": 1977,
+            "sum": 237240
+          }
+        },
+        "stages": {
+          "Collect Draw Items": {
+            "cpu": {
+              "mean_msec": 2.3175583333333334,
+              "median_msec": 2.3075,
+              "p95_msec": 2.512
+            },
+            "gpu": {
+              "mean_msec": 0,
+              "median_msec": 0,
+              "p95_msec": 0
+            }
+          },
+          "Initialize Shading Strategy": {
+            "cpu": {
+              "mean_msec": 0.008833333333333334,
+              "median_msec": 0.00899999999999998,
+              "p95_msec": 0.01200000000000001
+            },
+            "gpu": {
+              "mean_msec": 0.000566666666666667,
+              "median_msec": 0.001,
+              "p95_msec": 0.001
+            }
+          },
+          "Post Process + Tonemap": {
+            "cpu": {
+              "mean_msec": 0.035283333333333354,
+              "median_msec": 0.03200000000000003,
+              "p95_msec": 0.051000000000000156
+            },
+            "gpu": {
+              "mean_msec": 0.025541666666666605,
+              "median_msec": 0.025000000000000022,
+              "p95_msec": 0.026000000000000023
+            }
+          },
+          "Prepare Complete": {
+            "cpu": {
+              "mean_msec": 0.0016000000000000088,
+              "median_msec": 0.0019999999999997797,
+              "p95_msec": 0.002000000000000224
+            },
+            "gpu": {
+              "mean_msec": 0.00031666666666666686,
+              "median_msec": 0,
+              "p95_msec": 0.001
+            }
+          },
+          "Record BaseColor Pass": {
+            "cpu": {
+              "mean_msec": 1.833083333333334,
+              "median_msec": 1.8255000000000001,
+              "p95_msec": 2.063
+            },
+            "gpu": {
+              "mean_msec": 0.8880666666666666,
+              "median_msec": 0.879,
+              "p95_msec": 0.896
+            }
+          },
+          "Resolve Pipelines": {
+            "cpu": {
+              "mean_msec": 0.18681666666666674,
+              "median_msec": 0.18299999999999983,
+              "p95_msec": 0.20699999999999985
+            },
+            "gpu": {
+              "mean_msec": 0,
+              "median_msec": 0,
+              "p95_msec": 0
+            }
+          },
+          "Scene Complete": {
+            "cpu": {
+              "mean_msec": 0.005516666666666673,
+              "median_msec": 0.004999999999999893,
+              "p95_msec": 0.009999999999999787
+            },
+            "gpu": {
+              "mean_msec": 0.00003333333333333336,
+              "median_msec": 0,
+              "p95_msec": 0
+            }
+          },
+          "Scene Setup": {
+            "cpu": {
+              "mean_msec": 0.008516666666666667,
+              "median_msec": 0.008000000000000007,
+              "p95_msec": 0.01100000000000001
+            },
+            "gpu": {
+              "mean_msec": 0.00043333333333333364,
+              "median_msec": 0,
+              "p95_msec": 0.001
+            }
+          },
+          "Sort Draw Items": {
+            "cpu": {
+              "mean_msec": 0.4140583333333331,
+              "median_msec": 0.41000000000000014,
+              "p95_msec": 0.42600000000000016
+            },
+            "gpu": {
+              "mean_msec": 0,
+              "median_msec": 0,
+              "p95_msec": 0
+            }
+          },
+          "Upload Camera Data": {
+            "cpu": {
+              "mean_msec": 0.009458333333333313,
+              "median_msec": 0.008999999999999897,
+              "p95_msec": 0.015000000000000124
+            },
+            "gpu": {
+              "mean_msec": 0.0035666666666666694,
+              "median_msec": 0.004,
+              "p95_msec": 0.004
+            }
+          }
+        },
+        "structural_counters": {
+          "active_pipeline_cache_size": 3,
+          "device_pipeline_cache_enabled": true,
+          "device_pipeline_cache_uuid": "a12e1222424436b1ea9f3748a65de4d2-driver-2605056000",
+          "direct_fallback_draws": 1977,
+          "material_binds": 1977,
+          "opaque_draws": 1407,
+          "pipeline_binds": 1977,
+          "pipeline_cache_limit": 64,
+          "pipeline_draw_list_violations": 0,
+          "skinned_draws": 2,
+          "transparent_draws": 570,
+          "vertex_array_binds": 1977,
+          "visible_surfaces": 1977
+        },
+        "total_cpu": {
+          "mean_msec": 5.1403583333333325,
+          "median_msec": 5.1465,
+          "p95_msec": 5.554
+        },
+        "total_gpu": {
+          "mean_msec": 0.9375333333333334,
+          "median_msec": 0.929,
+          "p95_msec": 0.948
+        }
+      },
+      "artifacts": {
+        "image": {
+          "capture_msaa": 0,
+          "hash_md5": "c51fc41af64962783759a2ef762777a8",
+          "measurement_msaa": 4,
+          "note": "Reference image renders without MSAA because MSAA SubViewport readback is unavailable.",
+          "path": "R:/git/godot_projects/orthographic-1/renders/pipeline_cache/run-02.png"
+        }
+      }
+    },
+    {
+      "index": 3,
+      "engine": {
+        "hash": "f854d224560dc3ab470da4ef003b12cbfd657a8a",
+        "version": "4.8.beta.custom_build"
+      },
+      "hardware": {
+        "cpu": "AMD Ryzen 7 5800H with Radeon Graphics",
+        "cpu_count": 16,
+        "gpu": "NVIDIA GeForce RTX 3070 Laptop GPU",
+        "gpu_vendor": "NVIDIA",
+        "graphics_api": "Vulkan",
+        "graphics_api_version": "1.4.357",
+        "os": "Windows",
+        "os_version": "10.0.22631"
+      },
+      "scene": {
+        "animation_path": "Viewport/Main/Player/AnimationTree",
+        "benchmark_scene": "res://tests/direct_path_benchmark.tscn",
+        "benchmark_viewport_path": "Viewport",
+        "camera_path": "Viewport/Main/Camera3D",
+        "hash_md5": "3fec730e259d489b47328b2bcc514ea7",
+        "identifier": "orthographic-1/main.tscn",
+        "path": "res://main.tscn"
+      },
+      "summary": {
+        "counters": {
+          "active_pipeline_cache_size": {
+            "last": 3,
+            "max": 3,
+            "min": 3,
+            "sum": 360
+          },
+          "direct_fallback_draws": {
+            "last": 1977,
+            "max": 1977,
+            "min": 1977,
+            "sum": 237240
+          },
+          "material_binds": {
+            "last": 1977,
+            "max": 1977,
+            "min": 1977,
+            "sum": 237240
+          },
+          "opaque_draws": {
+            "last": 1407,
+            "max": 1407,
+            "min": 1407,
+            "sum": 168840
+          },
+          "pipeline_binds": {
+            "last": 1977,
+            "max": 1977,
+            "min": 1977,
+            "sum": 237240
+          },
+          "pipeline_cache_evictions": {
+            "last": 0,
+            "max": 0,
+            "min": 0,
+            "sum": 0
+          },
+          "pipeline_cache_hits": {
+            "last": 3,
+            "max": 3,
+            "min": 3,
+            "sum": 360
+          },
+          "pipeline_cache_limit": {
+            "last": 64,
+            "max": 64,
+            "min": 64,
+            "sum": 7680
+          },
+          "pipeline_cache_misses": {
+            "last": 0,
+            "max": 0,
+            "min": 0,
+            "sum": 0
+          },
+          "pipeline_creation_failures": {
+            "last": 0,
+            "max": 0,
+            "min": 0,
+            "sum": 0
+          },
+          "pipeline_creation_requests": {
+            "last": 0,
+            "max": 0,
+            "min": 0,
+            "sum": 0
+          },
+          "pipeline_creation_successes": {
+            "last": 0,
+            "max": 0,
+            "min": 0,
+            "sum": 0
+          },
+          "pipeline_draw_list_violations": {
+            "last": 0,
+            "max": 0,
+            "min": 0,
+            "sum": 0
+          },
+          "pipeline_failed_identity_reuses": {
+            "last": 0,
+            "max": 0,
+            "min": 0,
+            "sum": 0
+          },
+          "pipeline_pre_draw_wait_usec": {
+            "last": 0,
+            "max": 0,
+            "min": 0,
+            "sum": 0
+          },
+          "skinned_draws": {
+            "last": 2,
+            "max": 2,
+            "min": 2,
+            "sum": 240
+          },
+          "transparent_draws": {
+            "last": 570,
+            "max": 570,
+            "min": 570,
+            "sum": 68400
+          },
+          "vertex_array_binds": {
+            "last": 1977,
+            "max": 1977,
+            "min": 1977,
+            "sum": 237240
+          },
+          "visible_surfaces": {
+            "last": 1977,
+            "max": 1977,
+            "min": 1977,
+            "sum": 237240
+          }
+        },
+        "stages": {
+          "Collect Draw Items": {
+            "cpu": {
+              "mean_msec": 2.330975,
+              "median_msec": 2.3089999999999997,
+              "p95_msec": 2.545
+            },
+            "gpu": {
+              "mean_msec": 0.0001166666666666667,
+              "median_msec": 0,
+              "p95_msec": 0.001
+            }
+          },
+          "Initialize Shading Strategy": {
+            "cpu": {
+              "mean_msec": 0.010066666666666661,
+              "median_msec": 0.009999999999999953,
+              "p95_msec": 0.014000000000000012
+            },
+            "gpu": {
+              "mean_msec": 0.00014166666666666673,
+              "median_msec": 0,
+              "p95_msec": 0.001
+            }
+          },
+          "Post Process + Tonemap": {
+            "cpu": {
+              "mean_msec": 0.03692499999999996,
+              "median_msec": 0.03399999999999981,
+              "p95_msec": 0.05200000000000049
+            },
+            "gpu": {
+              "mean_msec": 0.05599999999999997,
+              "median_msec": 0.02100000000000002,
+              "p95_msec": 0.16599999999999993
+            }
+          },
+          "Prepare Complete": {
+            "cpu": {
+              "mean_msec": 0.0015666666666666828,
+              "median_msec": 0.0019999999999997797,
+              "p95_msec": 0.002000000000000224
+            },
+            "gpu": {
+              "mean_msec": 0.0001833333333333334,
+              "median_msec": 0,
+              "p95_msec": 0.001
+            }
+          },
+          "Record BaseColor Pass": {
+            "cpu": {
+              "mean_msec": 1.8300083333333326,
+              "median_msec": 1.804,
+              "p95_msec": 2.09
+            },
+            "gpu": {
+              "mean_msec": 0.9934166666666668,
+              "median_msec": 0.605,
+              "p95_msec": 2.236
+            }
+          },
+          "Resolve Pipelines": {
+            "cpu": {
+              "mean_msec": 0.19226666666666664,
+              "median_msec": 0.18900000000000006,
+              "p95_msec": 0.21199999999999974
+            },
+            "gpu": {
+              "mean_msec": 0.000008333333333333334,
+              "median_msec": 0,
+              "p95_msec": 0
+            }
+          },
+          "Scene Complete": {
+            "cpu": {
+              "mean_msec": 0.005825000000000036,
+              "median_msec": 0.004999999999999893,
+              "p95_msec": 0.010000000000000675
+            },
+            "gpu": {
+              "mean_msec": 0.00001666666666666483,
+              "median_msec": 0,
+              "p95_msec": 0
+            }
+          },
+          "Scene Setup": {
+            "cpu": {
+              "mean_msec": 0.008491666666666672,
+              "median_msec": 0.008000000000000007,
+              "p95_msec": 0.01100000000000001
+            },
+            "gpu": {
+              "mean_msec": 0.00005,
+              "median_msec": 0,
+              "p95_msec": 0
+            }
+          },
+          "Sort Draw Items": {
+            "cpu": {
+              "mean_msec": 0.42073333333333324,
+              "median_msec": 0.4169999999999998,
+              "p95_msec": 0.44099999999999984
+            },
+            "gpu": {
+              "mean_msec": 0.0006916666666666671,
+              "median_msec": 0.001,
+              "p95_msec": 0.001
+            }
+          },
+          "Upload Camera Data": {
+            "cpu": {
+              "mean_msec": 0.010116666666666682,
+              "median_msec": 0.008999999999999897,
+              "p95_msec": 0.015000000000000124
+            },
+            "gpu": {
+              "mean_msec": 0.0034500000000000025,
+              "median_msec": 0.003,
+              "p95_msec": 0.005
+            }
+          }
+        },
+        "structural_counters": {
+          "active_pipeline_cache_size": 3,
+          "device_pipeline_cache_enabled": true,
+          "device_pipeline_cache_uuid": "a12e1222424436b1ea9f3748a65de4d2-driver-2605056000",
+          "direct_fallback_draws": 1977,
+          "material_binds": 1977,
+          "opaque_draws": 1407,
+          "pipeline_binds": 1977,
+          "pipeline_cache_limit": 64,
+          "pipeline_draw_list_violations": 0,
+          "skinned_draws": 2,
+          "transparent_draws": 570,
+          "vertex_array_binds": 1977,
+          "visible_surfaces": 1977
+        },
+        "total_cpu": {
+          "mean_msec": 5.1702916666666665,
+          "median_msec": 5.0755,
+          "p95_msec": 5.579
+        },
+        "total_gpu": {
+          "mean_msec": 1.0730833333333332,
+          "median_msec": 0.6465000000000001,
+          "p95_msec": 2.439
+        }
+      },
+      "artifacts": {
+        "image": {
+          "capture_msaa": 0,
+          "hash_md5": "c51fc41af64962783759a2ef762777a8",
+          "measurement_msaa": 4,
+          "note": "Reference image renders without MSAA because MSAA SubViewport readback is unavailable.",
+          "path": "R:/git/godot_projects/orthographic-1/renders/pipeline_cache/run-03.png"
+        }
+      }
+    }
+  ]
+}

@@ -31,40 +31,33 @@
 #ifndef BASE_COLOR_SHADING_STRATEGY_H
 #define BASE_COLOR_SHADING_STRATEGY_H
 
+#include "custom_pipeline_cache.h"
 #include "custom_shading_strategy.h"
 
 class BaseColorShadingStrategy : public CustomShadingStrategy {
-	struct PipelineKey {
-		RD::VertexFormatID vertex_format = RD::INVALID_FORMAT_ID;
-		RD::FramebufferFormatID framebuffer_format = RD::INVALID_FORMAT_ID;
-		RSE::PrimitiveType primitive = RSE::PRIMITIVE_MAX;
-		RD::TextureSamples samples = RD::TEXTURE_SAMPLES_1;
-		bool transparent = false;
-
-		bool operator==(const PipelineKey &p_other) const {
-			return vertex_format == p_other.vertex_format &&
-					framebuffer_format == p_other.framebuffer_format &&
-					primitive == p_other.primitive &&
-					samples == p_other.samples &&
-					transparent == p_other.transparent;
-		}
-
-		static uint32_t hash(const PipelineKey &p_key) {
-			uint64_t h = uint64_t(p_key.vertex_format);
-			h ^= uint64_t(p_key.framebuffer_format) * 0x9E3779B97F4A7C15ULL;
-			h ^= uint64_t(p_key.primitive) << 9;
-			h ^= uint64_t(p_key.samples) << 21;
-			h ^= uint64_t(p_key.transparent) << 29;
-			h ^= h >> 33;
-			h *= 0xff51afd7ed558ccdULL;
-			h ^= h >> 33;
-			return uint32_t(h);
-		}
-	};
-
 	struct DrawData {
 		float model[16];
 		float modulate[4];
+	};
+
+	struct PipelineBucketKey {
+		RD::VertexFormatID vertex_format = RD::INVALID_ID;
+		RSE::PrimitiveType primitive = RSE::PRIMITIVE_MAX;
+		bool transparent = false;
+
+		bool operator==(const PipelineBucketKey &p_other) const {
+			return vertex_format == p_other.vertex_format &&
+					primitive == p_other.primitive &&
+					transparent == p_other.transparent;
+		}
+
+		static uint32_t hash(const PipelineBucketKey &p_key) {
+			uint64_t hash = uint64_t(p_key.vertex_format);
+			hash ^= uint64_t(p_key.primitive) * 0x9E3779B97F4A7C15ULL;
+			hash ^= uint64_t(p_key.transparent) << 32;
+			hash ^= hash >> 33;
+			return uint32_t(hash);
+		}
 	};
 
 	struct DrawItem {
@@ -72,6 +65,7 @@ class BaseColorShadingStrategy : public CustomShadingStrategy {
 		RID vertex_array;
 		RID index_array;
 		RID material_uniform_set;
+		PipelineBucketKey pipeline_key;
 		DrawData draw_data;
 		uint32_t vertex_count = 0;
 		float depth = 0.0f;
@@ -99,8 +93,9 @@ class BaseColorShadingStrategy : public CustomShadingStrategy {
 	RID sampler;
 	RID white_texture;
 	HashMap<RID, RID> texture_uniform_sets;
-	HashMap<PipelineKey, RID, PipelineKey> pipelines;
+	CustomPipelineCache *pipeline_cache = nullptr;
 	Vector<DrawItem> draw_items;
+	uint64_t shader_semantic_hash = 0;
 
 	bool initialized = false;
 	uint32_t last_surface_count = 0;
@@ -110,11 +105,20 @@ class BaseColorShadingStrategy : public CustomShadingStrategy {
 	void _initialize();
 	void _free_resources();
 	RID _get_texture_uniform_set(RID p_texture);
-	RID _get_pipeline(const PipelineKey &p_key);
 	Color _get_material_color(RID p_material) const;
 	RID _get_material_texture(RID p_material);
 	bool _material_is_transparent(RID p_material) const;
-	void _clear_pipeline_cache();
+	CustomPipelineCache::Identity _build_pipeline_identity(
+			RD::VertexFormatID p_vertex_format,
+			RD::FramebufferFormatID p_framebuffer_format,
+			RD::TextureSamples p_samples,
+			RSE::PrimitiveType p_primitive,
+			bool p_transparent,
+			uint32_t p_view_count,
+			uint32_t p_input_mask,
+			RD::DataFormat p_color_format,
+			RD::DataFormat p_depth_format,
+			bool p_vrs_enabled) const;
 
 public:
 	BaseColorShadingStrategy();

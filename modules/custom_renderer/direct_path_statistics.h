@@ -31,6 +31,7 @@
 #ifndef DIRECT_PATH_STATISTICS_H
 #define DIRECT_PATH_STATISTICS_H
 
+#include "core/string/ustring.h"
 #include "core/variant/dictionary.h"
 
 struct DirectPathFrameCounters {
@@ -47,13 +48,21 @@ struct DirectPathFrameCounters {
 	uint32_t pipeline_creation_requests = 0;
 	uint32_t pipeline_creation_successes = 0;
 	uint32_t pipeline_creation_failures = 0;
+	uint32_t pipeline_failed_identity_reuses = 0;
+	uint32_t pipeline_cache_evictions = 0;
+	uint32_t pipeline_draw_list_violations = 0;
+	uint32_t pipeline_cache_limit = 0;
+	uint64_t pipeline_pre_draw_wait_usec = 0;
 	uint32_t active_pipeline_cache_size = 0;
+	bool device_pipeline_cache_enabled = false;
+	String device_pipeline_cache_uuid;
 
 	Dictionary to_dictionary() const;
 };
 
 class DirectPathStatistics {
 	DirectPathFrameCounters frame_counters;
+	bool draw_list_active = false;
 
 public:
 	static DirectPathStatistics &get_singleton();
@@ -72,7 +81,15 @@ public:
 	void record_pipeline_creation_request();
 	void record_pipeline_creation_success();
 	void record_pipeline_creation_failure();
+	void record_pipeline_failed_identity_reuse();
+	void record_pipeline_cache_evictions(uint32_t p_count);
+	void record_pipeline_draw_list_violation();
+	void record_pipeline_pre_draw_wait(uint64_t p_usec);
+	void set_pipeline_cache_limit(uint32_t p_limit);
 	void set_active_pipeline_cache_size(uint32_t p_size);
+	void set_device_pipeline_cache_info(bool p_enabled, const String &p_uuid);
+	void set_draw_list_active(bool p_active);
+	bool is_draw_list_active() const;
 
 	DirectPathFrameCounters get_frame_snapshot() const;
 };

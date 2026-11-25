@@ -10,6 +10,7 @@ export const REQUIRED_STAGES = [
   "Initialize Shading Strategy",
   "Collect Draw Items",
   "Sort Draw Items",
+  "Resolve Pipelines",
   "Upload Camera Data",
   "Prepare Complete",
   "Record BaseColor Pass",

@@ -110,6 +110,9 @@
           }
         }
       }
+    },
+    "post_capture_counters": {
+      "type": "object"
     }
   },
   "$defs": {

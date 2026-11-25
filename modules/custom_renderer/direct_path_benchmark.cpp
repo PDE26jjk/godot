@@ -64,6 +64,7 @@ const char *const EXPECTED_STAGES[] = {
 	"Initialize Shading Strategy",
 	"Collect Draw Items",
 	"Sort Draw Items",
+	"Resolve Pipelines",
 	"Upload Camera Data",
 	"Prepare Complete",
 	"Record BaseColor Pass",
@@ -85,6 +86,11 @@ const char *const COUNTER_KEYS[] = {
 	"pipeline_creation_requests",
 	"pipeline_creation_successes",
 	"pipeline_creation_failures",
+	"pipeline_failed_identity_reuses",
+	"pipeline_cache_evictions",
+	"pipeline_draw_list_violations",
+	"pipeline_cache_limit",
+	"pipeline_pre_draw_wait_usec",
 	"active_pipeline_cache_size",
 };
 
@@ -639,6 +645,9 @@ bool DirectPathBenchmark::_collect_frame_sample(String &r_error) {
 	sample.structural_counters.erase("pipeline_creation_requests");
 	sample.structural_counters.erase("pipeline_creation_successes");
 	sample.structural_counters.erase("pipeline_creation_failures");
+	sample.structural_counters.erase("pipeline_failed_identity_reuses");
+	sample.structural_counters.erase("pipeline_cache_evictions");
+	sample.structural_counters.erase("pipeline_pre_draw_wait_usec");
 	samples.push_back(sample);
 	measured_frame_count++;
 	return true;
@@ -730,6 +739,7 @@ void DirectPathBenchmark::_complete_image_capture(const String &p_image_path, in
 	image_artifact["note"] = "Reference image renders without MSAA because MSAA SubViewport readback is unavailable.";
 	artifacts["image"] = image_artifact;
 	result["artifacts"] = artifacts;
+	result["post_capture_counters"] = DirectPathStatistics::get_singleton().get_frame_snapshot().to_dictionary();
 
 	Error error = _write_json_atomic(config->get_output_json(), result);
 	if (error != OK) {

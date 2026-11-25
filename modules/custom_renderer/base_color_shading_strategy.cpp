@@ -95,6 +95,7 @@ void BaseColorShadingStrategy::_initialize() {
 
 	shader = rd->shader_create_from_spirv(shader_file->get_spirv_stages(), "CustomBaseColorStrategy");
 	ERR_FAIL_COND(shader.is_null());
+	shader_semantic_hash = String(base_color_shader_glsl).hash64();
 
 	camera_uniform_buffer = rd->uniform_buffer_create(sizeof(CameraData));
 	sampler = RendererRD::MaterialStorage::get_singleton()->sampler_rd_get_default(
@@ -104,6 +105,9 @@ void BaseColorShadingStrategy::_initialize() {
 			RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_WHITE);
 
 	initialized = shader.is_valid() && camera_uniform_buffer.is_valid() && sampler.is_valid() && white_texture.is_valid();
+	if (initialized && !pipeline_cache) {
+		pipeline_cache = memnew(CustomPipelineCache);
+	}
 }
 
 RID BaseColorShadingStrategy::_get_texture_uniform_set(RID p_texture) {
@@ -139,59 +143,39 @@ RID BaseColorShadingStrategy::_get_texture_uniform_set(RID p_texture) {
 	return uniform_set;
 }
 
-RID BaseColorShadingStrategy::_get_pipeline(const PipelineKey &p_key) {
-	RenderingDevice *rd = RD::get_singleton();
-	ERR_FAIL_NULL_V(rd, RID());
-
-	if (pipelines.has(p_key)) {
-		const RID cached = pipelines[p_key];
-		if (rd->render_pipeline_is_valid(cached)) {
-			DirectPathStatistics::get_singleton().record_pipeline_cache_hit();
-			return cached;
-		}
-		pipelines.erase(p_key);
-	}
-	DirectPathStatistics::get_singleton().record_pipeline_cache_miss();
-
-	const RD::RenderPrimitive primitive = get_render_primitive(p_key.primitive);
-	if (primitive == RD::RENDER_PRIMITIVE_MAX) {
-		DirectPathStatistics::get_singleton().record_pipeline_creation_failure();
-		return RID();
-	}
-
-	RD::PipelineRasterizationState rasterization;
-	rasterization.cull_mode = RD::POLYGON_CULL_DISABLED;
-
-	RD::PipelineMultisampleState multisample;
-	multisample.sample_count = p_key.samples;
-
-	RD::PipelineDepthStencilState depth;
-	depth.enable_depth_test = true;
-	depth.enable_depth_write = !p_key.transparent;
-	depth.depth_compare_operator = RD::COMPARE_OP_GREATER_OR_EQUAL;
-
-	const RD::PipelineColorBlendState blend = p_key.transparent
+CustomPipelineCache::Identity BaseColorShadingStrategy::_build_pipeline_identity(
+		RD::VertexFormatID p_vertex_format,
+		RD::FramebufferFormatID p_framebuffer_format,
+		RD::TextureSamples p_samples,
+		RSE::PrimitiveType p_primitive,
+		bool p_transparent,
+		uint32_t p_view_count,
+		uint32_t p_input_mask,
+		RD::DataFormat p_color_format,
+		RD::DataFormat p_depth_format,
+		bool p_vrs_enabled) const {
+	CustomPipelineCache::Identity identity;
+	identity.shader = shader;
+	identity.framebuffer_format = p_framebuffer_format;
+	identity.vertex_format = p_vertex_format;
+	identity.render_pass = 0;
+	identity.primitive = get_render_primitive(p_primitive);
+	identity.rasterization.cull_mode = RD::POLYGON_CULL_DISABLED;
+	identity.multisample.sample_count = p_samples;
+	identity.depth_stencil.enable_depth_test = true;
+	identity.depth_stencil.enable_depth_write = !p_transparent;
+	identity.depth_stencil.depth_compare_operator = RD::COMPARE_OP_GREATER_OR_EQUAL;
+	identity.color_blend = p_transparent
 			? RD::PipelineColorBlendState::create_blend()
 			: RD::PipelineColorBlendState::create_disabled();
-
-	DirectPathStatistics::get_singleton().record_pipeline_creation_request();
-	const RID pipeline = rd->render_pipeline_create(
-			shader,
-			p_key.framebuffer_format,
-			p_key.vertex_format,
-			primitive,
-			rasterization,
-			multisample,
-			depth,
-			blend,
-			0);
-	if (pipeline.is_valid()) {
-		pipelines[p_key] = pipeline;
-		DirectPathStatistics::get_singleton().record_pipeline_creation_success();
-	} else {
-		DirectPathStatistics::get_singleton().record_pipeline_creation_failure();
-	}
-	return pipeline;
+	identity.dynamic_state_flags = 0;
+	identity.view_count = p_view_count;
+	identity.input_mask = p_input_mask;
+	identity.shader_semantic_hash = shader_semantic_hash;
+	identity.color_format = p_color_format;
+	identity.depth_format = p_depth_format;
+	identity.vrs_enabled = p_vrs_enabled;
+	return identity;
 }
 
 Color BaseColorShadingStrategy::_get_material_color(RID p_material) const {
@@ -239,22 +223,12 @@ bool BaseColorShadingStrategy::_material_is_transparent(RID p_material) const {
 	return _get_material_color(p_material).a < 0.999f;
 }
 
-void BaseColorShadingStrategy::_clear_pipeline_cache() {
-	RenderingDevice *rd = RD::get_singleton();
-	if (!rd) {
-		return;
-	}
-	for (const KeyValue<PipelineKey, RID> &entry : pipelines) {
-		if (entry.value.is_valid() && rd->render_pipeline_is_valid(entry.value)) {
-			rd->free_rid(entry.value);
-		}
-	}
-	pipelines.clear();
-}
-
 bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_framebuffer) {
 	CUSTOM_RENDERER_PROFILE_STAGE("Initialize Shading Strategy");
 	DirectPathStatistics::get_singleton().begin_frame();
+	if (pipeline_cache) {
+		pipeline_cache->refresh_statistics();
+	}
 
 	ERR_FAIL_NULL_V(p_render_data, false);
 	ERR_FAIL_COND_V(p_render_data->render_buffers.is_null(), false);
@@ -273,6 +247,10 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 	const RD::FramebufferFormatID framebuffer_format = rd->framebuffer_get_format(p_framebuffer);
 	const RD::TextureSamples samples = p_render_data->render_buffers->get_texture_samples();
 	const uint64_t input_mask = (1ULL << RSE::ARRAY_VERTEX) | (1ULL << RSE::ARRAY_TEX_UV);
+	const uint32_t view_count = p_render_data->render_buffers->get_view_count();
+	const RD::DataFormat color_format = p_render_data->render_buffers->get_base_data_format();
+	const RD::DataFormat depth_format = RenderSceneBuffersRD::get_depth_format(false, samples != RD::TEXTURE_SAMPLES_1, false);
+	const bool vrs_enabled = p_render_data->render_buffers->has_texture(RB_SCOPE_VRS, RB_TEXTURE);
 
 	CUSTOM_RENDERER_PROFILE_STAGE("Collect Draw Items");
 
@@ -319,18 +297,6 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 			const RSE::PrimitiveType primitive = mesh_storage->mesh_surface_get_primitive(surface);
 			const bool transparent = _material_is_transparent(material);
 
-			PipelineKey key;
-			key.vertex_format = vertex_format;
-			key.framebuffer_format = framebuffer_format;
-			key.primitive = primitive;
-			key.samples = samples;
-			key.transparent = transparent;
-
-			const RID pipeline = _get_pipeline(key);
-			if (pipeline.is_null()) {
-				continue;
-			}
-
 			const RID texture = _get_material_texture(material);
 			const RID uniform_set = _get_texture_uniform_set(texture);
 			if (uniform_set.is_null()) {
@@ -338,7 +304,9 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 			}
 
 			DrawItem item;
-			item.pipeline = pipeline;
+			item.pipeline_key.vertex_format = vertex_format;
+			item.pipeline_key.primitive = primitive;
+			item.pipeline_key.transparent = transparent;
 			item.vertex_array = vertex_array;
 			item.material_uniform_set = uniform_set;
 			item.vertex_count = mesh_storage->mesh_surface_get_vertex_count(surface);
@@ -364,7 +332,41 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 	draw_items.sort_custom<DrawItemComparator>();
 	DirectPathStatistics::get_singleton().set_visible_surfaces(draw_items.size());
 	DirectPathStatistics::get_singleton().set_skinned_draws(skinned_count);
-	DirectPathStatistics::get_singleton().set_active_pipeline_cache_size(pipelines.size());
+
+	CUSTOM_RENDERER_PROFILE_STAGE("Resolve Pipelines");
+	HashMap<PipelineBucketKey, RID, PipelineBucketKey> resolved_pipelines;
+	for (const DrawItem &item : draw_items) {
+		if (resolved_pipelines.has(item.pipeline_key)) {
+			continue;
+		}
+		if (get_render_primitive(item.pipeline_key.primitive) == RD::RENDER_PRIMITIVE_MAX) {
+			resolved_pipelines[item.pipeline_key] = RID();
+			continue;
+		}
+		const CustomPipelineCache::Identity identity = _build_pipeline_identity(
+				item.pipeline_key.vertex_format,
+				framebuffer_format,
+				samples,
+				item.pipeline_key.primitive,
+				item.pipeline_key.transparent,
+				view_count,
+				uint32_t(input_mask),
+				color_format,
+				depth_format,
+				vrs_enabled);
+		resolved_pipelines[item.pipeline_key] = pipeline_cache->get_pipeline(identity, RSE::PIPELINE_SOURCE_DRAW);
+	}
+
+	Vector<DrawItem> resolved_draw_items;
+	resolved_draw_items.reserve(draw_items.size());
+	for (DrawItem &item : draw_items) {
+		item.pipeline = resolved_pipelines[item.pipeline_key];
+		if (item.pipeline.is_valid()) {
+			resolved_draw_items.push_back(item);
+		}
+	}
+	draw_items = resolved_draw_items;
+	DirectPathStatistics::get_singleton().set_active_pipeline_cache_size(pipeline_cache->get_size());
 
 	CUSTOM_RENDERER_PROFILE_STAGE("Upload Camera Data");
 	const Projection correction = Projection::create_depth_correction(true);
@@ -375,7 +377,7 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 
 	if (last_surface_count != draw_items.size() || last_transparent_count != transparent_count || last_skinned_count != skinned_count) {
 		print_line(vformat("[CustomRenderer] backend=%s strategy=%s surfaces=%d transparent=%d skinned=%d pipelines=%d",
-				rd->get_device_api_name(), get_name(), draw_items.size(), transparent_count, skinned_count, pipelines.size()));
+				rd->get_device_api_name(), get_name(), draw_items.size(), transparent_count, skinned_count, pipeline_cache->get_size()));
 		last_surface_count = draw_items.size();
 		last_transparent_count = transparent_count;
 		last_skinned_count = skinned_count;
@@ -393,6 +395,7 @@ void BaseColorShadingStrategy::render(RenderDataRD *p_render_data, RID p_framebu
 	Vector<Color> clear_colors;
 	clear_colors.push_back(p_clear_color);
 	const RD::DrawListID draw_list = rd->draw_list_begin(p_framebuffer, RD::DRAW_CLEAR_ALL, clear_colors, 0.0f, 0);
+	DirectPathStatistics::get_singleton().set_draw_list_active(true);
 
 	for (const DrawItem &item : draw_items) {
 		DirectPathStatistics::get_singleton().record_pipeline_bind();
@@ -419,6 +422,8 @@ void BaseColorShadingStrategy::render(RenderDataRD *p_render_data, RID p_framebu
 	}
 
 	rd->draw_list_end();
+	DirectPathStatistics::get_singleton().set_draw_list_active(false);
+	pipeline_cache->end_frame();
 }
 
 void BaseColorShadingStrategy::release() {
@@ -427,7 +432,10 @@ void BaseColorShadingStrategy::release() {
 		return;
 	}
 
-	_clear_pipeline_cache();
+	if (pipeline_cache) {
+		memdelete(pipeline_cache);
+		pipeline_cache = nullptr;
+	}
 	for (const KeyValue<RID, RID> &entry : texture_uniform_sets) {
 		if (entry.value.is_valid() && rd->uniform_set_is_valid(entry.value)) {
 			rd->free_rid(entry.value);

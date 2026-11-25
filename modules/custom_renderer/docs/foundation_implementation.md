@@ -89,6 +89,7 @@ the following stages under the engine's `Render 3D Scene` entry:
 - `CR: Initialize Shading Strategy`
 - `CR: Collect Draw Items`
 - `CR: Sort Draw Items`
+- `CR: Resolve Pipelines`
 - `CR: Upload Camera Data`
 - `CR: Prepare Complete`
 - `CR: Record BaseColor Pass`
