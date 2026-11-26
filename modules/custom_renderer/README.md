@@ -22,10 +22,18 @@ The engine creates `RenderBaseColor` through a factory registered by this module
 - Copies the result into the normal viewport render target.
 - Runs the renderer's post-process and tonemap handoff after the custom scene pass.
 - Exposes named custom-renderer stages in the editor Visual Profiler.
+- Batches compatible static opaque surfaces by pipeline through indexed
+  indirect commands.
+- Converts newly visible static geometry on worker threads while rendering the
+  source surfaces through the direct path.
+- Keeps transient transforms and material values in frame-ring storage buffers.
+- Packs compatible albedo textures into bounded material pages.
+- Preserves per-surface fallback for transparent, skinned, incompatible and
+  unavailable-pipeline content.
 
 The module does not yet implement:
 
-- Lighting, shadows, GI, full transparency sorting, normal mapping, or batching.
+- Lighting, shadows, GI, normal mapping or clustered visibility.
 - Multimesh and particle geometry.
 - Renderer-specific pipeline specialization or mobile GPU tuning.
 
@@ -71,6 +79,19 @@ identify Forward+.
 - `render_base_color.h/.cpp`: renderer-method implementation and render-buffer integration.
 - `shaders/base_color.glsl`: vertex and fragment shader stages; SCons generates `base_color.glsl.gen.h`.
 - `base_color_renderer.h/.cpp`: standalone diagnostic scene node.
+- `batching_feasibility_spike.h/.cpp`: opt-in Vulkan indirect and geometry
+  conversion validation.
+- `gpu_batching_abi.h`: frozen instance, material, geometry-range and indirect
+  command layout plus resource budgets.
+- `batching_gpu_storage.h/.cpp`: frame-ring instance/material buffers, stable
+  record indices and dirty-range uploads.
+- `batching_geometry_pool.h/.cpp`: persistent canonical geometry pages, range
+  reuse and delayed invalidation.
+- `batching_material_pages.h/.cpp`: compatible texture-array pages, layer
+  assignment and memory budgets.
+- `shaders/page_base_color.glsl`: per-surface material-page shader.
+- `shaders/batch_base_color.glsl`: indirect batch shader using
+  `gl_InstanceIndex`.
 - `register_types.cpp`: class registration and renderer factory registration.
 
 ## Design Documents
@@ -79,6 +100,28 @@ identify Forward+.
   backend constraints.
 - `docs/pipeline_identity_cache.md`: versioned identity, scoped cache,
   off-draw-list creation and device-cache behavior.
+- `docs/batching_feasibility_spikes.md`: Vulkan instance-index, indirect
+  capability and CPU geometry conversion results.
+- `docs/batching_baseline_contract.md`: direct-path counters, RenderDoc
+  reproducibility, scene inventory, ABI and budgets.
+- `docs/batching_gpu_storage.md`: frame-ring, dirty-update and record-path
+  validation.
+- `docs/batching_geometry_pool.md`: canonical geometry pages, lifetime and
+  Bistro measurements.
+- `docs/batching_material_pages.md`: texture compatibility, page budgets and
+  fallback behavior.
+- `docs/benchmarks/batching_performance.json`: direct and batched three-process
+  performance results.
+- `docs/benchmarks/batching_image_comparison.json`: fixed-scene, animation and
+  mutation image comparisons.
+- `docs/benchmarks/batching_renderdoc_before.json`: current-code direct-path
+  Vulkan capture summary.
+- `docs/benchmarks/batching_renderdoc_after.json`: Vulkan indirect submission
+  capture summary.
+- `docs/benchmarks/batching_failure_validation.json`: degraded submission,
+  budget exhaustion, pipeline fallback and record-overflow results.
+- `docs/benchmarks/batching_reveal_stutter.json`: orthographic
+  wall-to-hall visibility reveal diagnosis.
 - `openspec/changes/custom-renderer-foundation`: independent scene host and
   replaceable shading strategy.
 - `openspec/changes/pipeline-identity-cache`: versioned pipeline identity,
@@ -100,6 +143,21 @@ node .\benchmarks\run_direct_path_benchmark.mjs
 Pipeline identity cache behavior and diagnostics are documented in
 `docs/pipeline_identity_cache.md`.
 
+Dynamic batching feasibility results are documented in
+`docs/batching_feasibility_spikes.md`. Run its three-process validation with:
+
+```powershell
+node .\benchmarks\run_batching_feasibility_spike.mjs
+```
+
+Compare two rendered images with the documented batching tolerance:
+
+```powershell
+python .\benchmarks\compare_images.py `
+  R:\Temp\custom_renderer_final_direct\run-01.png `
+  R:\Temp\custom_renderer_final_batched\run-01.png
+```
+
 ## Build
 
 Rider and command-line incremental builds must use the existing Ninja wrapper:
@@ -118,8 +176,13 @@ alter the shared build environment without regenerating the Ninja graph used by
 Rider, forcing thousands of unnecessary rebuilds.
 
 Regenerate the Ninja graph only after changing SConstruct files, build options,
-the module list or generated-file rules. The maintained configuration is
-documented in `R:\git\godot_projects\godot-rider-debugging.md`.
+the module list, generated-file rules, or adding/removing C++ source files. The
+maintained configuration is documented in
+`R:\git\godot_projects\godot-rider-debugging.md`.
+Run graph generation from a non-interactive console. If an interrupted
+generation leaves `.ninja\scons_daemon_dirty` or
+`.ninja\scons_daemon_portfile`, remove only those stale exact files before
+running the documented command again.
 Use Rider's `Build` for normal Debug launches; reserve `Rebuild` for changes that
 actually require a new Ninja graph. If a direct SCons call has already
 desynchronized the two states, run the wrapper once to convergence, verify with

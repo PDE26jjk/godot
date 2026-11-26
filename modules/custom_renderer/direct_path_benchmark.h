@@ -58,6 +58,8 @@ class DirectPathBenchmarkConfig : public RefCounted {
 	int measured_frames = 120;
 	int repeat_count = 3;
 	double unstable_threshold_percent = 40.0;
+	double camera_rotation_degrees_per_second = 0.0;
+	double camera_start_yaw_degrees = 0.0;
 	String output_json = "res://renders/benchmarks/direct_path_run.json";
 	String output_report = "res://renders/benchmarks/direct_path_run.md";
 	String output_image = "res://renders/benchmarks/direct_path_run.png";
@@ -79,6 +81,8 @@ class DirectPathBenchmarkConfig : public RefCounted {
 	void _set_measured_frames(int p_value);
 	void _set_repeat_count(int p_value);
 	void _set_unstable_threshold_percent(double p_value);
+	void _set_camera_rotation_degrees_per_second(double p_value);
+	void _set_camera_start_yaw_degrees(double p_value);
 	void _set_output_json(const String &p_value);
 	void _set_output_report(const String &p_value);
 	void _set_output_image(const String &p_value);
@@ -101,6 +105,8 @@ public:
 	int get_measured_frames() const;
 	int get_repeat_count() const;
 	double get_unstable_threshold_percent() const;
+	double get_camera_rotation_degrees_per_second() const;
+	double get_camera_start_yaw_degrees() const;
 	String get_output_json() const;
 	String get_output_report() const;
 	String get_output_image() const;
@@ -121,6 +127,7 @@ class DirectPathBenchmark : public Node {
 
 	struct FrameSample {
 		uint32_t frame_index = 0;
+		double frame_msec = 0.0;
 		double total_cpu_msec = 0.0;
 		double total_gpu_msec = 0.0;
 		Vector<StageTiming> stages;
@@ -141,11 +148,14 @@ class DirectPathBenchmark : public Node {
 	String status = "initializing";
 	String failure_message;
 	Viewport *benchmark_viewport = nullptr;
+	Camera3D *benchmark_camera = nullptr;
+	uint64_t last_frame_post_draw_usec = 0;
 
 	void _set_camera_recursive(Node *p_node, Camera3D *p_target);
+	void _rotate_camera(double p_delta);
 	void _start_benchmark();
 	void _on_frame_post_draw();
-	bool _collect_frame_sample(String &r_error);
+	bool _collect_frame_sample(double p_frame_msec, String &r_error);
 	void _finish_benchmark();
 	void _complete_image_capture(const String &p_image_path, int p_error);
 	bool _validate_runtime(String &r_error) const;

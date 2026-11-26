@@ -648,6 +648,8 @@ public:
 
 	virtual RID texture_get_rd_texture(RID p_texture, bool p_srgb = false) const override;
 	virtual uint64_t texture_get_native_handle(RID p_texture, bool p_srgb = false) const override;
+	uint64_t texture_get_revision(RID p_texture) const;
+	bool texture_is_render_target(RID p_texture) const;
 
 	//internal usage
 	_FORCE_INLINE_ TextureType texture_get_type(RID p_texture) {

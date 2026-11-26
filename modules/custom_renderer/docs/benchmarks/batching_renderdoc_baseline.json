@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "status": "success",
+  "api": "Vulkan",
+  "degraded": false,
+  "independent_process_captures": 2,
+  "events": 2085,
+  "draws": 1979,
+  "passes": [
+    {
+      "name": "custom_color",
+      "event": 70,
+      "first_draw_event": 79,
+      "draws": 1977,
+      "triangles": 997256,
+      "viewport": [1280, 720],
+      "color_format": "R16G16B16A16_FLOAT",
+      "depth_format": "D32S8",
+      "vertex_shader": 41329,
+      "fragment_shader": 41330
+    },
+    {
+      "name": "tonemap",
+      "event": 9971,
+      "draws": 1,
+      "triangles": 1,
+      "viewport": [1280, 720]
+    },
+    {
+      "name": "present",
+      "event": 10044,
+      "draws": 1,
+      "triangles": 2,
+      "viewport": [1280, 720]
+    }
+  ],
+  "reproducibility": {
+    "info_identical": true,
+    "pass_stats_identical": true,
+    "exported_event": 9972,
+    "exported_image_sha256": "CE774AD4CDA16D7BA40EE0C7510252DF99CDA50ADFF44F64338D568F78352687",
+    "image_diff_pixels": 0,
+    "image_total_pixels": 921600,
+    "image_diff_ratio": 0.0
+  },
+  "notes": [
+    "Capture files remain outside the repository.",
+    "Dual-capture replay in one RenderDoc process failed with VK_ERROR_INVALID_OPAQUE_CAPTURE_ADDRESS; reproducibility was verified with independent per-capture analysis and exact exported-image comparison."
+  ]
+}

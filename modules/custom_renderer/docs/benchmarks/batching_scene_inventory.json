@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "scene": "res://main.tscn",
+  "mesh_instance_count": 1136,
+  "surface_count": 1999,
+  "unique_mesh_count": 1136,
+  "unique_material_count": 66,
+  "unique_texture_count": 63,
+  "mesh_type_counts": {
+    "ArrayMesh": 1997,
+    "BoxMesh": 1,
+    "PlaneMesh": 1
+  },
+  "material_property_counts": {
+    "albedo_texture": 1995,
+    "alpha_false": 1428,
+    "alpha_true": 570,
+    "cull_mode_0": 1734,
+    "cull_mode_2": 264,
+    "depth_draw_mode_0": 1998,
+    "has_uv1_true": 1999,
+    "no_albedo_texture": 3,
+    "non_base_material": 1,
+    "normal_enabled_false": 3,
+    "normal_enabled_true": 1995,
+    "shading_mode_1": 1998,
+    "texture_filter_3": 3,
+    "texture_filter_5": 1995,
+    "texture_repeat_true": 1998,
+    "transparency_0": 1428,
+    "transparency_1": 570,
+    "vertex_color_albedo_false": 1998
+  },
+  "texture_dimension_counts": {
+    "16x16": 912,
+    "2048x2048": 1083
+  },
+  "texture_format_counts": {
+    "compressed_true": 1995,
+    "dxt1": 994,
+    "dxt5": 1001,
+    "mipmaps_true": 1995
+  }
+}

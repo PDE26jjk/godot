@@ -22,7 +22,8 @@ all mouse input through. It does not use editor or keyboard/mouse automation.
 
 The current benchmark includes the `CR: Resolve Pipelines` stage and pipeline
 cache identity, wait, eviction, failure, device-cache and draw-list violation
-counters.
+counters. It also includes `CR: Upload Batching Data` plus frame-ring record,
+dirty-update, stable-key and invalid-index counters.
 
 ## Command
 
@@ -41,6 +42,20 @@ node .\benchmarks\run_direct_path_benchmark.mjs `
   --frames 120 `
   --runs 3
 ```
+
+Orthographic camera rotation and cold-reveal diagnostics can be enabled without
+input automation:
+
+```text
+CUSTOM_RENDERER_BENCHMARK_CAMERA_ROTATION_DPS
+CUSTOM_RENDERER_BENCHMARK_CAMERA_START_YAW
+```
+
+The rotation starts after warmup and preserves the benchmark camera's
+projection. Raw samples include wall-clock frame intervals in addition to CPU
+and GPU stage timings. This mode permits missing profiler stages because a
+frame that blocks inside mesh conversion may not produce a complete timestamp
+tree.
 
 The runner exits non-zero when configuration validation, process execution,
 image capture, JSON generation, structural-counter comparison or report
@@ -84,12 +99,45 @@ runs:
 | Direct fallback draws | 1977 |
 | Active pipeline cache entries | 3 |
 
+The GPU data-storage stage adds:
+
+| Counter | Value |
+|---|---:|
+| Instance records | 1977 |
+| Material records | 65 |
+| Stable instance keys | 1977 |
+| Stable material keys | 65 |
+| Instance records updated after warmup | 0 |
+| Material records updated after warmup | 0 |
+| Instance update ranges after warmup | 0 |
+| Material update ranges after warmup | 0 |
+| Invalid indices | 0 |
+
+The persistent geometry stage reports:
+
+| Counter | Value |
+|---|---:|
+| Static surfaces rendered from pool ranges | 1405 |
+| Direct fallback surfaces | 572 |
+| Geometry pages | 3 |
+| Canonical geometry bytes | 20608556 |
+| LOD0 ranges | 1405 |
+| Surfaces with generated LOD data | 1170 |
+
+Orthographic reveal diagnosis is recorded in
+`docs/benchmarks/batching_reveal_stutter.json`. It reproduces up to 337 ms
+frame stalls in the pre-fix synchronous path. The asynchronous implementation
+removes the GPU readback and worker conversion is no longer executed inside the
+render frame.
+
 Measured stability:
 
-- CPU median variation: 2.39 percent
-- GPU median variation: 25.21 percent
-- Dominant CPU stage: `Collect Draw Items`, 2.579 ms median
-- Dominant GPU stage: `Record BaseColor Pass`, 0.746 ms median
+- Total CPU median: 5.199 ms
+- Total GPU median: 0.975 ms
+- CPU median variation: 9.26 percent
+- GPU median variation: 33.89 percent
+- Dominant CPU stage: `Collect Draw Items`, 2.241 ms median
+- Dominant GPU stage: `Record BaseColor Pass`, 0.852 ms median
 
 The cold and warm direct path performs one pipeline bind, one material bind,
 one vertex-array bind and one draw submission per visible surface. Pipeline

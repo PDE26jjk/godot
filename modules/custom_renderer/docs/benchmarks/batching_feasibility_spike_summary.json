@@ -1,0 +1,182 @@
+{
+  "schema_version": 1,
+  "status": "success",
+  "timestamp": "2026-11-25T14:50:11.276Z",
+  "backend": {
+    "graphics_api": "Vulkan",
+    "graphics_api_version": "1.4.357",
+    "device": "NVIDIA GeForce RTX 3070 Laptop GPU"
+  },
+  "capabilities": {
+    "degraded_path": "Not required on this device.",
+    "draw_indirect_first_instance": true,
+    "multi_draw_indirect": true,
+    "submission_mode": "grouped_multi_draw"
+  },
+  "abi": {
+    "frames_in_flight": 2,
+    "geometry_range_alignment": 16,
+    "geometry_range_size": 16,
+    "indirect_indexed_command_size": 20,
+    "instance_record_alignment": 16,
+    "instance_record_size": 64,
+    "material_record_alignment": 16,
+    "material_record_size": 32,
+    "version": 1,
+    "strategy_independent": true,
+    "header_dependencies": [
+      "<cstddef>",
+      "<cstdint>"
+    ]
+  },
+  "instance_index_test": {
+    "first_instance": 2,
+    "expected_record": 224,
+    "observed_records": [
+      224,
+      224,
+      224
+    ],
+    "passed": true
+  },
+  "scene_conversion": {
+    "mesh_count": 1114,
+    "surface_count": 1977,
+    "supported_surface_count": 1977,
+    "compressed_surface_count": 0,
+    "converted_vertices": 774744,
+    "converted_indices": 2991768,
+    "source_bytes": 34011024,
+    "destination_bytes": 27461952,
+    "lod_index_bytes": 5190108,
+    "source_readback_usec": {
+      "min": 1298436,
+      "median": 1319153,
+      "max": 1344604
+    },
+    "decode_usec": {
+      "min": 200705,
+      "median": 201575,
+      "max": 206335
+    },
+    "interleave_usec": {
+      "min": 32144,
+      "median": 32188,
+      "max": 32875
+    },
+    "total_usec": {
+      "min": 1568606,
+      "median": 1597189,
+      "max": 1614600
+    }
+  },
+  "synthetic_compressed_conversion": {
+    "grid_size": 128,
+    "surface_count": 1,
+    "compressed_surface_count": 1,
+    "converted_vertices": 16384,
+    "converted_indices": 96774,
+    "source_bytes": 390156,
+    "destination_bytes": 714776,
+    "source_readback_usec": {
+      "min": 652,
+      "median": 769,
+      "max": 770
+    },
+    "decode_usec": {
+      "min": 1061,
+      "median": 1076,
+      "max": 1108
+    },
+    "interleave_usec": {
+      "min": 735,
+      "median": 929,
+      "max": 945
+    },
+    "total_usec": {
+      "min": 2592,
+      "median": 2736,
+      "max": 2803
+    }
+  },
+  "surface_inventory": {
+    "compressed_surface_count": 0,
+    "duplicate_texture_residency_bytes": 134224624,
+    "dynamic_surface_count": 2,
+    "geometry_budget_fits": true,
+    "geometry_index_budget_bytes": 134217728,
+    "geometry_index_bytes": 11967072,
+    "geometry_vertex_budget_bytes": 268435456,
+    "geometry_vertex_bytes": 15494880,
+    "index_format_counts": {
+      "uint16": 1977
+    },
+    "lod_counts": {
+      "1": 294,
+      "2": 306,
+      "3": 432,
+      "4": 387,
+      "5": 293,
+      "6": 15,
+      "7": 8,
+      "8": 1,
+      "none": 241
+    },
+    "material_count": 65,
+    "material_flag_counts": {
+      "albedo_texture": 1974,
+      "alpha_color": 570,
+      "cull_mode_missing": 1977,
+      "depth_draw_missing": 1977,
+      "no_albedo_texture": 3,
+      "normal_enabled_missing": 1977,
+      "opaque_albedo": 1407,
+      "shading_mode_missing": 1977,
+      "transparency_0": 1977,
+      "vertex_color_albedo_missing": 1977
+    },
+    "material_page_budget_bytes": 536870912,
+    "material_page_budget_fits": true,
+    "material_page_entries": 62,
+    "material_page_group_sizes": {
+      "130|type1:2048x2048x1:12mips:1layers|custom_anisotropic_repeat": 117441072,
+      "136|type1:16x16x1:5mips:1layers|custom_anisotropic_repeat": 6256,
+      "136|type1:2048x2048x1:12mips:1layers|custom_anisotropic_repeat": 16777296
+    },
+    "material_page_group_entry_counts": {
+      "130|type1:2048x2048x1:12mips:1layers|custom_anisotropic_repeat": 42,
+      "136|type1:16x16x1:5mips:1layers|custom_anisotropic_repeat": 17,
+      "136|type1:2048x2048x1:12mips:1layers|custom_anisotropic_repeat": 3
+    },
+    "material_page_groups": 3,
+    "missing_material_count": 0,
+    "opaque_surface_count": 1407,
+    "primitive_counts": {
+      "3": 1977
+    },
+    "projected_material_page_bytes": 134224624,
+    "sampler_class_counts": {
+      "custom_anisotropic_repeat": 1974
+    },
+    "source_and_page_texture_bytes": 268449248,
+    "static_opaque_candidate_meshes": 854,
+    "static_opaque_candidate_surfaces": 1405,
+    "surface_count": 1977,
+    "texture_count": 62,
+    "texture_dimension_counts": {
+      "type1:16x16x1:5mips:1layers": 912,
+      "type1:2048x2048x1:12mips:1layers": 1062
+    },
+    "texture_format_counts": {
+      "130": 973,
+      "136": 1001
+    },
+    "texture_source_bytes": 134224624,
+    "transparent_surface_count": 570,
+    "vertex_format_counts": {
+      "0x800001017": 1,
+      "0x800001037": 1974,
+      "0x800001c37": 2
+    }
+  }
+}

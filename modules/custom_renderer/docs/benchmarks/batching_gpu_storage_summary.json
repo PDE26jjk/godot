@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "status": "success",
+  "frames_in_flight": 2,
+  "instance_capacity": 4096,
+  "material_capacity": 512,
+  "structural_counters": {
+    "batching_instance_records": 1977,
+    "batching_material_records": 65,
+    "batching_instance_records_updated": 0,
+    "batching_material_records_updated": 0,
+    "batching_instance_update_ranges": 0,
+    "batching_material_update_ranges": 0,
+    "batching_invalid_indices": 0,
+    "batching_stable_instance_keys": 1977,
+    "batching_stable_material_keys": 65,
+    "pipeline_cache_entries": 3
+  },
+  "self_test": {
+    "frame_ring_passed": true,
+    "dirty_update_passed": true,
+    "invalid_index_rejection_passed": true,
+    "record_capacity_recycling_passed": true
+  },
+  "mutation_capture": {
+    "frames": 12,
+    "pixels_differing": 1,
+    "total_pixels": 921600,
+    "sha256": "8DA2C414CE43A0B30393227BFCEE8F4A7F87AFB451292696F87739086C0C0DCC"
+  },
+  "direct_path_image_md5": "c51fc41af64962783759a2ef762777a8"
+}

@@ -11,6 +11,8 @@ export const REQUIRED_STAGES = [
   "Collect Draw Items",
   "Sort Draw Items",
   "Resolve Pipelines",
+  "Build Indirect Groups",
+  "Upload Batching Data",
   "Upload Camera Data",
   "Prepare Complete",
   "Record BaseColor Pass",
@@ -68,6 +70,18 @@ function parseNumber(value, name) {
   return number;
 }
 
+function parseNonNegativeNumber(value, name) {
+  const number = Number(value);
+  if (!Number.isFinite(number) || number < 0) {
+    throw new Error(`${name} must be a non-negative number`);
+  }
+  return number;
+}
+
+function parseNumberOrZero(value, name) {
+  return parseNonNegativeNumber(value, name);
+}
+
 export function normalizeConfig(baseConfig, overrides = {}) {
   const viewport = overrides.width && overrides.height
     ? [parseInteger(overrides.width, "width"), parseInteger(overrides.height, "height")]
@@ -94,6 +108,18 @@ export function normalizeConfig(baseConfig, overrides = {}) {
     timeout_seconds: overrides.timeout === undefined
       ? parseNumber(baseConfig.timeout_seconds, "timeout_seconds")
       : parseNumber(overrides.timeout, "timeout"),
+    camera_rotation_degrees_per_second: overrides["camera-rotation-dps"] === undefined
+      ? parseNonNegativeNumber(
+        process.env.CUSTOM_RENDERER_BENCHMARK_CAMERA_ROTATION_DPS ?? 0,
+        "camera_rotation_degrees_per_second",
+      )
+      : parseNonNegativeNumber(overrides["camera-rotation-dps"], "camera_rotation_degrees_per_second"),
+    camera_start_yaw_degrees: overrides["camera-start-yaw"] === undefined
+      ? parseNumberOrZero(
+        process.env.CUSTOM_RENDERER_BENCHMARK_CAMERA_START_YAW ?? 0,
+        "camera_start_yaw_degrees",
+      )
+      : parseNumberOrZero(overrides["camera-start-yaw"], "camera_start_yaw_degrees"),
   };
 
   if (config.repeat_count < 1) {
@@ -315,6 +341,8 @@ function buildEnvironment(config, absoluteOutputs, runIndex) {
     CUSTOM_RENDERER_BENCHMARK_FRAMES: String(config.measured_frames),
     CUSTOM_RENDERER_BENCHMARK_REPEATS: String(config.repeat_count),
     CUSTOM_RENDERER_BENCHMARK_UNSTABLE_PERCENT: String(config.unstable_threshold_percent),
+    CUSTOM_RENDERER_BENCHMARK_CAMERA_ROTATION_DPS: String(config.camera_rotation_degrees_per_second),
+    CUSTOM_RENDERER_BENCHMARK_CAMERA_START_YAW: String(config.camera_start_yaw_degrees),
     CUSTOM_RENDERER_BENCHMARK_OUTPUT_JSON: absoluteOutputs.json.replaceAll("\\", "/"),
     CUSTOM_RENDERER_BENCHMARK_OUTPUT_REPORT: absoluteOutputs.report.replaceAll("\\", "/"),
     CUSTOM_RENDERER_BENCHMARK_OUTPUT_IMAGE: absoluteOutputs.image.replaceAll("\\", "/"),
@@ -338,10 +366,12 @@ function validateRun(run, config) {
   if (!Array.isArray(run.samples) || run.samples.length !== config.measured_frames) {
     throw new Error(`Benchmark returned ${run.samples?.length ?? 0} samples instead of ${config.measured_frames}`);
   }
-  const firstStages = Object.keys(run.samples[0]?.stages ?? {});
-  for (const stage of REQUIRED_STAGES) {
-    if (!firstStages.includes(stage)) {
-      throw new Error(`Benchmark result is missing stage ${stage}`);
+  if (config.camera_rotation_degrees_per_second === 0) {
+    const firstStages = Object.keys(run.samples[0]?.stages ?? {});
+    for (const stage of REQUIRED_STAGES) {
+      if (!firstStages.includes(stage)) {
+        throw new Error(`Benchmark result is missing stage ${stage}`);
+      }
     }
   }
   if (run.config.viewport[0] !== config.viewport[0] || run.config.viewport[1] !== config.viewport[1]) {
@@ -475,6 +505,8 @@ Options:
   --height <pixels>    Viewport height
   --msaa <0|2|4|8>     MSAA level
   --threshold <percent> Stability threshold
+  --camera-rotation-dps <degrees> Camera rotation after warmup
+  --camera-start-yaw <degrees> Initial camera yaw offset
   --timeout <seconds>  Per-run timeout
 `);
 }

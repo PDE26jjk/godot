@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "status": "success",
+  "backend": "Vulkan",
+  "gpu": "NVIDIA GeForce RTX 3070 Laptop GPU",
+  "viewport": [1280, 720],
+  "msaa": 4,
+  "warmup_frames": 300,
+  "measured_frames": 120,
+  "processes_per_mode": 3,
+  "direct": {
+    "cpu_median_msec": 5.199,
+    "gpu_median_msec": 0.975,
+    "collect_draw_items_cpu_median_msec": 2.2695,
+    "record_pass_cpu_median_msec": 1.529,
+    "pipeline_binds": 1977,
+    "material_binds": 1977,
+    "vertex_array_binds": 1977,
+    "direct_fallback_draws": 1977,
+    "indirect_submissions": 0
+  },
+  "batched": {
+    "cpu_median_msec": 4.5215,
+    "gpu_median_msec": 0.814,
+    "gpu_medians_msec": [0.8, 0.814, 0.828],
+    "collect_draw_items_cpu_median_msec": 2.2135,
+    "build_indirect_groups_median_msec": 0.2015,
+    "record_pass_cpu_median_msec": 0.6435,
+    "pipeline_binds": 575,
+    "material_binds": 575,
+    "vertex_array_binds": 575,
+    "pipeline_groups": 3,
+    "eligible_surfaces": 1405,
+    "indirect_commands": 1405,
+    "indirect_submissions": 3,
+    "direct_fallback_draws": 572,
+    "transparent_draws": 570,
+    "skinned_draws": 2,
+    "command_range_errors": 0,
+    "degraded_submissions": 0
+  },
+  "improvement": {
+    "direct_cpu_percent_from_previous_baseline": 35.46,
+    "batched_cpu_percent_from_previous_baseline": 38.49,
+    "batched_collect_draw_items_percent_from_previous_baseline": 58.08,
+    "state_bind_percent": 70.92
+  },
+  "stability": {
+    "direct_cpu_variation_percent": 9.26,
+    "direct_gpu_variation_percent": 33.89,
+    "batched_cpu_variation_percent": 11.84,
+    "batched_gpu_variation_percent": 1.59
+  },
+  "notes": [
+    "The benchmark disables animation for a fixed image comparison.",
+    "Each process rendered 120 measured frames after 300 warmup frames.",
+    "CPU measurements are stable across all three processes.",
+    "Structural counters and both CPU and GPU timing remained within the 40 percent stability threshold.",
+    "Previous batched CPU median was 7.351 ms and Collect Draw Items was 5.280 ms.",
+    "Geometry conversion now uses the retained CPU source snapshot and worker threads; no benchmark frame waits for GPU buffer readback.",
+    "Performance numbers are host-specific and are not a cross-machine target."
+  ]
+}

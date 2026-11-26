@@ -51,6 +51,7 @@ class RenderBaseColor : public RendererSceneRenderRD {
 	CustomShadingStrategy *shading_strategy = nullptr;
 	HashSet<StringName> reported_unsupported;
 	bool backend_reported = false;
+	bool retains_surface_data = false;
 
 	static void _geometry_instance_dependency_changed(Dependency::DependencyChangedNotification p_notification, DependencyTracker *p_tracker);
 	static void _geometry_instance_dependency_deleted(const RID &p_dependency, DependencyTracker *p_tracker);

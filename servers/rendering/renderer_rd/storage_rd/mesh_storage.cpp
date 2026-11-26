@@ -36,6 +36,14 @@
 
 using namespace RendererRD;
 
+namespace {
+
+HashMap<RID, uint64_t> mesh_structure_revisions;
+HashMap<const void *, RenderingServerTypes::SurfaceData> retained_surface_data;
+int surface_data_retention_users = 0;
+
+} // namespace
+
 MeshStorage *MeshStorage::singleton = nullptr;
 
 MeshStorage *MeshStorage::get_singleton() {
@@ -226,6 +234,7 @@ RID MeshStorage::mesh_allocate() {
 
 void MeshStorage::mesh_initialize(RID p_rid) {
 	mesh_owner.initialize_rid(p_rid, Mesh());
+	mesh_structure_revisions[p_rid] = 1;
 }
 
 void MeshStorage::mesh_free(RID p_rid) {
@@ -246,6 +255,7 @@ void MeshStorage::mesh_free(RID p_rid) {
 		}
 	}
 	mesh_owner.free(p_rid);
+	mesh_structure_revisions.erase(p_rid);
 }
 
 void MeshStorage::mesh_set_blend_shape_count(RID p_mesh, int p_blend_shape_count) {
@@ -257,6 +267,20 @@ void MeshStorage::mesh_set_blend_shape_count(RID p_mesh, int p_blend_shape_count
 	ERR_FAIL_COND(mesh->surface_count > 0); //surfaces already exist
 
 	mesh->blend_shape_count = p_blend_shape_count;
+	mesh_structure_revisions[p_mesh]++;
+}
+
+uint64_t MeshStorage::mesh_get_structure_revision(RID p_mesh) const {
+	return mesh_structure_revisions.has(p_mesh) ? mesh_structure_revisions[p_mesh] : 0;
+}
+
+void MeshStorage::push_surface_data_retention() {
+	surface_data_retention_users++;
+}
+
+void MeshStorage::pop_surface_data_retention() {
+	ERR_FAIL_COND(surface_data_retention_users == 0);
+	surface_data_retention_users--;
 }
 
 /// Returns stride
@@ -373,6 +397,9 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 
 	s->format = new_surface.format;
 	s->primitive = new_surface.primitive;
+	if (surface_data_retention_users > 0) {
+		retained_surface_data[s] = new_surface;
+	}
 
 	const bool use_as_storage = (new_surface.skin_data.size() || mesh->blend_shape_count > 0);
 	const bool requested_storage_buffer = (new_surface.format & RSE::ARRAY_FLAG_USE_STORAGE_BUFFER);
@@ -500,6 +527,7 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 	mesh->surfaces = (Mesh::Surface **)memrealloc(mesh->surfaces, sizeof(Mesh::Surface *) * (mesh->surface_count + 1));
 	mesh->surfaces[mesh->surface_count] = s;
 	mesh->surface_count++;
+	mesh_structure_revisions[p_mesh]++;
 
 	for (MeshInstance *mi : mesh->instances) {
 		_mesh_instance_add_surface(mi, mesh, mesh->surface_count - 1);
@@ -518,6 +546,7 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 
 void MeshStorage::_mesh_surface_clear(Mesh *p_mesh, int p_surface) {
 	Mesh::Surface &s = *p_mesh->surfaces[p_surface];
+	retained_surface_data.erase(&s);
 
 	if (s.vertex_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(s.vertex_buffer); // Clears arrays as dependency automatically, including all versions.
@@ -581,6 +610,13 @@ void MeshStorage::mesh_surface_update_vertex_region(RID p_mesh, int p_surface, i
 	const uint8_t *r = p_data.ptr();
 
 	RD::get_singleton()->buffer_update(mesh->surfaces[p_surface]->vertex_buffer, p_offset, data_size, r);
+	Mesh::Surface *surface = mesh->surfaces[p_surface];
+	HashMap<const void *, RenderingServerTypes::SurfaceData>::Iterator retained = retained_surface_data.find(surface);
+	if (retained != retained_surface_data.end() && p_offset >= 0 &&
+			uint64_t(p_offset) + data_size <= uint64_t(retained->value.vertex_data.size())) {
+		memcpy(retained->value.vertex_data.ptrw() + p_offset, r, data_size);
+	}
+	mesh->surfaces[p_surface]->generation++;
 }
 
 void MeshStorage::mesh_surface_update_attribute_region(RID p_mesh, int p_surface, int p_offset, const Vector<uint8_t> &p_data) {
@@ -594,6 +630,13 @@ void MeshStorage::mesh_surface_update_attribute_region(RID p_mesh, int p_surface
 	const uint8_t *r = p_data.ptr();
 
 	RD::get_singleton()->buffer_update(mesh->surfaces[p_surface]->attribute_buffer, p_offset, data_size, r);
+	Mesh::Surface *surface = mesh->surfaces[p_surface];
+	HashMap<const void *, RenderingServerTypes::SurfaceData>::Iterator retained = retained_surface_data.find(surface);
+	if (retained != retained_surface_data.end() && p_offset >= 0 &&
+			uint64_t(p_offset) + data_size <= uint64_t(retained->value.attribute_data.size())) {
+		memcpy(retained->value.attribute_data.ptrw() + p_offset, r, data_size);
+	}
+	mesh->surfaces[p_surface]->generation++;
 }
 
 void MeshStorage::mesh_surface_update_skin_region(RID p_mesh, int p_surface, int p_offset, const Vector<uint8_t> &p_data) {
@@ -607,6 +650,13 @@ void MeshStorage::mesh_surface_update_skin_region(RID p_mesh, int p_surface, int
 	const uint8_t *r = p_data.ptr();
 
 	RD::get_singleton()->buffer_update(mesh->surfaces[p_surface]->skin_buffer, p_offset, data_size, r);
+	Mesh::Surface *surface = mesh->surfaces[p_surface];
+	HashMap<const void *, RenderingServerTypes::SurfaceData>::Iterator retained = retained_surface_data.find(surface);
+	if (retained != retained_surface_data.end() && p_offset >= 0 &&
+			uint64_t(p_offset) + data_size <= uint64_t(retained->value.skin_data.size())) {
+		memcpy(retained->value.skin_data.ptrw() + p_offset, r, data_size);
+	}
+	mesh->surfaces[p_surface]->generation++;
 }
 
 void RendererRD::MeshStorage::mesh_surface_update_index_region(RID p_mesh, int p_surface, int p_offset, const Vector<uint8_t> &p_data) {
@@ -620,6 +670,13 @@ void RendererRD::MeshStorage::mesh_surface_update_index_region(RID p_mesh, int p
 	const uint8_t *r = p_data.ptr();
 
 	RD::get_singleton()->buffer_update(mesh->surfaces[p_surface]->index_buffer, p_offset, data_size, r);
+	Mesh::Surface *surface = mesh->surfaces[p_surface];
+	HashMap<const void *, RenderingServerTypes::SurfaceData>::Iterator retained = retained_surface_data.find(surface);
+	if (retained != retained_surface_data.end() && p_offset >= 0 &&
+			uint64_t(p_offset) + data_size <= uint64_t(retained->value.index_data.size())) {
+		memcpy(retained->value.index_data.ptrw() + p_offset, r, data_size);
+	}
+	mesh->surfaces[p_surface]->generation++;
 }
 
 RID MeshStorage::mesh_surface_get_vertex_buffer_rd_rid(RID p_mesh, int p_surface) const {
@@ -674,6 +731,10 @@ RenderingServerTypes::SurfaceData MeshStorage::mesh_get_surface(RID p_mesh, int 
 	ERR_FAIL_UNSIGNED_INDEX_V((uint32_t)p_surface, mesh->surface_count, RenderingServerTypes::SurfaceData());
 
 	Mesh::Surface &s = *mesh->surfaces[p_surface];
+	HashMap<const void *, RenderingServerTypes::SurfaceData>::Iterator retained = retained_surface_data.find(&s);
+	if (retained != retained_surface_data.end()) {
+		return retained->value;
+	}
 
 	RenderingServerTypes::SurfaceData sd;
 	sd.format = s.format;
@@ -909,6 +970,7 @@ void MeshStorage::mesh_clear(RID p_mesh) {
 
 	mesh->surfaces = nullptr;
 	mesh->surface_count = 0;
+	mesh_structure_revisions[p_mesh]++;
 	mesh->material_cache.clear();
 	mesh->has_bone_weights = false;
 	mesh->aabb = AABB();
@@ -938,6 +1000,7 @@ void MeshStorage::mesh_surface_remove(RID p_mesh, int p_surface) {
 	}
 	mesh->surfaces = (Mesh::Surface **)memrealloc(mesh->surfaces, sizeof(Mesh::Surface *) * (mesh->surface_count - 1));
 	--mesh->surface_count;
+	mesh_structure_revisions[p_mesh]++;
 
 	mesh->material_cache.clear();
 

@@ -1,0 +1,1080 @@
+/**************************************************************************/
+/*  batching_geometry_pool.cpp                                            */
+/**************************************************************************/
+/*                         This file is part of:                          */
+/*                             GODOT ENGINE                               */
+/*                        https://godotengine.org                         */
+/**************************************************************************/
+/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
+/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
+/*                                                                        */
+/* Permission is hereby granted, free of charge, to any person obtaining  */
+/* a copy of this software and associated documentation files (the        */
+/* "Software"), to deal in the Software without restriction, including    */
+/* without limitation the rights to use, copy, modify, merge, publish,    */
+/* distribute, sublicense, and/or sell copies of the Software, and to     */
+/* permit persons to whom the Software is furnished to do so, subject to  */
+/* the following conditions:                                              */
+/*                                                                        */
+/* The above copyright notice and this permission notice shall be        */
+/* included in all copies or substantial portions of the Software.        */
+/*                                                                        */
+/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
+/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
+/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
+/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
+/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
+/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
+/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/**************************************************************************/
+
+#include "batching_geometry_pool.h"
+
+#include "core/os/os.h"
+#include "core/templates/hash_set.h"
+#include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
+#include "servers/rendering/rendering_device.h"
+#include "servers/rendering/rendering_server.h"
+
+#include <cstring>
+
+namespace {
+
+uint32_t align_up(uint32_t p_value, uint32_t p_alignment) {
+	return ((p_value + p_alignment - 1) / p_alignment) * p_alignment;
+}
+
+uint32_t next_power_of_two(uint32_t p_value) {
+	uint32_t result = 1;
+	while (result < p_value) {
+		result <<= 1;
+	}
+	return result;
+}
+
+uint64_t read_budget_mib(const char *p_name, uint64_t p_default) {
+	const String value = OS::get_singleton()->get_environment(p_name);
+	if (value.is_empty() || !value.is_valid_int()) {
+		return p_default;
+	}
+	const uint64_t default_mib = p_default / (1024ULL * 1024ULL);
+	const int64_t parsed = value.to_int();
+	const uint64_t limit_mib = parsed <= 0
+			? 1
+			: MIN(uint64_t(parsed), default_mib);
+	return limit_mib * 1024ULL * 1024ULL;
+}
+
+} // namespace
+
+BatchingGeometryPool::BatchingGeometryPool() {
+	vertex_byte_budget = read_budget_mib(
+			"CUSTOM_RENDERER_GEOMETRY_VERTEX_BUDGET_MIB",
+			GPUBatching::Budgets::GEOMETRY_VERTEX_BYTE_BUDGET);
+	index_byte_budget = read_budget_mib(
+			"CUSTOM_RENDERER_GEOMETRY_INDEX_BUDGET_MIB",
+			GPUBatching::Budgets::GEOMETRY_INDEX_BYTE_BUDGET);
+}
+
+BatchingGeometryPool::~BatchingGeometryPool() {
+	release();
+}
+
+void BatchingGeometryPool::begin_frame() {
+	current_frame = frame_serial++;
+	stats.range_reuses = 0;
+	stats.shared_instance_reuses = 0;
+	for (KeyValue<SurfaceKey, Entry> &entry : entries) {
+		entry.value.used_this_frame = false;
+	}
+	_poll_completed_conversions();
+	_free_ready_retired_arrays();
+}
+
+void BatchingGeometryPool::end_frame() {
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	Vector<SurfaceKey> expired;
+	for (const KeyValue<SurfaceKey, Entry> &entry : entries) {
+		const uint64_t mesh_revision = mesh_storage
+				? mesh_storage->mesh_get_structure_revision(RID::from_uint64(entry.key.mesh_id))
+				: 0;
+		if (mesh_revision == 0 || mesh_revision != entry.key.mesh_revision) {
+			expired.push_back(entry.key);
+		} else if (retention_frames != UINT32_MAX && !entry.value.used_this_frame) {
+			Entry &mutable_entry = entries[entry.key];
+			mutable_entry.unused_frames++;
+			if (mutable_entry.unused_frames > retention_frames) {
+				expired.push_back(entry.key);
+			}
+		}
+	}
+	for (const SurfaceKey &key : expired) {
+		HashMap<SurfaceKey, Entry, SurfaceKey>::Iterator entry = entries.find(key);
+		if (entry != entries.end()) {
+			_release_range(entry->value.allocation, current_frame + GPUBatching::Budgets::FRAMES_IN_FLIGHT, entry->value.index_array, true,
+					entry->value.source_bytes, entry->value.destination_bytes, entry->value.generated_lod);
+			entries.remove(entry);
+		}
+	}
+}
+
+void BatchingGeometryPool::ConversionJob::run(void *p_userdata) {
+	ConversionJob *job = static_cast<ConversionJob *>(p_userdata);
+	const uint64_t start = OS::get_singleton()->get_ticks_usec();
+	const Array arrays = RenderingServer::get_singleton()->mesh_create_arrays_from_surface_data(job->surface_data);
+	if (arrays.size() <= RSE::ARRAY_TEX_UV ||
+			arrays[RSE::ARRAY_VERTEX].get_type() == Variant::NIL ||
+			arrays[RSE::ARRAY_TEX_UV].get_type() == Variant::NIL) {
+		job->error = "missing_position_or_uv1";
+		job->conversion_usec = OS::get_singleton()->get_ticks_usec() - start;
+		return;
+	}
+
+	const Vector<Vector3> positions = arrays[RSE::ARRAY_VERTEX];
+	const Vector<Vector2> uvs = arrays[RSE::ARRAY_TEX_UV];
+	if (positions.size() < int(job->vertex_count) || uvs.size() < int(job->vertex_count) ||
+			job->surface_data.index_data.size() < int(job->index_count * job->index_stride)) {
+		job->error = "invalid_surface_data";
+		job->conversion_usec = OS::get_singleton()->get_ticks_usec() - start;
+		return;
+	}
+
+	job->canonical_vertices.resize(job->vertex_count * VERTEX_STRIDE);
+	uint8_t *vertex_destination = job->canonical_vertices.ptrw();
+	for (uint32_t vertex = 0; vertex < job->vertex_count; vertex++) {
+		float *vertex_data = reinterpret_cast<float *>(vertex_destination + vertex * VERTEX_STRIDE);
+		vertex_data[0] = positions[vertex].x;
+		vertex_data[1] = positions[vertex].y;
+		vertex_data[2] = positions[vertex].z;
+		vertex_data[3] = uvs[vertex].x;
+		vertex_data[4] = uvs[vertex].y;
+	}
+
+	job->canonical_indices.resize(job->index_count * sizeof(uint32_t));
+	uint32_t *index_destination = reinterpret_cast<uint32_t *>(job->canonical_indices.ptrw());
+	for (uint32_t index = 0; index < job->index_count; index++) {
+		if (job->index_stride == sizeof(uint16_t)) {
+			index_destination[index] = reinterpret_cast<const uint16_t *>(job->surface_data.index_data.ptr())[index];
+		} else {
+			index_destination[index] = reinterpret_cast<const uint32_t *>(job->surface_data.index_data.ptr())[index];
+		}
+	}
+	job->success = true;
+	job->conversion_usec = OS::get_singleton()->get_ticks_usec() - start;
+}
+
+uint32_t BatchingGeometryPool::_create_page(uint32_t p_vertex_bytes, uint32_t p_index_bytes, String &r_error) {
+	RenderingDevice *rd = RD::get_singleton();
+	ERR_FAIL_NULL_V(rd, INVALID_PAGE);
+
+	const uint32_t vertex_request = MAX(initial_vertex_page_bytes, next_power_of_two(p_vertex_bytes));
+	const uint32_t index_request = MAX(initial_index_page_bytes, next_power_of_two(p_index_bytes));
+	if (stats.vertex_reserved_bytes + vertex_request > vertex_byte_budget) {
+		r_error = "Vertex geometry budget exceeded.";
+		return INVALID_PAGE;
+	}
+	if (stats.index_reserved_bytes + index_request > index_byte_budget) {
+		r_error = "Index geometry budget exceeded.";
+		return INVALID_PAGE;
+	}
+
+	Page page;
+	page.vertex_capacity = align_up(vertex_request, VERTEX_STRIDE);
+	page.index_capacity = align_up(index_request, sizeof(uint32_t));
+	page.vertex_buffer = rd->vertex_buffer_create(page.vertex_capacity);
+	page.index_buffer = rd->index_buffer_create(page.index_capacity / sizeof(uint32_t), RenderingDevice::INDEX_BUFFER_FORMAT_UINT32);
+	if (page.vertex_buffer.is_null() || page.index_buffer.is_null()) {
+		r_error = "Unable to allocate geometry page buffers.";
+		if (page.vertex_buffer.is_valid()) {
+			rd->free_rid(page.vertex_buffer);
+		}
+		if (page.index_buffer.is_valid()) {
+			rd->free_rid(page.index_buffer);
+		}
+		return INVALID_PAGE;
+	}
+
+	RenderingDevice::VertexAttribute position;
+	position.binding = 0;
+	position.location = 0;
+	position.offset = 0;
+	position.format = RenderingDevice::DATA_FORMAT_R32G32B32_SFLOAT;
+	position.stride = VERTEX_STRIDE;
+	position.frequency = RenderingDevice::VERTEX_FREQUENCY_VERTEX;
+
+	RenderingDevice::VertexAttribute uv;
+	uv.binding = 0;
+	uv.location = 4;
+	uv.offset = sizeof(float) * 3;
+	uv.format = RenderingDevice::DATA_FORMAT_R32G32_SFLOAT;
+	uv.stride = VERTEX_STRIDE;
+	uv.frequency = RenderingDevice::VERTEX_FREQUENCY_VERTEX;
+
+	Vector<RenderingDevice::VertexAttribute> attributes;
+	attributes.push_back(position);
+	attributes.push_back(uv);
+	if (canonical_vertex_format == UINT64_MAX) {
+		canonical_vertex_format = rd->vertex_format_create(attributes);
+	}
+	Vector<RID> vertex_buffers;
+	vertex_buffers.push_back(page.vertex_buffer);
+	page.vertex_array = rd->vertex_array_create(
+			page.vertex_capacity / VERTEX_STRIDE,
+			RenderingDevice::VertexFormatID(canonical_vertex_format),
+			vertex_buffers);
+	page.index_array = rd->index_array_create(page.index_buffer, 0, page.index_capacity / sizeof(uint32_t));
+	if (page.vertex_array.is_null()) {
+		r_error = "Unable to create canonical vertex array.";
+		rd->free_rid(page.index_buffer);
+		rd->free_rid(page.vertex_buffer);
+		return INVALID_PAGE;
+	}
+	if (page.index_array.is_null()) {
+		r_error = "Unable to create canonical page index array.";
+		rd->free_rid(page.vertex_array);
+		rd->free_rid(page.index_buffer);
+		rd->free_rid(page.vertex_buffer);
+		return INVALID_PAGE;
+	}
+
+	pages.push_back(page);
+	stats.page_count++;
+	stats.vertex_reserved_bytes += page.vertex_capacity;
+	stats.index_reserved_bytes += page.index_capacity;
+	return pages.size() - 1;
+}
+
+bool BatchingGeometryPool::_allocate_in_page(
+		uint32_t p_page,
+		uint32_t p_vertex_bytes,
+		uint32_t p_index_bytes,
+		uint32_t &r_vertex_offset,
+		uint32_t &r_index_offset) {
+	Page &page = pages.write[p_page];
+	int vertex_span = -1;
+	int index_span = -1;
+	for (int i = 0; i < page.vertex_free.size(); i++) {
+		const FreeSpan &span = page.vertex_free[i];
+		if (span.reusable_frame <= current_frame && span.size >= p_vertex_bytes) {
+			vertex_span = i;
+			break;
+		}
+	}
+	for (int i = 0; i < page.index_free.size(); i++) {
+		const FreeSpan &span = page.index_free[i];
+		if (span.reusable_frame <= current_frame && span.size >= p_index_bytes) {
+			index_span = i;
+			break;
+		}
+	}
+
+	const bool vertex_tail = p_vertex_bytes <= page.vertex_capacity - page.vertex_used;
+	const bool index_tail = p_index_bytes <= page.index_capacity - page.index_used;
+	if (vertex_span < 0 && !vertex_tail) {
+		return false;
+	}
+	if (index_span < 0 && !index_tail) {
+		return false;
+	}
+
+	if (vertex_span >= 0) {
+		r_vertex_offset = page.vertex_free[vertex_span].offset;
+		if (page.vertex_free[vertex_span].size == p_vertex_bytes) {
+			page.vertex_free.remove_at(vertex_span);
+		} else {
+			page.vertex_free.write[vertex_span].offset += p_vertex_bytes;
+			page.vertex_free.write[vertex_span].size -= p_vertex_bytes;
+		}
+	} else {
+		r_vertex_offset = page.vertex_used;
+		page.vertex_used += p_vertex_bytes;
+	}
+
+	if (index_span >= 0) {
+		r_index_offset = page.index_free[index_span].offset;
+		if (page.index_free[index_span].size == p_index_bytes) {
+			page.index_free.remove_at(index_span);
+		} else {
+			page.index_free.write[index_span].offset += p_index_bytes;
+			page.index_free.write[index_span].size -= p_index_bytes;
+		}
+	} else {
+		r_index_offset = page.index_used;
+		page.index_used += p_index_bytes;
+	}
+	return true;
+}
+
+bool BatchingGeometryPool::_enqueue_conversion(
+		const SurfaceKey &p_key,
+		RID p_mesh,
+		uint64_t p_mesh_revision,
+		uint32_t p_surface,
+		uint64_t p_generation,
+		const RenderingServerTypes::SurfaceData &p_surface_data,
+		uint32_t p_index_stride,
+		String &r_reason) {
+	if (conversion_jobs.size() >= max_conversion_jobs) {
+		r_reason = "geometry_pending";
+		return false;
+	}
+
+	const uint32_t vertex_bytes = align_up(p_surface_data.vertex_count * VERTEX_STRIDE, VERTEX_STRIDE);
+	const uint32_t index_bytes = p_surface_data.index_count * sizeof(uint32_t);
+	uint32_t page_index = INVALID_PAGE;
+	uint32_t vertex_offset = 0;
+	uint32_t index_offset = 0;
+	for (uint32_t i = 0; i < pages.size(); i++) {
+		if (_allocate_in_page(i, vertex_bytes, index_bytes, vertex_offset, index_offset)) {
+			page_index = i;
+			break;
+		}
+	}
+	if (page_index == INVALID_PAGE) {
+		page_index = _create_page(vertex_bytes, index_bytes, r_reason);
+		if (page_index == INVALID_PAGE) {
+			_mark_fallback("geometry_budget");
+			return false;
+		}
+		if (!_allocate_in_page(page_index, vertex_bytes, index_bytes, vertex_offset, index_offset)) {
+			r_reason = "geometry_allocation_failed";
+			_mark_fallback("geometry_allocation_failed");
+			return false;
+		}
+	}
+
+	ConversionJob *job = memnew(ConversionJob);
+	job->key = p_key;
+	job->mesh = p_mesh;
+	job->mesh_revision = p_mesh_revision;
+	job->surface_index = p_surface;
+	job->generation = p_generation;
+	job->page = page_index;
+	job->vertex_offset = vertex_offset;
+	job->index_offset = index_offset;
+	job->vertex_count = p_surface_data.vertex_count;
+	job->index_count = p_surface_data.index_count;
+	job->index_stride = p_index_stride;
+	job->surface_data = p_surface_data;
+	conversion_jobs.insert(p_key, job);
+	job->task_id = WorkerThreadPool::get_singleton()->add_native_task(
+			&ConversionJob::run, job, false, "Custom renderer geometry conversion");
+	stats.pending_conversions = conversion_jobs.size();
+	r_reason = "geometry_pending";
+	return false;
+}
+
+bool BatchingGeometryPool::_finalize_conversion(ConversionJob *p_job) {
+	Allocation allocation;
+	allocation.page = p_job->page;
+	allocation.range.vertex_offset = p_job->vertex_offset / VERTEX_STRIDE;
+	allocation.range.vertex_count = p_job->vertex_count;
+	allocation.range.first_index = p_job->index_offset / sizeof(uint32_t);
+	allocation.range.index_count = p_job->index_count;
+	allocation.source_lod_count = p_job->surface_data.lods.size();
+
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	void *surface = mesh_storage ? mesh_storage->mesh_get_surface(p_job->mesh, p_job->surface_index) : nullptr;
+	const bool generation_valid = surface &&
+			mesh_storage->mesh_get_structure_revision(p_job->mesh) == p_job->mesh_revision &&
+			mesh_storage->mesh_surface_get_generation(surface) == p_job->generation;
+	if (!p_job->success || !generation_valid) {
+		_release_range(allocation, current_frame + GPUBatching::Budgets::FRAMES_IN_FLIGHT, RID(), false);
+		_mark_fallback(p_job->success ? "geometry_generation_changed" : p_job->error);
+		stats.failed_conversions++;
+		return false;
+	}
+
+	RenderingDevice *rd = RD::get_singleton();
+	if (!rd) {
+		_release_range(allocation, current_frame + GPUBatching::Budgets::FRAMES_IN_FLIGHT, RID(), false);
+		_mark_fallback("rendering_device_unavailable");
+		stats.failed_conversions++;
+		return false;
+	}
+
+	Page &page = pages.write[p_job->page];
+	const uint32_t vertex_bytes = p_job->vertex_count * VERTEX_STRIDE;
+	const uint32_t index_bytes = p_job->index_count * sizeof(uint32_t);
+	const uint64_t upload_start = OS::get_singleton()->get_ticks_usec();
+	rd->buffer_update(page.vertex_buffer, p_job->vertex_offset, vertex_bytes, p_job->canonical_vertices.ptr());
+
+	uint32_t *indices = reinterpret_cast<uint32_t *>(p_job->canonical_indices.ptrw());
+	for (uint32_t index = 0; index < p_job->index_count; index++) {
+		indices[index] += allocation.range.vertex_offset;
+	}
+	rd->buffer_update(page.index_buffer, p_job->index_offset, index_bytes, p_job->canonical_indices.ptr());
+	const RID index_array = rd->index_array_create(
+			page.index_buffer, allocation.range.first_index, allocation.range.index_count);
+	if (index_array.is_null()) {
+		_release_range(allocation, current_frame + GPUBatching::Budgets::FRAMES_IN_FLIGHT, RID(), false);
+		_mark_fallback("index_array_creation_failed");
+		stats.failed_conversions++;
+		return false;
+	}
+	stats.upload_usec += OS::get_singleton()->get_ticks_usec() - upload_start;
+
+	Entry entry;
+	entry.generation = p_job->generation;
+	entry.used_this_frame = true;
+	entry.allocation = allocation;
+	entry.allocation.index_array = index_array;
+	entry.index_array = index_array;
+	entry.source_bytes = p_job->surface_data.vertex_data.size() +
+			p_job->surface_data.attribute_data.size() +
+			p_job->surface_data.skin_data.size() +
+			p_job->surface_data.index_data.size();
+	entry.destination_bytes = vertex_bytes + index_bytes;
+	entry.generated_lod = !p_job->surface_data.lods.is_empty();
+	entries.insert(p_job->key, entry);
+	stats.active_ranges++;
+	stats.lod0_ranges++;
+	stats.generated_lod_ranges += entry.generated_lod ? 1 : 0;
+	stats.source_bytes += entry.source_bytes;
+	stats.destination_bytes += entry.destination_bytes;
+	stats.conversion_usec += p_job->conversion_usec;
+	stats.completed_conversions++;
+	return true;
+}
+
+void BatchingGeometryPool::_poll_completed_conversions() {
+	WorkerThreadPool *worker_thread_pool = WorkerThreadPool::get_singleton();
+	if (!worker_thread_pool || conversion_jobs.is_empty()) {
+		stats.pending_conversions = conversion_jobs.size();
+		return;
+	}
+
+	Vector<SurfaceKey> completed_jobs;
+	for (const KeyValue<SurfaceKey, ConversionJob *> &entry : conversion_jobs) {
+		if (worker_thread_pool->is_task_completed(entry.value->task_id)) {
+			completed_jobs.push_back(entry.key);
+		}
+	}
+
+	const uint64_t completion_start = OS::get_singleton()->get_ticks_usec();
+	for (const SurfaceKey &key : completed_jobs) {
+		HashMap<SurfaceKey, ConversionJob *, SurfaceKey>::Iterator job_entry = conversion_jobs.find(key);
+		if (job_entry == conversion_jobs.end()) {
+			continue;
+		}
+		ConversionJob *job = job_entry->value;
+		worker_thread_pool->wait_for_task_completion(job->task_id);
+		_finalize_conversion(job);
+		conversion_jobs.remove(job_entry);
+		memdelete(job);
+		if (OS::get_singleton()->get_ticks_usec() - completion_start >= conversion_completion_budget_usec) {
+			break;
+		}
+	}
+	stats.pending_conversions = conversion_jobs.size();
+}
+
+bool BatchingGeometryPool::ensure_surface(
+		RID p_mesh,
+		uint32_t p_surface,
+		Allocation &r_allocation,
+		String &r_reason) {
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	if (!mesh_storage) {
+		r_reason = "mesh_storage_unavailable";
+		return false;
+	}
+
+	SurfaceKey key;
+	key.mesh_id = p_mesh.get_id();
+	key.mesh_revision = mesh_storage->mesh_get_structure_revision(p_mesh);
+	key.surface_index = p_surface;
+	void *surface = mesh_storage->mesh_get_surface(p_mesh, p_surface);
+	if (!surface) {
+		invalidate_surface(p_mesh, p_surface);
+		r_reason = "surface_missing";
+		return false;
+	}
+	const uint64_t generation = mesh_storage->mesh_surface_get_generation(surface);
+	HashMap<SurfaceKey, Entry, SurfaceKey>::Iterator existing = entries.find(key);
+	if (existing != entries.end() && existing->value.generation == generation) {
+		if (existing->value.used_this_frame) {
+			stats.shared_instance_reuses++;
+		}
+		existing->value.used_this_frame = true;
+		existing->value.unused_frames = 0;
+		r_allocation = existing->value.allocation;
+		stats.range_reuses++;
+		return true;
+	}
+	if (existing != entries.end()) {
+		invalidate_surface(p_mesh, p_surface);
+	}
+	if (conversion_jobs.has(key)) {
+		r_reason = "geometry_pending";
+		return false;
+	}
+
+	const RSE::PrimitiveType primitive = mesh_storage->mesh_surface_get_primitive(surface);
+	const uint32_t index_count = mesh_storage->mesh_surface_get_index_count(surface);
+	const uint32_t index_buffer_size = mesh_storage->mesh_surface_get_index_buffer_size(surface);
+	const uint64_t format = mesh_storage->mesh_surface_get_format(surface);
+	if (primitive != RSE::PRIMITIVE_TRIANGLES || index_count == 0 ||
+			(format & RSE::ARRAY_FORMAT_VERTEX) == 0 || (format & RSE::ARRAY_FORMAT_TEX_UV) == 0) {
+		_mark_fallback("unsupported_geometry_layout");
+		r_reason = "unsupported_geometry_layout";
+		return false;
+	}
+	const uint32_t index_stride = index_buffer_size / index_count;
+	if (index_stride != 2 && index_stride != 4) {
+		_mark_fallback("unsupported_index_format");
+		r_reason = "unsupported_index_format";
+		return false;
+	}
+	const RenderingServerTypes::SurfaceData surface_data =
+			static_cast<const RendererRD::MeshStorage *>(mesh_storage)->mesh_get_surface(p_mesh, p_surface);
+	return _enqueue_conversion(
+			key, p_mesh, key.mesh_revision, p_surface, generation, surface_data, index_stride, r_reason);
+}
+
+void BatchingGeometryPool::record_fallback(const String &p_reason) {
+	_mark_fallback(p_reason);
+}
+
+void BatchingGeometryPool::_mark_fallback(const String &p_reason) {
+	fallback_reasons[p_reason] = fallback_reasons.has(p_reason) ? fallback_reasons[p_reason] + 1 : 1;
+	stats.conversion_fallbacks++;
+}
+
+void BatchingGeometryPool::_release_range(
+		const Allocation &p_allocation,
+		uint64_t p_reusable_frame,
+		RID p_index_array,
+		bool p_was_active,
+		uint64_t p_source_bytes,
+		uint64_t p_destination_bytes,
+		bool p_generated_lod) {
+	if (p_allocation.page == INVALID_PAGE || p_allocation.page >= uint32_t(pages.size())) {
+		return;
+	}
+	Page &page = pages.write[p_allocation.page];
+	FreeSpan vertex_span;
+	vertex_span.offset = p_allocation.range.vertex_offset * VERTEX_STRIDE;
+	vertex_span.size = p_allocation.range.vertex_count * VERTEX_STRIDE;
+	vertex_span.reusable_frame = p_reusable_frame;
+	page.vertex_free.push_back(vertex_span);
+
+	FreeSpan index_span;
+	index_span.offset = p_allocation.range.first_index * sizeof(uint32_t);
+	index_span.size = p_allocation.range.index_count * sizeof(uint32_t);
+	index_span.reusable_frame = p_reusable_frame;
+	page.index_free.push_back(index_span);
+
+	if (p_index_array.is_valid()) {
+		retired_index_arrays.push_back(p_index_array);
+		retired_index_array_frames.push_back(p_reusable_frame);
+	}
+	if (p_was_active && stats.active_ranges > 0) {
+		stats.active_ranges--;
+		stats.source_bytes -= MIN(stats.source_bytes, p_source_bytes);
+		stats.destination_bytes -= MIN(stats.destination_bytes, p_destination_bytes);
+		if (stats.lod0_ranges > 0) {
+			stats.lod0_ranges--;
+		}
+		if (p_generated_lod && stats.generated_lod_ranges > 0) {
+			stats.generated_lod_ranges--;
+		}
+	}
+	stats.reusable_ranges++;
+	stats.invalidated_ranges++;
+}
+
+void BatchingGeometryPool::invalidate_surface(RID p_mesh, uint32_t p_surface) {
+	Vector<SurfaceKey> keys;
+	for (const KeyValue<SurfaceKey, Entry> &entry : entries) {
+		if (entry.key.mesh_id == p_mesh.get_id() && entry.key.surface_index == p_surface) {
+			keys.push_back(entry.key);
+		}
+	}
+	for (const SurfaceKey &key : keys) {
+		HashMap<SurfaceKey, Entry, SurfaceKey>::Iterator entry = entries.find(key);
+		if (entry != entries.end()) {
+			_release_range(entry->value.allocation, current_frame + GPUBatching::Budgets::FRAMES_IN_FLIGHT, entry->value.index_array, true,
+					entry->value.source_bytes, entry->value.destination_bytes, entry->value.generated_lod);
+			entries.remove(entry);
+		}
+	}
+}
+
+void BatchingGeometryPool::invalidate_mesh(RID p_mesh) {
+	Vector<uint32_t> surfaces;
+	for (const KeyValue<SurfaceKey, Entry> &entry : entries) {
+		if (entry.key.mesh_id == p_mesh.get_id()) {
+			surfaces.push_back(entry.key.surface_index);
+		}
+	}
+	for (uint32_t surface : surfaces) {
+		invalidate_surface(p_mesh, surface);
+	}
+}
+
+void BatchingGeometryPool::_free_ready_retired_arrays() {
+	RenderingDevice *rd = RD::get_singleton();
+	if (!rd) {
+		return;
+	}
+	for (int i = retired_index_arrays.size() - 1; i >= 0; i--) {
+		if (retired_index_array_frames[i] <= current_frame) {
+			if (retired_index_arrays[i].is_valid()) {
+				rd->free_rid(retired_index_arrays[i]);
+			}
+			retired_index_arrays.remove_at(i);
+			retired_index_array_frames.remove_at(i);
+		}
+	}
+}
+
+void BatchingGeometryPool::release() {
+	WorkerThreadPool *worker_thread_pool = WorkerThreadPool::get_singleton();
+	if (worker_thread_pool) {
+		for (const KeyValue<SurfaceKey, ConversionJob *> &entry : conversion_jobs) {
+			worker_thread_pool->wait_for_task_completion(entry.value->task_id);
+		}
+	}
+	for (const KeyValue<SurfaceKey, ConversionJob *> &entry : conversion_jobs) {
+		memdelete(entry.value);
+	}
+	conversion_jobs.clear();
+
+	RenderingDevice *rd = RD::get_singleton();
+	if (rd) {
+		for (const RID &array : retired_index_arrays) {
+			if (array.is_valid()) {
+				rd->free_rid(array);
+			}
+		}
+		for (const KeyValue<SurfaceKey, Entry> &entry : entries) {
+			if (entry.value.index_array.is_valid()) {
+				rd->free_rid(entry.value.index_array);
+			}
+		}
+		for (Page &page : pages) {
+			if (page.index_array.is_valid()) {
+				rd->free_rid(page.index_array);
+			}
+			if (page.vertex_array.is_valid()) {
+				rd->free_rid(page.vertex_array);
+			}
+			if (page.index_buffer.is_valid()) {
+				rd->free_rid(page.index_buffer);
+			}
+			if (page.vertex_buffer.is_valid()) {
+				rd->free_rid(page.vertex_buffer);
+			}
+		}
+	}
+	pages.clear();
+	entries.clear();
+	conversion_jobs.clear();
+	fallback_reasons.clear();
+	retired_index_arrays.clear();
+	retired_index_array_frames.clear();
+	stats = Stats();
+	canonical_vertex_format = UINT64_MAX;
+}
+
+RID BatchingGeometryPool::get_page_vertex_array(uint32_t p_page) const {
+	if (p_page >= uint32_t(pages.size())) {
+		return RID();
+	}
+	return pages[p_page].vertex_array;
+}
+
+RID BatchingGeometryPool::get_page_index_array(uint32_t p_page) const {
+	if (p_page >= uint32_t(pages.size())) {
+		return RID();
+	}
+	return pages[p_page].index_array;
+}
+
+RID BatchingGeometryPool::get_allocation_index_array(const Allocation &p_allocation) const {
+	return p_allocation.index_array;
+}
+
+uint64_t BatchingGeometryPool::get_canonical_vertex_format() const {
+	return canonical_vertex_format;
+}
+
+BatchingGeometryPool::Stats BatchingGeometryPool::get_stats() const {
+	return stats;
+}
+
+String BatchingGeometryPool::get_fallback_summary() const {
+	String result;
+	for (const KeyValue<String, uint32_t> &entry : fallback_reasons) {
+		if (!result.is_empty()) {
+			result += ",";
+		}
+		result += vformat("%s:%d", entry.key, entry.value);
+	}
+	return result;
+}
+
+Dictionary BatchingGeometryPool::get_diagnostics() const {
+	Dictionary result;
+	result["pages"] = stats.page_count;
+	result["active_ranges"] = stats.active_ranges;
+	result["reusable_ranges"] = stats.reusable_ranges;
+	result["invalidated_ranges"] = stats.invalidated_ranges;
+	result["range_reuses"] = stats.range_reuses;
+	result["shared_instance_reuses"] = stats.shared_instance_reuses;
+	result["conversion_fallbacks"] = stats.conversion_fallbacks;
+	result["lod0_ranges"] = stats.lod0_ranges;
+	result["generated_lod_ranges"] = stats.generated_lod_ranges;
+	result["selected_lod"] = 0;
+	result["vertex_reserved_bytes"] = stats.vertex_reserved_bytes;
+	result["index_reserved_bytes"] = stats.index_reserved_bytes;
+	result["source_bytes"] = stats.source_bytes;
+	result["destination_bytes"] = stats.destination_bytes;
+	result["conversion_usec"] = stats.conversion_usec;
+	result["upload_usec"] = stats.upload_usec;
+	result["pending_conversions"] = stats.pending_conversions;
+	result["completed_conversions"] = stats.completed_conversions;
+	result["failed_conversions"] = stats.failed_conversions;
+	result["vertex_byte_budget"] = vertex_byte_budget;
+	result["index_byte_budget"] = index_byte_budget;
+	Dictionary fallbacks;
+	for (const KeyValue<String, uint32_t> &entry : fallback_reasons) {
+		fallbacks[entry.key] = entry.value;
+	}
+	result["fallback_reasons"] = fallbacks;
+	return result;
+}
+
+bool BatchingGeometryPool::can_batch_static_surface(RID p_mesh, bool p_skinned, String &r_reason) {
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	if (!mesh_storage) {
+		r_reason = "mesh_storage_unavailable";
+		return false;
+	}
+	if (p_skinned) {
+		r_reason = "skinned";
+		return false;
+	}
+	if (mesh_storage->mesh_get_blend_shape_count(p_mesh) > 0) {
+		r_reason = "blend_shape";
+		return false;
+	}
+	return true;
+}
+
+bool BatchingGeometryPool::run_self_test(String &r_error) {
+	BatchingGeometryPool pool;
+	pool.initial_vertex_page_bytes = 256;
+	pool.initial_index_page_bytes = 64;
+	pool.retention_frames = 2;
+	pool.begin_frame();
+
+	String reason;
+	uint32_t vertex_offset = 0;
+	uint32_t index_offset = 0;
+	const uint32_t page0 = pool._create_page(256, 64, reason);
+	if (page0 == INVALID_PAGE) {
+		r_error = reason;
+		pool.release();
+		return false;
+	}
+	if (!pool._allocate_in_page(page0, 80, 20, vertex_offset, index_offset) ||
+			vertex_offset != 0 || index_offset != 0) {
+		r_error = "Unable to allocate the first geometry range.";
+		pool.release();
+		return false;
+	}
+	Allocation first;
+	first.page = page0;
+	first.range.vertex_offset = vertex_offset / VERTEX_STRIDE;
+	first.range.vertex_count = 4;
+	first.range.first_index = index_offset / sizeof(uint32_t);
+	first.range.index_count = 5;
+
+	if (!pool._allocate_in_page(page0, 176, 44, vertex_offset, index_offset)) {
+		r_error = "Unable to fill the first geometry page.";
+		pool.release();
+		return false;
+	}
+	pool._release_range(first, pool.current_frame + GPUBatching::Budgets::FRAMES_IN_FLIGHT, RID(), false);
+	if (pool._allocate_in_page(page0, 80, 20, vertex_offset, index_offset)) {
+		r_error = "Released geometry range was reused before GPU completion.";
+		pool.release();
+		return false;
+	}
+	pool.current_frame += GPUBatching::Budgets::FRAMES_IN_FLIGHT;
+	if (!pool._allocate_in_page(page0, 80, 20, vertex_offset, index_offset) ||
+			vertex_offset != 0 || index_offset != 0) {
+		r_error = "Released geometry range was not reused after GPU completion.";
+		pool.release();
+		return false;
+	}
+
+	const uint32_t page1 = pool._create_page(320, 80, reason);
+	if (page1 == INVALID_PAGE || page1 == page0 ||
+			!pool._allocate_in_page(page1, 320, 80, vertex_offset, index_offset)) {
+		r_error = "Geometry page growth failed.";
+		pool.release();
+		return false;
+	}
+
+	RenderingServer *rendering_server = RenderingServer::get_singleton();
+	if (!rendering_server) {
+		r_error = "RenderingServer unavailable for range reuse test.";
+		pool.release();
+		return false;
+	}
+	PackedVector3Array positions;
+	positions.push_back(Vector3(0, 0, 0));
+	positions.push_back(Vector3(1, 0, 0));
+	positions.push_back(Vector3(0, 1, 0));
+	positions.push_back(Vector3(1, 1, 0));
+	PackedVector2Array uvs;
+	uvs.push_back(Vector2(0, 0));
+	uvs.push_back(Vector2(1, 0));
+	uvs.push_back(Vector2(0, 1));
+	uvs.push_back(Vector2(1, 1));
+	Vector<int> indices;
+	indices.push_back(0);
+	indices.push_back(1);
+	indices.push_back(2);
+	indices.push_back(2);
+	indices.push_back(1);
+	indices.push_back(3);
+	Array arrays;
+	arrays.resize(RSE::ARRAY_MAX);
+	arrays[RSE::ARRAY_VERTEX] = positions;
+	arrays[RSE::ARRAY_TEX_UV] = uvs;
+	arrays[RSE::ARRAY_INDEX] = indices;
+	const RID synthetic_mesh = rendering_server->mesh_create();
+	rendering_server->mesh_add_surface_from_arrays(synthetic_mesh, RSE::PRIMITIVE_TRIANGLES, arrays);
+	auto wait_for_conversions = [&]() {
+		WorkerThreadPool *worker_thread_pool = WorkerThreadPool::get_singleton();
+		Vector<SurfaceKey> completed_jobs;
+		for (const KeyValue<SurfaceKey, ConversionJob *> &entry : pool.conversion_jobs) {
+			completed_jobs.push_back(entry.key);
+		}
+		for (const SurfaceKey &key : completed_jobs) {
+			HashMap<SurfaceKey, ConversionJob *, SurfaceKey>::Iterator job_entry = pool.conversion_jobs.find(key);
+			if (job_entry == pool.conversion_jobs.end()) {
+				continue;
+			}
+			ConversionJob *job = job_entry->value;
+			if (worker_thread_pool) {
+				worker_thread_pool->wait_for_task_completion(job->task_id);
+			}
+			pool._finalize_conversion(job);
+			pool.conversion_jobs.remove(job_entry);
+			memdelete(job);
+		}
+		pool.stats.pending_conversions = pool.conversion_jobs.size();
+	};
+	Allocation first_use;
+	Allocation second_use;
+	if (pool.ensure_surface(synthetic_mesh, 0, first_use, reason) || reason != "geometry_pending" ||
+			pool.ensure_surface(synthetic_mesh, 0, second_use, reason) || reason != "geometry_pending") {
+		r_error = "Initial asynchronous geometry conversion was not queued.";
+		rendering_server->free_rid(synthetic_mesh);
+		pool.release();
+		return false;
+	}
+	wait_for_conversions();
+	if (!pool.ensure_surface(synthetic_mesh, 0, first_use, reason)) {
+		r_error = vformat(
+				"Asynchronous geometry conversion did not complete: %s pending=%d completed=%d failed=%d",
+				reason,
+				int(pool.stats.pending_conversions),
+				int(pool.stats.completed_conversions),
+				int(pool.stats.failed_conversions));
+		rendering_server->free_rid(synthetic_mesh);
+		pool.release();
+		return false;
+	}
+	if (!pool.ensure_surface(synthetic_mesh, 0, second_use, reason)) {
+		r_error = vformat("Completed geometry range was not reusable: %s", reason);
+		rendering_server->free_rid(synthetic_mesh);
+		pool.release();
+		return false;
+	}
+	if (first_use.page != second_use.page ||
+			first_use.range.first_index != second_use.range.first_index ||
+			pool.stats.shared_instance_reuses < 1) {
+		r_error = "Shared mesh instances did not reuse one geometry range.";
+		rendering_server->free_rid(synthetic_mesh);
+		pool.release();
+		return false;
+	}
+
+	Vector<uint8_t> vertex_update;
+	vertex_update.resize(positions.size() * sizeof(Vector3));
+	memcpy(vertex_update.ptrw(), positions.ptr(), vertex_update.size());
+	rendering_server->mesh_surface_update_vertex_region(synthetic_mesh, 0, 0, vertex_update);
+	Allocation updated_geometry;
+	if (pool.ensure_surface(synthetic_mesh, 0, updated_geometry, reason) || reason != "geometry_pending") {
+		r_error = "Updated surface did not queue an asynchronous geometry conversion.";
+		rendering_server->free_rid(synthetic_mesh);
+		pool.release();
+		return false;
+	}
+	wait_for_conversions();
+	if (!pool.ensure_surface(synthetic_mesh, 0, updated_geometry, reason) ||
+			(updated_geometry.page == first_use.page &&
+					updated_geometry.range.first_index == first_use.range.first_index)) {
+		r_error = "Surface generation change did not invalidate the cached geometry range.";
+		rendering_server->free_rid(synthetic_mesh);
+		pool.release();
+		return false;
+	}
+
+	pool.invalidate_mesh(synthetic_mesh);
+	Allocation after_invalidation;
+	if (pool.ensure_surface(synthetic_mesh, 0, after_invalidation, reason) || reason != "geometry_pending") {
+		r_error = "Invalidated surface did not queue an asynchronous geometry conversion.";
+		rendering_server->free_rid(synthetic_mesh);
+		pool.release();
+		return false;
+	}
+	wait_for_conversions();
+	if (!pool.ensure_surface(synthetic_mesh, 0, after_invalidation, reason) ||
+			(after_invalidation.page == updated_geometry.page &&
+					after_invalidation.range.first_index == updated_geometry.range.first_index)) {
+		r_error = "Invalidated geometry range was reused before GPU completion.";
+		rendering_server->free_rid(synthetic_mesh);
+		pool.release();
+		return false;
+	}
+
+	RID blend_shape_mesh = rendering_server->mesh_create();
+	rendering_server->mesh_set_blend_shape_count(blend_shape_mesh, 1);
+	const bool blend_shape_eligible = can_batch_static_surface(blend_shape_mesh, false, reason);
+	rendering_server->free_rid(blend_shape_mesh);
+	if (blend_shape_eligible || reason != "blend_shape") {
+		r_error = "Blend-shape mesh was not rejected.";
+		rendering_server->free_rid(synthetic_mesh);
+		pool.release();
+		return false;
+	}
+
+	Array unsupported_arrays;
+	unsupported_arrays.resize(RSE::ARRAY_MAX);
+	unsupported_arrays[RSE::ARRAY_VERTEX] = positions;
+	unsupported_arrays[RSE::ARRAY_INDEX] = indices;
+	const RID unsupported_mesh = rendering_server->mesh_create();
+	rendering_server->mesh_add_surface_from_arrays(unsupported_mesh, RSE::PRIMITIVE_TRIANGLES, unsupported_arrays);
+	Allocation unsupported_allocation;
+	if (pool.ensure_surface(unsupported_mesh, 0, unsupported_allocation, reason) ||
+			reason != "unsupported_geometry_layout") {
+		r_error = "Unsupported surface layout was not rejected.";
+		rendering_server->free_rid(unsupported_mesh);
+		rendering_server->free_rid(synthetic_mesh);
+		pool.release();
+		return false;
+	}
+	rendering_server->free_rid(unsupported_mesh);
+	rendering_server->free_rid(synthetic_mesh);
+	pool.release();
+
+	BatchingGeometryPool lifecycle_pool;
+	RID lifecycle_mesh = rendering_server->mesh_create();
+	rendering_server->mesh_add_surface_from_arrays(lifecycle_mesh, RSE::PRIMITIVE_TRIANGLES, arrays);
+	Allocation before_clear;
+	if (lifecycle_pool.ensure_surface(lifecycle_mesh, 0, before_clear, reason) ||
+			reason != "geometry_pending") {
+		r_error = "Lifecycle test did not queue initial conversion.";
+		rendering_server->free_rid(lifecycle_mesh);
+		lifecycle_pool.release();
+		return false;
+	}
+	WorkerThreadPool *worker_thread_pool = WorkerThreadPool::get_singleton();
+	for (const KeyValue<SurfaceKey, ConversionJob *> &entry : lifecycle_pool.conversion_jobs) {
+		worker_thread_pool->wait_for_task_completion(entry.value->task_id);
+		lifecycle_pool._finalize_conversion(entry.value);
+		memdelete(entry.value);
+	}
+	lifecycle_pool.conversion_jobs.clear();
+	if (!lifecycle_pool.ensure_surface(lifecycle_mesh, 0, before_clear, reason)) {
+		r_error = "Lifecycle test initial conversion did not complete.";
+		rendering_server->free_rid(lifecycle_mesh);
+		lifecycle_pool.release();
+		return false;
+	}
+	const uint64_t old_revision = lifecycle_pool.entries.begin()->key.mesh_revision;
+	rendering_server->mesh_clear(lifecycle_mesh);
+	lifecycle_pool.end_frame();
+	if (!lifecycle_pool.entries.is_empty()) {
+		r_error = "mesh_clear did not invalidate the old geometry range.";
+		rendering_server->free_rid(lifecycle_mesh);
+		lifecycle_pool.release();
+		return false;
+	}
+	rendering_server->mesh_add_surface_from_arrays(lifecycle_mesh, RSE::PRIMITIVE_TRIANGLES, arrays);
+	Allocation after_recreate;
+	if (lifecycle_pool.ensure_surface(lifecycle_mesh, 0, after_recreate, reason) ||
+			reason != "geometry_pending" ||
+			RendererRD::MeshStorage::get_singleton()->mesh_get_structure_revision(lifecycle_mesh) == old_revision) {
+		r_error = "Recreated surface reused the stale lifecycle key.";
+		rendering_server->free_rid(lifecycle_mesh);
+		lifecycle_pool.release();
+		return false;
+	}
+	rendering_server->mesh_clear(lifecycle_mesh);
+	for (const KeyValue<SurfaceKey, ConversionJob *> &entry : lifecycle_pool.conversion_jobs) {
+		worker_thread_pool->wait_for_task_completion(entry.value->task_id);
+		lifecycle_pool._finalize_conversion(entry.value);
+		memdelete(entry.value);
+	}
+	lifecycle_pool.conversion_jobs.clear();
+	if (lifecycle_pool.stats.active_ranges != 0 || lifecycle_pool.stats.failed_conversions == 0) {
+		r_error = "Stale conversion failure corrupted active range accounting.";
+		rendering_server->free_rid(lifecycle_mesh);
+		lifecycle_pool.release();
+		return false;
+	}
+	rendering_server->free_rid(lifecycle_mesh);
+	lifecycle_pool.release();
+
+	BatchingGeometryPool remove_pool;
+	RID remove_mesh = rendering_server->mesh_create();
+	rendering_server->mesh_add_surface_from_arrays(remove_mesh, RSE::PRIMITIVE_TRIANGLES, arrays);
+	rendering_server->mesh_add_surface_from_arrays(remove_mesh, RSE::PRIMITIVE_TRIANGLES, arrays);
+	Allocation remove_surface_zero;
+	Allocation remove_surface_one;
+	remove_pool.ensure_surface(remove_mesh, 0, remove_surface_zero, reason);
+	remove_pool.ensure_surface(remove_mesh, 1, remove_surface_one, reason);
+	for (const KeyValue<SurfaceKey, ConversionJob *> &entry : remove_pool.conversion_jobs) {
+		worker_thread_pool->wait_for_task_completion(entry.value->task_id);
+		remove_pool._finalize_conversion(entry.value);
+		memdelete(entry.value);
+	}
+	remove_pool.conversion_jobs.clear();
+	const uint64_t populated_revision =
+			RendererRD::MeshStorage::get_singleton()->mesh_get_structure_revision(remove_mesh);
+	rendering_server->mesh_surface_remove(remove_mesh, 0);
+	remove_pool.end_frame();
+	Allocation moved_surface;
+	if (populated_revision == 0 ||
+			RendererRD::MeshStorage::get_singleton()->mesh_get_structure_revision(remove_mesh) == populated_revision ||
+			remove_pool.entries.size() != 0 ||
+			remove_pool.ensure_surface(remove_mesh, 0, moved_surface, reason) ||
+			reason != "geometry_pending") {
+		r_error = "Surface removal did not invalidate shifted surface indices.";
+		rendering_server->free_rid(remove_mesh);
+		remove_pool.release();
+		return false;
+	}
+	rendering_server->free_rid(remove_mesh);
+	remove_pool.release();
+
+	BatchingGeometryPool exhausted_pool;
+	exhausted_pool.vertex_byte_budget = 1024;
+	exhausted_pool.index_byte_budget = 1024;
+	const uint32_t exhausted_page = exhausted_pool._create_page(4096, 4096, reason);
+	if (exhausted_page != INVALID_PAGE || !reason.contains("budget")) {
+		r_error = "Geometry-pool budget exhaustion was not reported.";
+		exhausted_pool.release();
+		return false;
+	}
+	exhausted_pool.release();
+	return true;
+}

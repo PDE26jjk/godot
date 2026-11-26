@@ -3009,6 +3009,63 @@ RD::TextureFormat RenderingDevice::texture_get_format(RID p_texture) {
 	return tf;
 }
 
+RD::DataFormat RenderingDevice::texture_get_sampled_format(RID p_texture) {
+	ERR_RENDER_THREAD_GUARD_V(DATA_FORMAT_MAX);
+	Texture *texture = texture_owner.get_or_null(p_texture);
+	ERR_FAIL_NULL_V(texture, DATA_FORMAT_MAX);
+	if (texture->owner.is_valid()) {
+		for (const DataFormat format : texture->allowed_shared_formats) {
+			switch (format) {
+				case DATA_FORMAT_R8_SRGB:
+				case DATA_FORMAT_R8G8_SRGB:
+				case DATA_FORMAT_R8G8B8_SRGB:
+				case DATA_FORMAT_B8G8R8_SRGB:
+				case DATA_FORMAT_R8G8B8A8_SRGB:
+				case DATA_FORMAT_B8G8R8A8_SRGB:
+				case DATA_FORMAT_BC1_RGB_SRGB_BLOCK:
+				case DATA_FORMAT_BC1_RGBA_SRGB_BLOCK:
+				case DATA_FORMAT_BC2_SRGB_BLOCK:
+				case DATA_FORMAT_BC3_SRGB_BLOCK:
+				case DATA_FORMAT_BC7_SRGB_BLOCK:
+				case DATA_FORMAT_ETC2_R8G8B8_SRGB_BLOCK:
+				case DATA_FORMAT_ETC2_R8G8B8A1_SRGB_BLOCK:
+				case DATA_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK:
+				case DATA_FORMAT_ASTC_4x4_SRGB_BLOCK:
+				case DATA_FORMAT_ASTC_5x4_SRGB_BLOCK:
+				case DATA_FORMAT_ASTC_5x5_SRGB_BLOCK:
+				case DATA_FORMAT_ASTC_6x5_SRGB_BLOCK:
+				case DATA_FORMAT_ASTC_6x6_SRGB_BLOCK:
+				case DATA_FORMAT_ASTC_8x5_SRGB_BLOCK:
+				case DATA_FORMAT_ASTC_8x6_SRGB_BLOCK:
+				case DATA_FORMAT_ASTC_8x8_SRGB_BLOCK:
+				case DATA_FORMAT_ASTC_10x5_SRGB_BLOCK:
+				case DATA_FORMAT_ASTC_10x6_SRGB_BLOCK:
+				case DATA_FORMAT_ASTC_10x8_SRGB_BLOCK:
+				case DATA_FORMAT_ASTC_10x10_SRGB_BLOCK:
+				case DATA_FORMAT_ASTC_12x10_SRGB_BLOCK:
+				case DATA_FORMAT_ASTC_12x12_SRGB_BLOCK:
+					return format;
+				default:
+					break;
+			}
+		}
+	}
+	return texture->format;
+}
+
+uint32_t RenderingDevice::texture_get_allocation_size(const TextureFormat &p_format) const {
+	ERR_FAIL_COND_V(p_format.mipmaps == 0 || p_format.array_layers == 0, 0);
+	const uint32_t depth = p_format.texture_type == TEXTURE_TYPE_3D ? MAX(1u, p_format.depth) : 1;
+	const uint64_t layer_size = get_image_format_required_size(
+			p_format.format,
+			p_format.width,
+			p_format.height,
+			depth,
+			p_format.mipmaps);
+	const uint64_t total_size = layer_size * p_format.array_layers;
+	return total_size <= UINT32_MAX ? uint32_t(total_size) : 0;
+}
+
 Size2i RenderingDevice::texture_size(RID p_texture) {
 	ERR_RENDER_THREAD_GUARD_V(Size2i());
 

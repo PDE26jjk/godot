@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "status": "success",
+  "viewport": [1280, 720],
+  "total_pixels": 921600,
+  "threshold_percent": 0.001,
+  "tests": [
+    {
+      "name": "fixed_scene",
+      "different_pixels": 1,
+      "ratio_percent": 0.00010850694444444444,
+      "max_channel_delta": 77,
+      "max_allowed_channel_delta": 128,
+      "direct_sha256": "840D03EE3A6BBC6DEF2B52D83871C8C7EEFFEA0CD0D112D70A41A2461A8E6F08",
+      "batched_sha256": "06757E7635DFCF5E49E619D989730B570CB3A8C7D027600916E44A5C2E6E7D41"
+    },
+    {
+      "name": "animated_fixed_fps",
+      "different_pixels": 1,
+      "ratio_percent": 0.00010850694444444444,
+      "max_channel_delta": 87,
+      "max_allowed_channel_delta": 128,
+      "fixed_fps": 60,
+      "direct_sha256": "96FA1DA5D8AFAF47EA8A97A7127EBDF9088DB1E8732DBFE8FEBA901ACC7AFA20",
+      "batched_sha256": "9F4C1DC86B19296047D3A2ACC2B33031BB34B95600CCC45AD1B18C472903C531"
+    },
+    {
+      "name": "material_mutation_and_scene_reload",
+      "different_pixels": 1,
+      "ratio_percent": 0.00010850694444444444,
+      "max_channel_delta": 87,
+      "max_allowed_channel_delta": 128,
+      "direct_sha256": "CFDC5F42BB51A2DEF4AA935133DB34D3393C4A183F9351A5E857A12199DE8E64",
+      "batched_sha256": "8DA2C414CE43A0B30393227BFCEE8F4A7F87AFB451292696F87739086C0C0DCC"
+    }
+  ],
+  "notes": [
+    "Animated captures use --fixed-fps 60 so both processes sample the same animation phase.",
+    "Capture images remain outside the repository.",
+    "The documented tolerance is 0.001 percent of pixels and 128 per-channel error; all observed cases are below 0.0002 percent."
+  ]
+}

@@ -51,6 +51,51 @@ Dictionary DirectPathFrameCounters::to_dictionary() const {
 	result["pipeline_cache_evictions"] = pipeline_cache_evictions;
 	result["pipeline_draw_list_violations"] = pipeline_draw_list_violations;
 	result["pipeline_cache_limit"] = pipeline_cache_limit;
+	result["batching_frame_slot"] = batching_frame_slot;
+	result["batching_instance_records"] = batching_instance_records;
+	result["batching_material_records"] = batching_material_records;
+	result["batching_instance_records_updated"] = batching_instance_records_updated;
+	result["batching_material_records_updated"] = batching_material_records_updated;
+	result["batching_instance_update_ranges"] = batching_instance_update_ranges;
+	result["batching_material_update_ranges"] = batching_material_update_ranges;
+	result["batching_invalid_indices"] = batching_invalid_indices;
+	result["batching_stable_instance_keys"] = batching_stable_instance_keys;
+	result["batching_stable_material_keys"] = batching_stable_material_keys;
+	result["geometry_pool_pages"] = geometry_pool_pages;
+	result["geometry_pool_ranges"] = geometry_pool_ranges;
+	result["geometry_pool_range_reuses"] = geometry_pool_range_reuses;
+	result["geometry_pool_conversion_fallbacks"] = geometry_pool_conversion_fallbacks;
+	result["geometry_pool_surfaces"] = geometry_pool_surfaces;
+	result["geometry_direct_fallback_surfaces"] = geometry_direct_fallback_surfaces;
+	result["geometry_skinned_surfaces"] = geometry_skinned_surfaces;
+	result["geometry_blend_shape_surfaces"] = geometry_blend_shape_surfaces;
+	result["geometry_unsupported_layout_surfaces"] = geometry_unsupported_layout_surfaces;
+	result["geometry_lod0_ranges"] = geometry_lod0_ranges;
+	result["geometry_generated_lod_ranges"] = geometry_generated_lod_ranges;
+	result["geometry_vertex_reserved_bytes"] = geometry_vertex_reserved_bytes;
+	result["geometry_index_reserved_bytes"] = geometry_index_reserved_bytes;
+	result["geometry_source_bytes"] = geometry_source_bytes;
+	result["geometry_destination_bytes"] = geometry_destination_bytes;
+	result["geometry_conversion_usec"] = geometry_conversion_usec;
+	result["geometry_upload_usec"] = geometry_upload_usec;
+	result["geometry_pending_conversions"] = geometry_pending_conversions;
+	result["geometry_completed_conversions"] = geometry_completed_conversions;
+	result["geometry_failed_conversions"] = geometry_failed_conversions;
+	result["material_page_count"] = material_page_count;
+	result["material_page_layers"] = material_page_layers;
+	result["material_page_textures"] = material_page_textures;
+	result["material_page_rejected_textures"] = material_page_rejected_textures;
+	result["material_page_growths"] = material_page_growths;
+	result["material_page_source_bytes"] = material_page_source_bytes;
+	result["material_page_page_bytes"] = material_page_page_bytes;
+	result["material_page_duplicate_bytes"] = material_page_duplicate_bytes;
+	result["material_page_upload_usec"] = material_page_upload_usec;
+	result["batch_pipeline_groups"] = batch_pipeline_groups;
+	result["batch_eligible_surfaces"] = batch_eligible_surfaces;
+	result["batch_indirect_commands"] = batch_indirect_commands;
+	result["batch_indirect_submissions"] = batch_indirect_submissions;
+	result["batch_degraded_submissions"] = batch_degraded_submissions;
+	result["batch_command_range_errors"] = batch_command_range_errors;
 	result["pipeline_pre_draw_wait_usec"] = pipeline_pre_draw_wait_usec;
 	result["active_pipeline_cache_size"] = active_pipeline_cache_size;
 	result["device_pipeline_cache_enabled"] = device_pipeline_cache_enabled;
@@ -82,8 +127,8 @@ void DirectPathStatistics::set_skinned_draws(uint32_t p_count) {
 	frame_counters.skinned_draws = p_count;
 }
 
-void DirectPathStatistics::record_opaque_draw() {
-	frame_counters.opaque_draws++;
+void DirectPathStatistics::record_opaque_draw(uint32_t p_count) {
+	frame_counters.opaque_draws += p_count;
 }
 
 void DirectPathStatistics::record_transparent_draw() {
@@ -153,6 +198,111 @@ void DirectPathStatistics::set_active_pipeline_cache_size(uint32_t p_size) {
 void DirectPathStatistics::set_device_pipeline_cache_info(bool p_enabled, const String &p_uuid) {
 	frame_counters.device_pipeline_cache_enabled = p_enabled;
 	frame_counters.device_pipeline_cache_uuid = p_uuid;
+}
+
+void DirectPathStatistics::set_batching_storage_snapshot(
+		uint32_t p_frame_slot,
+		uint32_t p_instance_records,
+		uint32_t p_material_records,
+		uint32_t p_instance_records_updated,
+		uint32_t p_material_records_updated,
+		uint32_t p_instance_update_ranges,
+		uint32_t p_material_update_ranges,
+		uint32_t p_invalid_indices,
+		uint32_t p_stable_instance_keys,
+		uint32_t p_stable_material_keys) {
+	frame_counters.batching_frame_slot = p_frame_slot;
+	frame_counters.batching_instance_records = p_instance_records;
+	frame_counters.batching_material_records = p_material_records;
+	frame_counters.batching_instance_records_updated = p_instance_records_updated;
+	frame_counters.batching_material_records_updated = p_material_records_updated;
+	frame_counters.batching_instance_update_ranges = p_instance_update_ranges;
+	frame_counters.batching_material_update_ranges = p_material_update_ranges;
+	frame_counters.batching_invalid_indices = p_invalid_indices;
+	frame_counters.batching_stable_instance_keys = p_stable_instance_keys;
+	frame_counters.batching_stable_material_keys = p_stable_material_keys;
+}
+
+void DirectPathStatistics::set_geometry_pool_snapshot(
+		uint32_t p_pages,
+		uint32_t p_ranges,
+		uint32_t p_range_reuses,
+		uint32_t p_conversion_fallbacks,
+		uint32_t p_lod0_ranges,
+		uint32_t p_generated_lod_ranges,
+		uint64_t p_vertex_reserved_bytes,
+		uint64_t p_index_reserved_bytes,
+		uint64_t p_source_bytes,
+		uint64_t p_destination_bytes,
+		uint64_t p_conversion_usec,
+		uint64_t p_upload_usec,
+		uint32_t p_pending_conversions,
+		uint32_t p_completed_conversions,
+		uint32_t p_failed_conversions) {
+	frame_counters.geometry_pool_pages = p_pages;
+	frame_counters.geometry_pool_ranges = p_ranges;
+	frame_counters.geometry_pool_range_reuses = p_range_reuses;
+	frame_counters.geometry_pool_conversion_fallbacks = p_conversion_fallbacks;
+	frame_counters.geometry_lod0_ranges = p_lod0_ranges;
+	frame_counters.geometry_generated_lod_ranges = p_generated_lod_ranges;
+	frame_counters.geometry_vertex_reserved_bytes = p_vertex_reserved_bytes;
+	frame_counters.geometry_index_reserved_bytes = p_index_reserved_bytes;
+	frame_counters.geometry_source_bytes = p_source_bytes;
+	frame_counters.geometry_destination_bytes = p_destination_bytes;
+	frame_counters.geometry_conversion_usec = p_conversion_usec;
+	frame_counters.geometry_upload_usec = p_upload_usec;
+	frame_counters.geometry_pending_conversions = p_pending_conversions;
+	frame_counters.geometry_completed_conversions = p_completed_conversions;
+	frame_counters.geometry_failed_conversions = p_failed_conversions;
+}
+
+void DirectPathStatistics::set_geometry_surface_counts(
+		uint32_t p_pool_surfaces,
+		uint32_t p_direct_fallback_surfaces,
+		uint32_t p_skinned_surfaces,
+		uint32_t p_blend_shape_surfaces,
+		uint32_t p_unsupported_layout_surfaces) {
+	frame_counters.geometry_pool_surfaces = p_pool_surfaces;
+	frame_counters.geometry_direct_fallback_surfaces = p_direct_fallback_surfaces;
+	frame_counters.geometry_skinned_surfaces = p_skinned_surfaces;
+	frame_counters.geometry_blend_shape_surfaces = p_blend_shape_surfaces;
+	frame_counters.geometry_unsupported_layout_surfaces = p_unsupported_layout_surfaces;
+}
+
+void DirectPathStatistics::set_material_page_snapshot(
+		uint32_t p_pages,
+		uint32_t p_layers,
+		uint32_t p_textures,
+		uint32_t p_rejected_textures,
+		uint32_t p_page_growths,
+		uint64_t p_source_bytes,
+		uint64_t p_page_bytes,
+		uint64_t p_duplicate_bytes,
+		uint64_t p_upload_usec) {
+	frame_counters.material_page_count = p_pages;
+	frame_counters.material_page_layers = p_layers;
+	frame_counters.material_page_textures = p_textures;
+	frame_counters.material_page_rejected_textures = p_rejected_textures;
+	frame_counters.material_page_growths = p_page_growths;
+	frame_counters.material_page_source_bytes = p_source_bytes;
+	frame_counters.material_page_page_bytes = p_page_bytes;
+	frame_counters.material_page_duplicate_bytes = p_duplicate_bytes;
+	frame_counters.material_page_upload_usec = p_upload_usec;
+}
+
+void DirectPathStatistics::set_batch_snapshot(
+		uint32_t p_pipeline_groups,
+		uint32_t p_eligible_surfaces,
+		uint32_t p_indirect_commands,
+		uint32_t p_indirect_submissions,
+		uint32_t p_degraded_submissions,
+		uint32_t p_command_range_errors) {
+	frame_counters.batch_pipeline_groups = p_pipeline_groups;
+	frame_counters.batch_eligible_surfaces = p_eligible_surfaces;
+	frame_counters.batch_indirect_commands = p_indirect_commands;
+	frame_counters.batch_indirect_submissions = p_indirect_submissions;
+	frame_counters.batch_degraded_submissions = p_degraded_submissions;
+	frame_counters.batch_command_range_errors = p_command_range_errors;
 }
 
 void DirectPathStatistics::set_draw_list_active(bool p_active) {

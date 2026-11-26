@@ -1,0 +1,132 @@
+{
+  "schema_version": 1,
+  "status": "success",
+  "tests": [
+    {
+      "name": "forced_single_indirect",
+      "environment": {
+        "CUSTOM_RENDERER_FORCE_SINGLE_INDIRECT": "1"
+      },
+      "pipeline_groups": 3,
+      "eligible_surfaces": 1405,
+      "indirect_commands": 1405,
+      "indirect_submissions": 1405,
+      "degraded_submissions": 1405,
+      "direct_fallback_draws": 572,
+      "command_range_errors": 0
+    },
+    {
+      "name": "forced_batch_pipeline_failure",
+      "environment": {
+        "CUSTOM_RENDERER_FORCE_BATCH_PIPELINE_FAILURE": "1"
+      },
+      "pipeline_groups": 0,
+      "indirect_commands": 0,
+      "direct_fallback_draws": 1977,
+      "pipeline_binds": 1977,
+      "uniform_set_errors": 0,
+      "diagnostic": "batch pipeline unavailable; using the per-surface fallback path"
+    },
+    {
+      "name": "missing_first_instance_capability",
+      "environment": {
+        "CUSTOM_RENDERER_FORCE_NO_FIRST_INSTANCE": "1"
+      },
+      "visible_surfaces": 1977,
+      "pipeline_groups": 0,
+      "indirect_commands": 0,
+      "direct_fallback_draws": 1977,
+      "image_different_pixels": 0,
+      "diagnostic": "drawIndirectFirstInstance is unavailable; using per-surface draws"
+    },
+    {
+      "name": "indirect_command_capacity_exhaustion",
+      "environment": {
+        "CUSTOM_RENDERER_BATCHING_COMMAND_LIMIT": "1"
+      },
+      "visible_surfaces": 1977,
+      "pipeline_groups": 1,
+      "indirect_commands": 1,
+      "direct_fallback_draws": 1976,
+      "command_range_errors": 0,
+      "image_different_pixels": 0
+    },
+    {
+      "name": "geometry_budget_exhaustion",
+      "environment": {
+        "CUSTOM_RENDERER_GEOMETRY_VERTEX_BUDGET_MIB": "1"
+      },
+      "visible_surfaces": 1977,
+      "geometry_pool_surfaces": 0,
+      "geometry_direct_fallback_surfaces": 1977,
+      "geometry_pool_pages": 0,
+      "geometry_ranges": 0,
+      "gpu_binding_errors": 0
+    },
+    {
+      "name": "material_page_budget_exhaustion",
+      "environment": {
+        "CUSTOM_RENDERER_MATERIAL_PAGE_BYTE_BUDGET_MIB": "1"
+      },
+      "pipeline_groups": 3,
+      "eligible_surfaces": 348,
+      "indirect_commands": 348,
+      "direct_fallback_draws": 1629,
+      "material_pages": 2,
+      "material_page_textures": 17,
+      "rejected_materials_per_frame": 45,
+      "rejected_texture_attempts": 1350,
+      "gpu_binding_errors": 0
+    },
+    {
+      "name": "material_record_overflow",
+      "environment": {
+        "CUSTOM_RENDERER_BATCHING_MATERIAL_LIMIT": "4"
+      },
+      "visible_surfaces": 1977,
+      "pipeline_groups": 2,
+      "indirect_commands": 39,
+      "direct_fallback_draws": 1938,
+      "material_records": 4,
+      "invalid_material_indices": 3700,
+      "image_different_pixels": 1,
+      "diagnostic_reports": 1,
+      "crash": false,
+      "gpu_binding_errors": 0
+    },
+    {
+      "name": "instance_record_overflow",
+      "environment": {
+        "CUSTOM_RENDERER_BATCHING_INSTANCE_LIMIT": "4"
+      },
+      "visible_surfaces": 1977,
+      "pipeline_groups": 1,
+      "indirect_commands": 4,
+      "direct_fallback_draws": 1973,
+      "instance_records": 4,
+      "invalid_instance_indices": 1973,
+      "image_different_pixels": 0,
+      "diagnostic_reports": 1,
+      "crash": false,
+      "gpu_binding_errors": 0
+    },
+    {
+      "name": "pass_and_order_boundaries",
+      "environment": {
+        "CUSTOM_RENDERER_FORCE_ORDER_SPLIT": "1"
+      },
+      "visible_surfaces": 1977,
+      "pipeline_groups": 12,
+      "eligible_surfaces": 1405,
+      "indirect_commands": 1405,
+      "direct_fallback_draws": 572,
+      "note": "The synthetic strategy intentionally changes pass and order boundaries, so image equality is not required."
+    }
+  ],
+  "notes": [
+    "All failure runs completed with stable benchmark measurements unless the run intentionally exercised a non-benchmark single-frame budget fallback.",
+    "Rejected texture attempts are counted per unique material per frame after material-resolution caching.",
+    "Invalid-index diagnostics are rate-limited to one report per renderer session.",
+    "Capacity fallbacks keep every visible surface drawable through the direct push-constant path."
+  ]
+}

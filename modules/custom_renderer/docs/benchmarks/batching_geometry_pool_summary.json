@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "status": "success",
+  "canonical_vertex_stride": 20,
+  "index_format": "uint32",
+  "frames_in_flight_reuse_delay": 2,
+  "resident_range_retention": "scene_lifetime_while_inside_budget",
+  "conversion_jobs_in_flight_limit": 64,
+  "completion_upload_budget_usec_per_frame": 500,
+  "budgets": {
+    "vertex_bytes": 268435456,
+    "index_bytes": 134217728
+  },
+  "bistro": {
+    "pooled_surfaces": 1405,
+    "geometry_pages": 3,
+    "ranges": 1405,
+    "range_reuses_per_frame": 1405,
+    "transparent_direct_surfaces": 570,
+    "skinned_direct_surfaces": 2,
+    "blend_shape_direct_surfaces": 0,
+    "unsupported_layout_direct_surfaces": 0,
+    "source_bytes": 25639540,
+    "destination_bytes": 20608556,
+    "vertex_reserved_bytes": 12582960,
+    "index_reserved_bytes": 12582912,
+    "conversion_usec": 188440,
+    "upload_usec": 10952,
+    "completed_conversions": 1405,
+    "pending_conversions": 0,
+    "failed_conversions": 0,
+    "steady_upload_stage_median_msec": 0.133,
+    "lod0_ranges": 1405,
+    "generated_lod_ranges": 1170
+  },
+  "self_test": {
+    "allocation": true,
+    "growth": true,
+    "delayed_reuse": true,
+    "shared_instance_reuse": true,
+    "asynchronous_conversion": true,
+    "pending_direct_fallback": true,
+    "generation_invalidation": true,
+    "mesh_clear_invalidation": true,
+    "surface_remove_invalidation": true,
+    "active_range_underflow_guard": true,
+    "blend_shape_rejection": true,
+    "unsupported_layout_rejection": true
+  },
+  "visual": {
+    "pixels_differing": 1,
+    "total_pixels": 921600,
+    "sha256": "8DA2C414CE43A0B30393227BFCEE8F4A7F87AFB451292696F87739086C0C0DCC",
+    "direct_path_image_md5": "c51fc41af64962783759a2ef762777a8"
+  }
+}

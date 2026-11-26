@@ -33,6 +33,8 @@
 
 #include "servers/rendering/renderer_rd/storage_rd/render_data_rd.h"
 
+class CustomGeometryInstance;
+
 class CustomShadingStrategy {
 public:
 	virtual ~CustomShadingStrategy() {}
@@ -41,6 +43,18 @@ public:
 	virtual bool prepare(RenderDataRD *p_render_data, RID p_framebuffer) = 0;
 	virtual void render(RenderDataRD *p_render_data, RID p_framebuffer, const Color &p_clear_color) = 0;
 	virtual void release() = 0;
+	virtual uint32_t get_surface_pass_index(
+			const RenderDataRD *p_render_data,
+			const CustomGeometryInstance *p_instance,
+			uint32_t p_surface_index) const {
+		return 0;
+	}
+	virtual int32_t get_surface_order_priority(
+			const RenderDataRD *p_render_data,
+			const CustomGeometryInstance *p_instance,
+			uint32_t p_surface_index) const {
+		return 0;
+	}
 };
 
 #endif // CUSTOM_SHADING_STRATEGY_H

@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "status": "structural_success",
+  "scene": "orthographic-1/main.tscn",
+  "renderer": "custom_base_color",
+  "backend": "Vulkan",
+  "runs": 3,
+  "comparable": true,
+  "structural_counters_identical": true,
+  "timing_stable": false,
+  "cpu_variation_percent": 1.91948594024604,
+  "gpu_variation_percent": 96.1734693877551,
+  "structural_counters": {
+    "visible_surfaces": 1977,
+    "opaque_draws": 1407,
+    "transparent_draws": 570,
+    "skinned_draws": 2,
+    "pipeline_binds": 1977,
+    "material_binds": 1977,
+    "vertex_array_binds": 1977,
+    "direct_fallback_draws": 1977,
+    "active_pipeline_cache_size": 3,
+    "pipeline_cache_limit": 64,
+    "pipeline_draw_list_violations": 0
+  }
+}

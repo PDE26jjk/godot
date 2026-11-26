@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "status": "success",
+  "api": "Vulkan",
+  "degraded": false,
+  "events": 2095,
+  "draws": 1979,
+  "custom_color_pass": {
+    "event": 76,
+    "draws": 1977,
+    "triangles": 997256,
+    "viewport": [1280, 720],
+    "color_format": "R16G16B16A16_FLOAT",
+    "depth_format": "D32S8"
+  },
+  "indirect_groups": [
+    {
+      "native_event": 84,
+      "first_subcommand_event": 85,
+      "commands": 249
+    },
+    {
+      "native_event": 338,
+      "first_subcommand_event": 339,
+      "commands": 463
+    },
+    {
+      "native_event": 806,
+      "first_subcommand_event": 807,
+      "commands": 693
+    }
+  ],
+  "indirect_commands": 1405,
+  "direct_fallback_draws": 572,
+  "passthrough_draws": 2,
+  "batch_pipeline": {
+    "vertex_shader": 41337,
+    "fragment_shader": 41338
+  },
+  "validation": {
+    "minimum_severity": "high",
+    "messages": 0
+  },
+  "exported_custom_color_target": {
+    "event": 4357,
+    "size": [1280, 720],
+    "png_bytes": 1074275,
+    "channel_min": 0,
+    "channel_max": 255
+  },
+  "notes": [
+    "The capture file and exported render target remain outside the repository.",
+    "Direct fallback count is the custom-pass draw count minus the 1405 indirect subcommands.",
+    "The capture was regenerated after the asynchronous geometry, storage-fallback, record-recycling and ordering changes."
+  ]
+}

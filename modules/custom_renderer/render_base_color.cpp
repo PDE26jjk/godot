@@ -36,6 +36,7 @@
 
 #include "core/os/os.h"
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
+#include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 #include "servers/rendering/rendering_server_globals.h"
 
 namespace {
@@ -129,12 +130,24 @@ RenderBaseColor::RenderBaseColor() {
 		shading_strategy = memnew(NoopShadingStrategy);
 	} else {
 		shading_strategy = memnew(BaseColorShadingStrategy);
+		RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+		if (mesh_storage) {
+			mesh_storage->push_surface_data_retention();
+			retains_surface_data = true;
+		}
 	}
 }
 
 RenderBaseColor::~RenderBaseColor() {
 	if (shading_strategy) {
 		shading_strategy->release();
+		if (retains_surface_data) {
+			RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+			if (mesh_storage) {
+				mesh_storage->pop_surface_data_retention();
+			}
+			retains_surface_data = false;
+		}
 		memdelete(shading_strategy);
 		shading_strategy = nullptr;
 	}

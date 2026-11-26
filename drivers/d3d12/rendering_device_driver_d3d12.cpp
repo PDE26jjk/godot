@@ -6135,6 +6135,9 @@ bool RenderingDeviceDriverD3D12::has_feature(Features p_feature) {
 			return true;
 		case SUPPORTS_GPU_MAPPABLE_BUFFER:
 			return misc_features_support.uma_supported || misc_features_support.gpu_upload_heap_supported;
+		case SUPPORTS_MULTI_DRAW_INDIRECT:
+		case SUPPORTS_DRAW_INDIRECT_FIRST_INSTANCE:
+			return false;
 		default:
 			return false;
 	}

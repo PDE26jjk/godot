@@ -65,6 +65,8 @@ const char *const EXPECTED_STAGES[] = {
 	"Collect Draw Items",
 	"Sort Draw Items",
 	"Resolve Pipelines",
+	"Build Indirect Groups",
+	"Upload Batching Data",
 	"Upload Camera Data",
 	"Prepare Complete",
 	"Record BaseColor Pass",
@@ -92,6 +94,51 @@ const char *const COUNTER_KEYS[] = {
 	"pipeline_cache_limit",
 	"pipeline_pre_draw_wait_usec",
 	"active_pipeline_cache_size",
+	"batching_frame_slot",
+	"batching_instance_records",
+	"batching_material_records",
+	"batching_instance_records_updated",
+	"batching_material_records_updated",
+	"batching_instance_update_ranges",
+	"batching_material_update_ranges",
+	"batching_invalid_indices",
+	"batching_stable_instance_keys",
+	"batching_stable_material_keys",
+	"geometry_pool_pages",
+	"geometry_pool_ranges",
+	"geometry_pool_range_reuses",
+	"geometry_pool_conversion_fallbacks",
+	"geometry_pool_surfaces",
+	"geometry_direct_fallback_surfaces",
+	"geometry_skinned_surfaces",
+	"geometry_blend_shape_surfaces",
+	"geometry_unsupported_layout_surfaces",
+	"geometry_lod0_ranges",
+	"geometry_generated_lod_ranges",
+	"geometry_vertex_reserved_bytes",
+	"geometry_index_reserved_bytes",
+	"geometry_source_bytes",
+	"geometry_destination_bytes",
+	"geometry_conversion_usec",
+	"geometry_upload_usec",
+	"geometry_pending_conversions",
+	"geometry_completed_conversions",
+	"geometry_failed_conversions",
+	"material_page_count",
+	"material_page_layers",
+	"material_page_textures",
+	"material_page_rejected_textures",
+	"material_page_growths",
+	"material_page_source_bytes",
+	"material_page_page_bytes",
+	"material_page_duplicate_bytes",
+	"material_page_upload_usec",
+	"batch_pipeline_groups",
+	"batch_eligible_surfaces",
+	"batch_indirect_commands",
+	"batch_indirect_submissions",
+	"batch_degraded_submissions",
+	"batch_command_range_errors",
 };
 
 bool _get_environment_int(const char *p_name, int &r_value, String &r_error) {
@@ -164,6 +211,10 @@ void DirectPathBenchmarkConfig::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_repeat_count"), &DirectPathBenchmarkConfig::get_repeat_count);
 	ClassDB::bind_method(D_METHOD("set_unstable_threshold_percent", "value"), &DirectPathBenchmarkConfig::_set_unstable_threshold_percent);
 	ClassDB::bind_method(D_METHOD("get_unstable_threshold_percent"), &DirectPathBenchmarkConfig::get_unstable_threshold_percent);
+	ClassDB::bind_method(D_METHOD("set_camera_rotation_degrees_per_second", "value"), &DirectPathBenchmarkConfig::_set_camera_rotation_degrees_per_second);
+	ClassDB::bind_method(D_METHOD("get_camera_rotation_degrees_per_second"), &DirectPathBenchmarkConfig::get_camera_rotation_degrees_per_second);
+	ClassDB::bind_method(D_METHOD("set_camera_start_yaw_degrees", "value"), &DirectPathBenchmarkConfig::_set_camera_start_yaw_degrees);
+	ClassDB::bind_method(D_METHOD("get_camera_start_yaw_degrees"), &DirectPathBenchmarkConfig::get_camera_start_yaw_degrees);
 	ClassDB::bind_method(D_METHOD("set_output_json", "value"), &DirectPathBenchmarkConfig::_set_output_json);
 	ClassDB::bind_method(D_METHOD("get_output_json"), &DirectPathBenchmarkConfig::get_output_json);
 	ClassDB::bind_method(D_METHOD("set_output_report", "value"), &DirectPathBenchmarkConfig::_set_output_report);
@@ -185,6 +236,8 @@ void DirectPathBenchmarkConfig::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "measured_frames"), "set_measured_frames", "get_measured_frames");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "repeat_count"), "set_repeat_count", "get_repeat_count");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "unstable_threshold_percent"), "set_unstable_threshold_percent", "get_unstable_threshold_percent");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "camera_rotation_degrees_per_second"), "set_camera_rotation_degrees_per_second", "get_camera_rotation_degrees_per_second");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "camera_start_yaw_degrees"), "set_camera_start_yaw_degrees", "get_camera_start_yaw_degrees");
 	ADD_PROPERTY(PropertyInfo(Variant::STRING, "output_json"), "set_output_json", "get_output_json");
 	ADD_PROPERTY(PropertyInfo(Variant::STRING, "output_report"), "set_output_report", "get_output_report");
 	ADD_PROPERTY(PropertyInfo(Variant::STRING, "output_image"), "set_output_image", "get_output_image");
@@ -236,7 +289,9 @@ bool DirectPathBenchmarkConfig::apply_environment_overrides(String &r_error) {
 			_parse_int("CUSTOM_RENDERER_BENCHMARK_WARMUP", warmup_frames, r_error) &&
 			_parse_int("CUSTOM_RENDERER_BENCHMARK_FRAMES", measured_frames, r_error) &&
 			_parse_int("CUSTOM_RENDERER_BENCHMARK_REPEATS", repeat_count, r_error) &&
-			_parse_double("CUSTOM_RENDERER_BENCHMARK_UNSTABLE_PERCENT", unstable_threshold_percent, r_error);
+			_parse_double("CUSTOM_RENDERER_BENCHMARK_UNSTABLE_PERCENT", unstable_threshold_percent, r_error) &&
+			_parse_double("CUSTOM_RENDERER_BENCHMARK_CAMERA_ROTATION_DPS", camera_rotation_degrees_per_second, r_error) &&
+			_parse_double("CUSTOM_RENDERER_BENCHMARK_CAMERA_START_YAW", camera_start_yaw_degrees, r_error);
 }
 
 bool DirectPathBenchmarkConfig::validate(String &r_error) const {
@@ -272,6 +327,10 @@ bool DirectPathBenchmarkConfig::validate(String &r_error) const {
 		r_error = "Benchmark unstable threshold must be positive.";
 		return false;
 	}
+	if (camera_rotation_degrees_per_second < 0.0) {
+		r_error = "Benchmark camera rotation must not be negative.";
+		return false;
+	}
 	if (main_scene_path.is_empty() || output_json.is_empty() || output_report.is_empty() || output_image.is_empty()) {
 		r_error = "Benchmark scene and output paths must not be empty.";
 		return false;
@@ -299,6 +358,8 @@ Dictionary DirectPathBenchmarkConfig::to_dictionary() const {
 	result["measured_frames"] = measured_frames;
 	result["repeat_count"] = repeat_count;
 	result["unstable_threshold_percent"] = unstable_threshold_percent;
+	result["camera_rotation_degrees_per_second"] = camera_rotation_degrees_per_second;
+	result["camera_start_yaw_degrees"] = camera_start_yaw_degrees;
 	result["output_json"] = output_json;
 	result["output_report"] = output_report;
 	result["output_image"] = output_image;
@@ -417,6 +478,22 @@ double DirectPathBenchmarkConfig::get_unstable_threshold_percent() const {
 	return unstable_threshold_percent;
 }
 
+void DirectPathBenchmarkConfig::_set_camera_rotation_degrees_per_second(double p_value) {
+	camera_rotation_degrees_per_second = p_value;
+}
+
+double DirectPathBenchmarkConfig::get_camera_rotation_degrees_per_second() const {
+	return camera_rotation_degrees_per_second;
+}
+
+void DirectPathBenchmarkConfig::_set_camera_start_yaw_degrees(double p_value) {
+	camera_start_yaw_degrees = p_value;
+}
+
+double DirectPathBenchmarkConfig::get_camera_start_yaw_degrees() const {
+	return camera_start_yaw_degrees;
+}
+
 void DirectPathBenchmarkConfig::_set_output_json(const String &p_value) {
 	output_json = p_value;
 }
@@ -469,7 +546,22 @@ void DirectPathBenchmark::_notification(int p_what) {
 				rendering_server->set_frame_profiling_enabled(false);
 			}
 		} break;
+		case NOTIFICATION_INTERNAL_PROCESS: {
+			_rotate_camera(get_process_delta_time());
+		} break;
 	}
+}
+
+void DirectPathBenchmark::_rotate_camera(double p_delta) {
+	if (!collecting || observed_frame_count < uint32_t(config->get_warmup_frames()) ||
+			!benchmark_camera || !benchmark_camera->is_inside_tree()) {
+		return;
+	}
+
+	const double rotation_degrees = config->get_camera_rotation_degrees_per_second() * p_delta;
+	Transform3D transform = benchmark_camera->get_global_transform();
+	transform.basis = Basis(Vector3(0.0, 1.0, 0.0), Math::deg_to_rad(rotation_degrees)) * transform.basis;
+	benchmark_camera->set_global_transform(transform);
 }
 
 void DirectPathBenchmark::_set_camera_recursive(Node *p_node, Camera3D *p_target) {
@@ -549,7 +641,17 @@ void DirectPathBenchmark::_start_benchmark() {
 	benchmark_viewport->set_msaa_3d(msaa == 2 ? Viewport::MSAA_2X : msaa == 4 ? Viewport::MSAA_4X : msaa == 8 ? Viewport::MSAA_8X : Viewport::MSAA_DISABLED);
 
 	_set_camera_recursive(get_tree()->get_current_scene(), camera);
+	if (!Math::is_zero_approx(config->get_camera_start_yaw_degrees())) {
+		Transform3D transform = camera->get_global_transform();
+		transform.basis = Basis(Vector3(0.0, 1.0, 0.0),
+				Math::deg_to_rad(config->get_camera_start_yaw_degrees())) * transform.basis;
+		camera->set_global_transform(transform);
+	}
 	camera->set_current(true);
+	benchmark_camera = camera;
+	if (config->get_camera_rotation_degrees_per_second() > 0.0) {
+		set_process_internal(true);
+	}
 
 	Node *animation_node = get_node_or_null(NodePath(config->get_animation_path()));
 	AnimationTree *animation_tree = Object::cast_to<AnimationTree>(animation_node);
@@ -571,16 +673,18 @@ void DirectPathBenchmark::_start_benchmark() {
 	status = "running";
 
 	print_line(vformat(
-			"[DirectPathBenchmark] starting scene=%s warmup=%d measured=%d viewport=%dx%d msaa=%d",
+			"[DirectPathBenchmark] starting scene=%s warmup=%d measured=%d viewport=%dx%d msaa=%d rotation_dps=%.1f start_yaw=%.1f",
 			scene_path,
 			config->get_warmup_frames(),
 			config->get_measured_frames(),
 			config->get_viewport_width(),
 			config->get_viewport_height(),
-			config->get_msaa()));
+			config->get_msaa(),
+			config->get_camera_rotation_degrees_per_second(),
+			config->get_camera_start_yaw_degrees()));
 }
 
-bool DirectPathBenchmark::_collect_frame_sample(String &r_error) {
+bool DirectPathBenchmark::_collect_frame_sample(double p_frame_msec, String &r_error) {
 	const Vector<RenderingServerTypes::FrameProfileArea> profile = RenderingServer::get_singleton()->get_frame_profile();
 	if (profile.is_empty()) {
 		r_error = "Frame profile is empty while benchmark profiling is enabled.";
@@ -596,6 +700,7 @@ bool DirectPathBenchmark::_collect_frame_sample(String &r_error) {
 
 	FrameSample sample;
 	sample.frame_index = measured_frame_count + 1;
+	sample.frame_msec = p_frame_msec;
 	sample.total_cpu_msec = profile[profile.size() - 1].cpu_msec - profile[0].cpu_msec;
 	sample.total_gpu_msec = profile[profile.size() - 1].gpu_msec;
 
@@ -623,17 +728,19 @@ bool DirectPathBenchmark::_collect_frame_sample(String &r_error) {
 		sample.stages.push_back(timing);
 	}
 
-	for (const char *expected_stage : EXPECTED_STAGES) {
-		bool found = false;
-		for (const StageTiming &timing : sample.stages) {
-			if (timing.name == expected_stage) {
-				found = true;
-				break;
+	if (config->get_camera_rotation_degrees_per_second() == 0.0) {
+		for (const char *expected_stage : EXPECTED_STAGES) {
+			bool found = false;
+			for (const StageTiming &timing : sample.stages) {
+				if (timing.name == expected_stage) {
+					found = true;
+					break;
+				}
 			}
-		}
-		if (!found) {
-			r_error = vformat("Measured frame is missing profiler stage '%s'.", expected_stage);
-			return false;
+			if (!found) {
+				r_error = vformat("Measured frame is missing profiler stage '%s'.", expected_stage);
+				return false;
+			}
 		}
 	}
 
@@ -648,12 +755,21 @@ bool DirectPathBenchmark::_collect_frame_sample(String &r_error) {
 	sample.structural_counters.erase("pipeline_failed_identity_reuses");
 	sample.structural_counters.erase("pipeline_cache_evictions");
 	sample.structural_counters.erase("pipeline_pre_draw_wait_usec");
+	sample.structural_counters.erase("batching_frame_slot");
+	sample.structural_counters.erase("geometry_conversion_usec");
+	sample.structural_counters.erase("geometry_upload_usec");
+	sample.structural_counters.erase("material_page_upload_usec");
 	samples.push_back(sample);
 	measured_frame_count++;
 	return true;
 }
 
 void DirectPathBenchmark::_on_frame_post_draw() {
+	const uint64_t now_usec = OS::get_singleton()->get_ticks_usec();
+	const double frame_msec = last_frame_post_draw_usec == 0
+			? 0.0
+			: double(now_usec - last_frame_post_draw_usec) / 1000.0;
+	last_frame_post_draw_usec = now_usec;
 	bool should_finish = false;
 	bool request_finish = false;
 	String error;
@@ -673,7 +789,7 @@ void DirectPathBenchmark::_on_frame_post_draw() {
 			if (observed_frame_count <= uint32_t(config->get_warmup_frames())) {
 				return;
 			}
-			if (!_collect_frame_sample(error)) {
+			if (!_collect_frame_sample(frame_msec, error)) {
 				failure_message = error;
 				collecting = false;
 				should_finish = true;
@@ -705,6 +821,7 @@ void DirectPathBenchmark::_finish_benchmark() {
 		}
 		rendering_server->set_frame_profiling_enabled(false);
 	}
+	set_process_internal(false);
 
 	if (!failure_message.is_empty()) {
 		_fail_and_quit(2, failure_message);
@@ -831,6 +948,7 @@ Array DirectPathBenchmark::_build_sample_array() const {
 	for (const FrameSample &sample : samples) {
 		Dictionary sample_data;
 		sample_data["frame_index"] = sample.frame_index;
+		sample_data["frame_msec"] = sample.frame_msec;
 		sample_data["total_cpu_msec"] = sample.total_cpu_msec;
 		sample_data["total_gpu_msec"] = sample.total_gpu_msec;
 		Dictionary stages;
@@ -850,12 +968,17 @@ Array DirectPathBenchmark::_build_sample_array() const {
 
 Dictionary DirectPathBenchmark::_build_summary() const {
 	Dictionary result;
+	Vector<double> frame_intervals;
 	Vector<double> total_cpu;
 	Vector<double> total_gpu;
 	for (const FrameSample &sample : samples) {
+		if (sample.frame_msec > 0.0) {
+			frame_intervals.push_back(sample.frame_msec);
+		}
 		total_cpu.push_back(sample.total_cpu_msec);
 		total_gpu.push_back(sample.total_gpu_msec);
 	}
+	result["frame_interval"] = _build_summary_statistics(frame_intervals);
 	result["total_cpu"] = _build_summary_statistics(total_cpu);
 	result["total_gpu"] = _build_summary_statistics(total_gpu);
 
@@ -957,6 +1080,7 @@ Error DirectPathBenchmark::_write_markdown(const String &p_path, const Dictionar
 		return error;
 	}
 	const Dictionary summary = p_result["summary"];
+	const Dictionary frame_interval = summary["frame_interval"];
 	const Dictionary total_cpu = summary["total_cpu"];
 	const Dictionary total_gpu = summary["total_gpu"];
 	const Dictionary stages = summary["stages"];
@@ -993,6 +1117,8 @@ Error DirectPathBenchmark::_write_markdown(const String &p_path, const Dictionar
 	file->store_line("- Driver: `" + config->get_rendering_driver() + "`");
 	file->store_line(vformat("- Viewport: %dx%d, MSAA %dx", config->get_viewport_width(), config->get_viewport_height(), config->get_msaa()));
 	file->store_line(vformat("- Measured frames: %d after %d warmup frames", config->get_measured_frames(), config->get_warmup_frames()));
+	file->store_line(vformat("- Frame interval median: %.3f ms", double(frame_interval["median_msec"])));
+	file->store_line(vformat("- Frame interval p95: %.3f ms", double(frame_interval["p95_msec"])));
 	file->store_line(vformat("- Total CPU median: %.3f ms", double(total_cpu["median_msec"])));
 	file->store_line(vformat("- Total GPU median: %.3f ms", double(total_gpu["median_msec"])));
 	file->store_line(vformat("- Dominant CPU stage: `%s` (%.3f ms median)", dominant_cpu, dominant_cpu_value));

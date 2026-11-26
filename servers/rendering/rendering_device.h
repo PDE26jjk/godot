@@ -478,6 +478,8 @@ public:
 	bool texture_is_shared(RID p_texture);
 	bool texture_is_valid(RID p_texture);
 	TextureFormat texture_get_format(RID p_texture);
+	DataFormat texture_get_sampled_format(RID p_texture);
+	uint32_t texture_get_allocation_size(const TextureFormat &p_format) const;
 	TextureSamples texture_get_nearest_supported_samples(const TextureFormat &p_format);
 	Size2i texture_size(RID p_texture);
 #ifndef DISABLE_DEPRECATED

@@ -1,0 +1,80 @@
+{
+  "schema_version": 1,
+  "status": "fixed",
+  "camera_projection": "orthographic",
+  "camera_start_yaw_degrees": 90.0,
+  "camera_rotation_degrees_per_second": 720.0,
+  "viewport": [1280, 720],
+  "msaa": 4,
+  "max_fps": 60,
+  "warmup_frames": 60,
+  "measured_frames": 360,
+  "initial_visibility": {
+    "visible_surfaces": 9,
+    "geometry_pool_surfaces": 9
+  },
+  "frame_interval": {
+    "median_msec": 16.668,
+    "p95_msec": 16.906,
+    "max_msec": 19.118
+  },
+  "pre_fix_max_msec": 337.565,
+  "frames_over_20_msec": 0,
+  "pre_fix_slow_frames": [
+    {
+      "frame": 16,
+      "frame_msec": 64.727,
+      "visible_surfaces": 50,
+      "geometry_conversion_increment_usec": 58592,
+      "record_pass_gpu_msec": 0.492
+    },
+    {
+      "frame": 17,
+      "frame_msec": 270.939,
+      "visible_surfaces": 323,
+      "geometry_conversion_increment_usec": 259601,
+      "record_pass_gpu_msec": 0.576
+    },
+    {
+      "frame": 18,
+      "frame_msec": 337.565,
+      "visible_surfaces": 417,
+      "geometry_conversion_increment_usec": 321549,
+      "record_pass_gpu_msec": 2.087
+    },
+    {
+      "frame": 32,
+      "frame_msec": 118.077,
+      "visible_surfaces": 470,
+      "geometry_conversion_increment_usec": 109482,
+      "record_pass_gpu_msec": 1.05
+    },
+    {
+      "frame": 33,
+      "frame_msec": 188.567,
+      "visible_surfaces": 849,
+      "geometry_conversion_increment_usec": 175044,
+      "record_pass_gpu_msec": 2.117
+    },
+    {
+      "frame": 51,
+      "frame_msec": 181.65,
+      "visible_surfaces": 1244,
+      "geometry_conversion_increment_usec": 169870,
+      "record_pass_gpu_msec": 1.493
+    },
+    {
+      "frame": 52,
+      "frame_msec": 295.084,
+      "visible_surfaces": 1973,
+      "geometry_conversion_increment_usec": 274883,
+      "record_pass_gpu_msec": 2.757
+    }
+  ],
+  "geometry_conversion_total_usec": 188440,
+  "geometry_upload_total_usec": 10952,
+  "geometry_completed_conversions": 1405,
+  "geometry_pending_conversions": 0,
+  "geometry_failed_conversions": 0,
+  "conclusion": "Removing synchronous GPU readback and moving conversion to worker threads eliminated the multi-hundred-millisecond stalls while source geometry remained available through the direct path."
+}

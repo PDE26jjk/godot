@@ -52,6 +52,51 @@ struct DirectPathFrameCounters {
 	uint32_t pipeline_cache_evictions = 0;
 	uint32_t pipeline_draw_list_violations = 0;
 	uint32_t pipeline_cache_limit = 0;
+	uint32_t batching_frame_slot = 0;
+	uint32_t batching_instance_records = 0;
+	uint32_t batching_material_records = 0;
+	uint32_t batching_instance_records_updated = 0;
+	uint32_t batching_material_records_updated = 0;
+	uint32_t batching_instance_update_ranges = 0;
+	uint32_t batching_material_update_ranges = 0;
+	uint32_t batching_invalid_indices = 0;
+	uint32_t batching_stable_instance_keys = 0;
+	uint32_t batching_stable_material_keys = 0;
+	uint32_t geometry_pool_pages = 0;
+	uint32_t geometry_pool_ranges = 0;
+	uint32_t geometry_pool_range_reuses = 0;
+	uint32_t geometry_pool_conversion_fallbacks = 0;
+	uint32_t geometry_pool_surfaces = 0;
+	uint32_t geometry_direct_fallback_surfaces = 0;
+	uint32_t geometry_skinned_surfaces = 0;
+	uint32_t geometry_blend_shape_surfaces = 0;
+	uint32_t geometry_unsupported_layout_surfaces = 0;
+	uint32_t geometry_lod0_ranges = 0;
+	uint32_t geometry_generated_lod_ranges = 0;
+	uint64_t geometry_vertex_reserved_bytes = 0;
+	uint64_t geometry_index_reserved_bytes = 0;
+	uint64_t geometry_source_bytes = 0;
+	uint64_t geometry_destination_bytes = 0;
+	uint64_t geometry_conversion_usec = 0;
+	uint64_t geometry_upload_usec = 0;
+	uint32_t geometry_pending_conversions = 0;
+	uint32_t geometry_completed_conversions = 0;
+	uint32_t geometry_failed_conversions = 0;
+	uint32_t material_page_count = 0;
+	uint32_t material_page_layers = 0;
+	uint32_t material_page_textures = 0;
+	uint32_t material_page_rejected_textures = 0;
+	uint32_t material_page_growths = 0;
+	uint64_t material_page_source_bytes = 0;
+	uint64_t material_page_page_bytes = 0;
+	uint64_t material_page_duplicate_bytes = 0;
+	uint64_t material_page_upload_usec = 0;
+	uint32_t batch_pipeline_groups = 0;
+	uint32_t batch_eligible_surfaces = 0;
+	uint32_t batch_indirect_commands = 0;
+	uint32_t batch_indirect_submissions = 0;
+	uint32_t batch_degraded_submissions = 0;
+	uint32_t batch_command_range_errors = 0;
 	uint64_t pipeline_pre_draw_wait_usec = 0;
 	uint32_t active_pipeline_cache_size = 0;
 	bool device_pipeline_cache_enabled = false;
@@ -70,7 +115,7 @@ public:
 	void begin_frame();
 	void set_visible_surfaces(uint32_t p_count);
 	void set_skinned_draws(uint32_t p_count);
-	void record_opaque_draw();
+	void record_opaque_draw(uint32_t p_count = 1);
 	void record_transparent_draw();
 	void record_pipeline_bind();
 	void record_material_bind();
@@ -88,6 +133,56 @@ public:
 	void set_pipeline_cache_limit(uint32_t p_limit);
 	void set_active_pipeline_cache_size(uint32_t p_size);
 	void set_device_pipeline_cache_info(bool p_enabled, const String &p_uuid);
+	void set_batching_storage_snapshot(
+			uint32_t p_frame_slot,
+			uint32_t p_instance_records,
+			uint32_t p_material_records,
+			uint32_t p_instance_records_updated,
+			uint32_t p_material_records_updated,
+			uint32_t p_instance_update_ranges,
+			uint32_t p_material_update_ranges,
+			uint32_t p_invalid_indices,
+			uint32_t p_stable_instance_keys,
+			uint32_t p_stable_material_keys);
+	void set_geometry_pool_snapshot(
+			uint32_t p_pages,
+			uint32_t p_ranges,
+			uint32_t p_range_reuses,
+			uint32_t p_conversion_fallbacks,
+			uint32_t p_lod0_ranges,
+			uint32_t p_generated_lod_ranges,
+			uint64_t p_vertex_reserved_bytes,
+			uint64_t p_index_reserved_bytes,
+			uint64_t p_source_bytes,
+			uint64_t p_destination_bytes,
+			uint64_t p_conversion_usec,
+			uint64_t p_upload_usec,
+			uint32_t p_pending_conversions,
+			uint32_t p_completed_conversions,
+			uint32_t p_failed_conversions);
+	void set_geometry_surface_counts(
+			uint32_t p_pool_surfaces,
+			uint32_t p_direct_fallback_surfaces,
+			uint32_t p_skinned_surfaces,
+			uint32_t p_blend_shape_surfaces,
+			uint32_t p_unsupported_layout_surfaces);
+	void set_material_page_snapshot(
+			uint32_t p_pages,
+			uint32_t p_layers,
+			uint32_t p_textures,
+			uint32_t p_rejected_textures,
+			uint32_t p_page_growths,
+			uint64_t p_source_bytes,
+			uint64_t p_page_bytes,
+			uint64_t p_duplicate_bytes,
+			uint64_t p_upload_usec);
+	void set_batch_snapshot(
+			uint32_t p_pipeline_groups,
+			uint32_t p_eligible_surfaces,
+			uint32_t p_indirect_commands,
+			uint32_t p_indirect_submissions,
+			uint32_t p_degraded_submissions,
+			uint32_t p_command_range_errors);
 	void set_draw_list_active(bool p_active);
 	bool is_draw_list_active() const;
 

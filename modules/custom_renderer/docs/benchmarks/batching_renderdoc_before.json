@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "status": "success",
+  "api": "Vulkan",
+  "degraded": false,
+  "events": 2089,
+  "draws": 1979,
+  "custom_color_pass": {
+    "event": 76,
+    "draws": 1977,
+    "triangles": 997256,
+    "viewport": [1280, 720],
+    "color_format": "R16G16B16A16_FLOAT",
+    "depth_format": "D32S8"
+  },
+  "direct_pipeline": {
+    "vertex_shader": 41333,
+    "fragment_shader": 41334
+  },
+  "validation": {
+    "minimum_severity": "high",
+    "messages": 0
+  },
+  "notes": [
+    "Captured from the current code with CUSTOM_RENDERER_BATCHING=0.",
+    "The capture file remains outside the repository."
+  ]
+}

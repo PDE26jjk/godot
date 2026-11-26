@@ -40,6 +40,12 @@
 
 using namespace RendererRD;
 
+namespace {
+
+HashMap<RID, uint64_t> texture_revisions;
+
+} // namespace
+
 ///////////////////////////////////////////////////////////////////////////
 // TextureStorage::CanvasTexture
 
@@ -985,6 +991,7 @@ void TextureStorage::texture_free(RID p_texture) {
 		p->rd_texture_srgb = RID();
 	}
 
+	texture_revisions.erase(p_texture);
 	texture_owner.free(p_texture);
 }
 
@@ -1649,6 +1656,7 @@ void TextureStorage::_texture_2d_update(RID p_texture, const Ref<Image> &p_image
 	Ref<Image> validated = _validate_texture_format(p_image, f);
 
 	RD::get_singleton()->texture_update(tex->rd_texture, p_layer, validated->get_data());
+	texture_revisions[p_texture]++;
 }
 
 void TextureStorage::texture_2d_update(RID p_texture, const Ref<Image> &p_image, int p_layer) {
@@ -1691,6 +1699,7 @@ void TextureStorage::texture_3d_update(RID p_texture, const Vector<Ref<Image>> &
 	}
 
 	RD::get_singleton()->texture_update(tex->rd_texture, 0, all_data);
+	texture_revisions[p_texture]++;
 }
 
 void TextureStorage::texture_external_update(RID p_texture, int p_width, int p_height, uint64_t p_external_buffer) {
@@ -2357,6 +2366,15 @@ uint64_t TextureStorage::texture_get_native_handle(RID p_texture, bool p_srgb) c
 	} else {
 		return RD::get_singleton()->get_driver_resource(RD::DRIVER_RESOURCE_TEXTURE, tex->rd_texture);
 	}
+}
+
+uint64_t TextureStorage::texture_get_revision(RID p_texture) const {
+	return texture_revisions.has(p_texture) ? texture_revisions[p_texture] : 0;
+}
+
+bool TextureStorage::texture_is_render_target(RID p_texture) const {
+	const Texture *texture = texture_owner.get_or_null(p_texture);
+	return texture && texture->render_target;
 }
 
 static Ref<Image> duplicate_and_convert(const Ref<Image> &p_source_image, Image::Format p_format) {

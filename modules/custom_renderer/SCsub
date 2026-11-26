@@ -6,5 +6,7 @@ Import("env_modules")
 
 env_custom_renderer = env_modules.Clone()
 env_custom_renderer.GLSL_HEADER("shaders/base_color.glsl")
+env_custom_renderer.GLSL_HEADER("shaders/page_base_color.glsl")
+env_custom_renderer.GLSL_HEADER("shaders/batch_base_color.glsl")
 env_custom_renderer.Depends(Glob("shaders/*.glsl.gen.h"), ["#glsl_builders.py"])
 env_custom_renderer.add_source_files(env.modules_sources, "*.cpp")
