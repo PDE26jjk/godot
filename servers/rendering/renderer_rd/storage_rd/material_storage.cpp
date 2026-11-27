@@ -2676,6 +2676,86 @@ RSE::CullMode RendererRD::MaterialStorage::material_get_cull_mode(RID p_material
 	return RSE::CULL_MODE_DISABLED;
 }
 
+RendererRD::MaterialStorage::AlphaMode RendererRD::MaterialStorage::material_get_alpha_mode(RID p_material) const {
+	Material *material = material_owner.get_or_null(p_material);
+	ERR_FAIL_NULL_V(material, AlphaMode::OPAQUE);
+
+	if (material->shader && material->shader->type == ShaderType::SHADER_TYPE_3D &&
+			material->shader->data) {
+#ifdef FORWARD_RD_ENABLED
+		RendererSceneRenderImplementation::SceneShaderForwardClustered::ShaderData *sd_clustered = dynamic_cast<RendererSceneRenderImplementation::SceneShaderForwardClustered::ShaderData *>(material->shader->data);
+		if (sd_clustered) {
+			if (sd_clustered->uses_alpha_clip) {
+				return material->shader->code.contains("ALPHA_HASH_SCALE")
+						? AlphaMode::HASH
+						: AlphaMode::SCISSOR;
+			}
+			if (sd_clustered->uses_alpha || sd_clustered->uses_blend_alpha ||
+					sd_clustered->uses_screen_texture ||
+					sd_clustered->uses_depth_texture ||
+					sd_clustered->uses_normal_texture) {
+				return AlphaMode::BLEND;
+			}
+			if (sd_clustered->uses_depth_prepass_alpha) {
+				return AlphaMode::DEPTH_PREPASS;
+			}
+			if (sd_clustered->uses_discard) {
+				return AlphaMode::DISCARD;
+			}
+			return AlphaMode::OPAQUE;
+		}
+#endif // FORWARD_RD_ENABLED
+
+#ifdef MOBILE_RD_ENABLED
+		RendererSceneRenderImplementation::SceneShaderForwardMobile::ShaderData *sd_mobile = dynamic_cast<RendererSceneRenderImplementation::SceneShaderForwardMobile::ShaderData *>(material->shader->data);
+		if (sd_mobile) {
+			if (sd_mobile->uses_alpha_clip) {
+				return material->shader->code.contains("ALPHA_HASH_SCALE")
+						? AlphaMode::HASH
+						: AlphaMode::SCISSOR;
+			}
+			if (sd_mobile->uses_alpha || sd_mobile->uses_blend_alpha ||
+					sd_mobile->uses_screen_texture ||
+					sd_mobile->uses_depth_texture ||
+					sd_mobile->uses_normal_texture) {
+				return AlphaMode::BLEND;
+			}
+			if (sd_mobile->uses_depth_prepass_alpha) {
+				return AlphaMode::DEPTH_PREPASS;
+			}
+			if (sd_mobile->uses_discard) {
+				return AlphaMode::DISCARD;
+			}
+			return AlphaMode::OPAQUE;
+		}
+#endif // MOBILE_RD_ENABLED
+	}
+
+	if (material->shader) {
+		const String &code = material->shader->code;
+		if (code.contains("ALPHA_HASH_SCALE")) {
+			return AlphaMode::HASH;
+		}
+		if (code.contains("ALPHA_SCISSOR_THRESHOLD")) {
+			return AlphaMode::SCISSOR;
+		}
+		if (code.contains("depth_prepass_alpha")) {
+			return AlphaMode::DEPTH_PREPASS;
+		}
+		if (code.contains("ALPHA *= albedo.a") || code.contains("ALPHA = 1.0")) {
+			return AlphaMode::BLEND;
+		}
+		if (code.contains("discard;")) {
+			return AlphaMode::DISCARD;
+		}
+	}
+
+	if (material->next_pass.is_valid()) {
+		return material_get_alpha_mode(material->next_pass);
+	}
+	return AlphaMode::OPAQUE;
+}
+
 void MaterialStorage::material_get_instance_shader_parameters(RID p_material, List<InstanceShaderParam> *r_parameters) {
 	Material *material = material_owner.get_or_null(p_material);
 	ERR_FAIL_NULL(material);

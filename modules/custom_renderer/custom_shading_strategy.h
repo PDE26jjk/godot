@@ -34,6 +34,7 @@
 #include "servers/rendering/renderer_rd/storage_rd/render_data_rd.h"
 
 class CustomGeometryInstance;
+class BatchingGeometryPool;
 
 class CustomShadingStrategy {
 public:
@@ -43,6 +44,7 @@ public:
 	virtual bool prepare(RenderDataRD *p_render_data, RID p_framebuffer) = 0;
 	virtual void render(RenderDataRD *p_render_data, RID p_framebuffer, const Color &p_clear_color) = 0;
 	virtual void release() = 0;
+	virtual BatchingGeometryPool *get_geometry_pool() { return nullptr; }
 	virtual uint32_t get_surface_pass_index(
 			const RenderDataRD *p_render_data,
 			const CustomGeometryInstance *p_instance,

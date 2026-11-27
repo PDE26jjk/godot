@@ -30,17 +30,23 @@
 
 #include "custom_geometry_instance.h"
 
+std::atomic<uint64_t> CustomGeometryInstance::next_instance_id = { 1 };
+std::atomic<uint64_t> CustomGeometryInstance::global_revision = { 1 };
+
 CustomGeometryInstance::CustomGeometryInstance() {
+	instance_id = next_instance_id.fetch_add(1, std::memory_order_relaxed);
 	data = memnew(Data);
 }
 
 CustomGeometryInstance::~CustomGeometryInstance() {
+	global_revision.fetch_add(1, std::memory_order_release);
 	memdelete(data);
 }
 
 void CustomGeometryInstance::_mark_dirty() {
 	dirty = true;
 	dirty_serial++;
+	global_revision.fetch_add(1, std::memory_order_release);
 }
 
 void CustomGeometryInstance::set_transform(const Transform3D &p_transform, const AABB &p_aabb, const AABB &p_transformed_aabb) {

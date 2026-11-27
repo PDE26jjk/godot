@@ -1,0 +1,209 @@
+{
+  "schema_version": 1,
+  "change": "gpu-shadow-caster-culling",
+  "recorded_at": "2026-11-28",
+  "source_revision": "c5e2783af4",
+  "source_state": "working_tree",
+  "status": "current",
+  "environment": {
+    "platform": "Windows",
+    "rendering_driver": "Vulkan",
+    "rendering_method": "custom_base_color",
+    "gpu": "NVIDIA GeForce RTX 3070 Laptop GPU",
+    "build": "editor_dev_x86_64",
+    "viewport": "320x180"
+  },
+  "stress_scene": {
+    "mesh_instances": 12000,
+    "scenario_views_per_light": {
+      "directional_four_cascades": 4,
+      "omni_cube": 6,
+      "spot": 1
+    }
+  },
+  "metric_units": {
+    "time": "microseconds",
+    "memory": "bytes"
+  },
+  "sample_method": "Last warmed GPU-path frame for GPU data; first complete CPU-reference frame for fallback data.",
+  "scenarios": [
+    {
+      "name": "directional_four_cascades",
+      "views": 4,
+      "candidate_view_pairs": 48000,
+      "gpu_path": {
+        "accepted": 36000,
+        "rejected": 12000,
+        "working_set_bytes": 7064064,
+        "cull_usec": 83,
+        "shadow_usec": 939,
+        "target_bytes": 67108864,
+        "view_usec": 15577,
+        "primary_view_usec": 2,
+        "gpu_setup_usec": 3810,
+        "submit_usec": 78,
+        "cpu_usec": 19465
+      },
+      "cpu_reference_fixed": {
+        "drawn_surfaces": 48000,
+        "target_bytes": 67108864,
+        "view_usec": 5752,
+        "primary_view_usec": 3,
+        "submit_usec": 100209,
+        "cpu_usec": 105968
+      },
+      "cpu_reference_moving": {
+        "drawn_surfaces": 48000,
+        "target_bytes": 67108864,
+        "view_usec": 5039,
+        "primary_view_usec": 2,
+        "submit_usec": 102233,
+        "cpu_usec": 107279
+      }
+    },
+    {
+      "name": "omni_1_light",
+      "views": 6,
+      "faces": 6,
+      "face_size_pixels": [1024, 1024],
+      "candidate_view_pairs": 72000,
+      "gpu_path": {
+        "accepted": 12369,
+        "rejected": 59631,
+        "working_set_bytes": 7640512,
+        "cull_usec": 39,
+        "shadow_usec": 203,
+        "target_bytes": 73400320,
+        "view_usec": 12412,
+        "primary_view_usec": 2,
+        "gpu_setup_usec": 3614,
+        "submit_usec": 120,
+        "cpu_usec": 16146
+      },
+      "cpu_reference_fixed": {
+        "drawn_surfaces": 72000,
+        "target_bytes": 73400320,
+        "view_usec": 4944,
+        "primary_view_usec": 4,
+        "submit_usec": 158512,
+        "cpu_usec": 163466
+      },
+      "cpu_reference_moving": {
+        "drawn_surfaces": 72000,
+        "target_bytes": 73400320,
+        "view_usec": 5581,
+        "primary_view_usec": 2,
+        "submit_usec": 142063,
+        "cpu_usec": 147652
+      }
+    },
+    {
+      "name": "omni_4_lights",
+      "views": 24,
+      "faces": 24,
+      "face_size_pixels": [1024, 1024],
+      "candidate_view_pairs": 288000,
+      "gpu_path": {
+        "accepted": 49347,
+        "rejected": 238653,
+        "working_set_bytes": 12828544,
+        "cull_usec": 161,
+        "shadow_usec": 2118,
+        "target_bytes": 73400320,
+        "view_usec": 13335,
+        "primary_view_usec": 1,
+        "gpu_setup_usec": 3640,
+        "submit_usec": 292,
+        "cpu_usec": 17267
+      },
+      "cpu_reference_fixed": {
+        "drawn_surfaces": 288000,
+        "target_bytes": 73400320,
+        "view_usec": 6006,
+        "primary_view_usec": 3,
+        "submit_usec": 622712,
+        "cpu_usec": 628726
+      },
+      "cpu_reference_moving": {
+        "drawn_surfaces": 288000,
+        "target_bytes": 73400320,
+        "view_usec": 4623,
+        "primary_view_usec": 2,
+        "submit_usec": 592353,
+        "cpu_usec": 596983
+      }
+    },
+    {
+      "name": "omni_32_lights",
+      "views": 192,
+      "faces": 192,
+      "face_size_pixels": [256, 1024],
+      "candidate_view_pairs": 2304000,
+      "gpu_path": {
+        "accepted": 393839,
+        "rejected": 1910161,
+        "working_set_bytes": 61250176,
+        "cull_usec": 860,
+        "shadow_usec": 11677,
+        "target_bytes": 75366400,
+        "view_usec": 19668,
+        "primary_view_usec": 3,
+        "gpu_setup_usec": 4122,
+        "submit_usec": 2291,
+        "cpu_usec": 26081
+      },
+      "cpu_reference_fixed": {
+        "drawn_surfaces": 2304000,
+        "target_bytes": 75366400,
+        "view_usec": 6739,
+        "primary_view_usec": 1,
+        "submit_usec": 4752537,
+        "cpu_usec": 4759286
+      },
+      "cpu_reference_moving": {
+        "drawn_surfaces": 2304000,
+        "target_bytes": 75366400,
+        "view_usec": 5443,
+        "primary_view_usec": 1,
+        "submit_usec": 4834152,
+        "cpu_usec": 4839602
+      }
+    },
+    {
+      "name": "spot_1_light",
+      "views": 1,
+      "faces": 1,
+      "face_size_pixels": [1024, 1024],
+      "candidate_view_pairs": 12000,
+      "gpu_path": {
+        "accepted": 0,
+        "rejected": 12000,
+        "working_set_bytes": 6199392,
+        "cull_usec": 68,
+        "shadow_usec": 121,
+        "target_bytes": 67108864,
+        "view_usec": 13462,
+        "primary_view_usec": 2,
+        "gpu_setup_usec": 3475,
+        "submit_usec": 57,
+        "cpu_usec": 16994
+      },
+      "cpu_reference_fixed": {
+        "drawn_surfaces": 12000,
+        "target_bytes": 67108864,
+        "view_usec": 4203,
+        "primary_view_usec": 3,
+        "submit_usec": 29050,
+        "cpu_usec": 33260
+      },
+      "cpu_reference_moving": {
+        "drawn_surfaces": 12000,
+        "target_bytes": 67108864,
+        "view_usec": 4086,
+        "primary_view_usec": 3,
+        "submit_usec": 24755,
+        "cpu_usec": 28847
+      }
+    }
+  ]
+}

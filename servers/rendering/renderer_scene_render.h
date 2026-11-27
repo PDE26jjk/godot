@@ -356,3 +356,12 @@ public:
 	virtual void update() = 0;
 	virtual ~RendererSceneRender() {}
 };
+
+namespace RendererSceneRenderShadowHandoff {
+
+void set_scene_candidates_required(bool p_required);
+bool are_scene_candidates_required();
+void set_candidate_instances(const Vector<RenderGeometryInstance *> *p_instances);
+const Vector<RenderGeometryInstance *> *get_candidate_instances();
+
+} // namespace RendererSceneRenderShadowHandoff

@@ -1,0 +1,87 @@
+{
+  "schema_version": 1,
+  "change": "gpu-shadow-caster-culling",
+  "recorded_at": "2026-11-27",
+  "source_revision": "c5e2783af4",
+  "source_state": "working_tree",
+  "environment": {
+    "platform": "Windows",
+    "rendering_driver": "Vulkan",
+    "rendering_method": "custom_base_color",
+    "gpu": "NVIDIA GeForce RTX 3070 Laptop GPU",
+    "build": "editor_dev_x86_64",
+    "viewport": "160x90",
+    "fixed_fps": 60
+  },
+  "comparison": {
+    "data": "complete D32 shadow-depth textures",
+    "tolerance": "exact byte equality",
+    "hash": "FNV-1a 64-bit"
+  },
+  "cases": [
+    {
+      "name": "point_cube_moving_caster",
+      "view_type": "cube",
+      "cpu_hash": "c8d5f6a76df64ef3",
+      "gpu_hash": "c8d5f6a76df64ef3",
+      "result": "pass"
+    },
+    {
+      "name": "point_dual_paraboloid_moving_caster",
+      "view_type": "dual_paraboloid",
+      "cpu_hash": "c059e0ba23e62d6d",
+      "gpu_hash": "c059e0ba23e62d6d",
+      "result": "pass"
+    },
+    {
+      "name": "spot_moving_caster",
+      "view_type": "spot",
+      "cpu_hash": "87db1878656ff67e",
+      "gpu_hash": "87db1878656ff67e",
+      "result": "pass"
+    },
+    {
+      "name": "directional_csm_moving_caster",
+      "view_type": "directional_csm",
+      "cpu_hash": "af8464ccb2f93dfd",
+      "gpu_hash": "af8464ccb2f93dfd",
+      "result": "pass"
+    },
+    {
+      "name": "point_cube_moving_light",
+      "view_type": "cube",
+      "cpu_hash": "e2675982e6ea11b5",
+      "gpu_hash": "e2675982e6ea11b5",
+      "result": "pass"
+    },
+    {
+      "name": "spot_moving_light",
+      "view_type": "spot",
+      "cpu_hash": "2b92b1e7c5c9983a",
+      "gpu_hash": "2b92b1e7c5c9983a",
+      "result": "pass"
+    },
+    {
+      "name": "directional_csm_moving_light",
+      "view_type": "directional_csm",
+      "cpu_hash": "6271498994bc3081",
+      "gpu_hash": "6271498994bc3081",
+      "result": "pass"
+    },
+    {
+      "name": "point_cube_lifecycle_sequence",
+      "view_type": "cube",
+      "sequence": [
+        "mesh replacement",
+        "caster removal",
+        "caster addition",
+        "material change",
+        "surface clear and rebuild",
+        "visibility change"
+      ],
+      "cpu_hash": "638e3d6945e4cc13",
+      "gpu_hash": "638e3d6945e4cc13",
+      "result": "pass"
+    }
+  ]
+}

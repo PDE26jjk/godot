@@ -46,6 +46,15 @@ namespace RendererRD {
 
 class MaterialStorage : public RendererMaterialStorage {
 public:
+	enum class AlphaMode {
+		OPAQUE,
+		SCISSOR,
+		HASH,
+		BLEND,
+		DISCARD,
+		DEPTH_PREPASS,
+	};
+
 	enum ShaderType {
 		SHADER_TYPE_2D,
 		SHADER_TYPE_3D,
@@ -504,6 +513,7 @@ public:
 	virtual bool material_is_animated(RID p_material) override;
 	virtual bool material_casts_shadows(RID p_material) override;
 	virtual RSE::CullMode material_get_cull_mode(RID p_material) const override;
+	AlphaMode material_get_alpha_mode(RID p_material) const;
 
 	virtual void material_get_instance_shader_parameters(RID p_material, List<InstanceShaderParam> *r_parameters) override;
 

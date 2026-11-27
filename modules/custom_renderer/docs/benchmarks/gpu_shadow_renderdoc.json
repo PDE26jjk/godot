@@ -1,0 +1,117 @@
+{
+  "schema_version": 1,
+  "change": "gpu-shadow-caster-culling",
+  "recorded_at": "2026-11-28",
+  "source_revision": "c5e2783af4",
+  "source_state": "working_tree",
+  "status": "current",
+  "renderdoc": {
+    "api": "Vulkan",
+    "degraded": false,
+    "validation_assertion": "assert-clean --min-severity high",
+    "validation_result": "pass",
+    "viewport": "320x180",
+    "capture_delay_frames": 300,
+    "process_cleanup": "launched Godot processes closed by PID difference"
+  },
+  "captures": [
+    {
+      "scenario": "directional_four_cascades",
+      "path": "R:/Temp/gpu_shadow_csm_current_20261127.rdc",
+      "total_events": 126,
+      "total_draws": 43,
+      "total_passes": 7,
+      "shadow_depth_passes": 4,
+      "shadow_draws_per_pass": [9, 9, 9, 3],
+      "depth_target": "4096x4096 D16",
+      "cascade_viewport": "2048x2048",
+      "indirect_shader_ids": [1578, 1579],
+      "result": "pass"
+    },
+    {
+      "scenario": "omni_cube",
+      "path": "R:/Temp/gpu_shadow_cube_current_20261127.rdc",
+      "total_events": 142,
+      "total_draws": 41,
+      "total_passes": 10,
+      "shadow_depth_passes": 6,
+      "shadow_draws_per_pass": [3, 4, 9, 3, 3, 3],
+      "depth_target": "512x512 D32 cube face",
+      "indirect_shader_ids": [1578, 1579],
+      "result": "pass"
+    },
+    {
+      "scenario": "omni_dual_paraboloid",
+      "path": "R:/Temp/gpu_shadow_dp_current_20261127.rdc",
+      "total_events": 94,
+      "total_draws": 23,
+      "total_passes": 5,
+      "shadow_depth_passes": 2,
+      "shadow_draws_per_pass": [3, 7],
+      "depth_target": "4096x4096 D16",
+      "face_viewport": "3071,1 1022x1022",
+      "indirect_shader_ids": [1582, 1583],
+      "result": "pass"
+    },
+    {
+      "scenario": "spot",
+      "path": "R:/Temp/gpu_shadow_spot_current_20261127.rdc",
+      "total_events": 77,
+      "total_draws": 16,
+      "total_passes": 4,
+      "shadow_depth_passes": 1,
+      "shadow_draws_per_pass": [3],
+      "depth_target": "4096x4096 D16",
+      "face_viewport": "2048,0 1024x1024",
+      "indirect_shader_ids": [1565, 1566],
+      "result": "pass"
+    },
+    {
+      "scenario": "mixed_cpu_gpu",
+      "path": "R:/Temp/gpu_shadow_mixed_current_20261127.rdc",
+      "total_events": 103,
+      "total_draws": 25,
+      "total_passes": 12,
+      "shadow_depth_passes": 6,
+      "shadow_draws_per_pass": [3, 3, 3, 3, 3, 3],
+      "depth_target": "512x512 D32 cube face",
+      "direct_shader_ids": [1454, 1455],
+      "indirect_shader_ids": [1462, 1463],
+      "shared_depth_target": true,
+      "result": "pass"
+    },
+    {
+      "scenario": "material_matrix_gpu",
+      "path": "R:/Temp/gpu_shadow_material_matrix_current_20261127.rdc",
+      "total_events": 112,
+      "total_draws": 32,
+      "total_passes": 12,
+      "shadow_depth_passes": 6,
+      "shadow_draws_per_pass": [4, 4, 4, 4, 4, 4],
+      "depth_target": "512x512 D32 cube face",
+      "direct_shader_ids": [1457, 1458],
+      "indirect_shader_ids": [1465, 1466],
+      "variants": [
+        "opaque",
+        "alpha_scissor",
+        "alpha_hash",
+        "alpha_depth_prepass",
+        "double_sided",
+        "reverse_cull"
+      ],
+      "result": "pass"
+    },
+    {
+      "scenario": "material_matrix_cpu_reference",
+      "path": "R:/Temp/gpu_shadow_material_matrix_cpu_current_20261127.rdc",
+      "total_events": 91,
+      "total_draws": 32,
+      "total_passes": 10,
+      "shadow_depth_passes": 6,
+      "shadow_draws_per_pass": [4, 4, 4, 4, 4, 4],
+      "depth_target": "512x512 D32 cube face",
+      "path_selection": "complete_cpu_fallback",
+      "result": "pass"
+    }
+  ]
+}

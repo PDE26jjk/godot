@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "change": "gpu-shadow-caster-culling",
+  "recorded_at": "2026-11-28",
+  "source_revision": "c5e2783af4",
+  "source_state": "working_tree",
+  "test": "public draw_list_draw_indirect_count positive draw and validation",
+  "backends": [
+    {
+      "api": "Vulkan",
+      "device": "NVIDIA GeForce RTX 3070 Laptop GPU",
+      "feature_available": true,
+      "indexed_positive_draw": "pass",
+      "non_indexed_positive_draw": "pass",
+      "positive_draw_oracle": "1x1 R8G8B8A8 target readback",
+      "custom_stride_supported": true,
+      "result": "pass",
+      "expected_errors": [
+        "Maximum draw count must be greater than zero.",
+        "Indirect command offset must be four-byte aligned.",
+        "Count buffer offset must be four-byte aligned.",
+        "Indirect command stride must be four-byte aligned.",
+        "Indirect command stride is smaller than one command.",
+        "Buffer provided was not created to do indirect dispatch.",
+        "Indirect command range is past the end of the command buffer.",
+        "Count range is past the end of the count buffer."
+      ]
+    },
+    {
+      "api": "D3D12",
+      "device": "NVIDIA GeForce RTX 3070 Laptop GPU",
+      "feature_available": true,
+      "indexed_positive_draw": "pass",
+      "non_indexed_positive_draw": "pass",
+      "positive_draw_oracle": "1x1 R8G8B8A8 target readback",
+      "custom_stride_supported": false,
+      "result": "pass",
+      "expected_errors": [
+        "Maximum draw count must be greater than zero.",
+        "Indirect command offset must be four-byte aligned.",
+        "Count buffer offset must be four-byte aligned.",
+        "Indirect command stride must be four-byte aligned.",
+        "Indirect command stride is smaller than one command.",
+        "Custom indirect command stride is not supported by the active rendering device.",
+        "Buffer provided was not created to do indirect dispatch.",
+        "Indirect command range is past the end of the command buffer.",
+        "Count range is past the end of the count buffer.",
+        "Maximum draw count exceeds the device limit."
+      ]
+    }
+  ]
+}

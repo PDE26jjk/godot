@@ -32,6 +32,30 @@
 
 #include "core/variant/typed_array.h"
 
+#include <atomic>
+
+static std::atomic<bool> scene_candidates_required = false;
+static thread_local const Vector<RenderGeometryInstance *> *shadow_candidate_instances = nullptr;
+
+void RendererSceneRenderShadowHandoff::set_scene_candidates_required(
+		bool p_required) {
+	scene_candidates_required.store(p_required, std::memory_order_release);
+}
+
+bool RendererSceneRenderShadowHandoff::are_scene_candidates_required() {
+	return scene_candidates_required.load(std::memory_order_acquire);
+}
+
+void RendererSceneRenderShadowHandoff::set_candidate_instances(
+		const Vector<RenderGeometryInstance *> *p_instances) {
+	shadow_candidate_instances = p_instances;
+}
+
+const Vector<RenderGeometryInstance *> *
+RendererSceneRenderShadowHandoff::get_candidate_instances() {
+	return shadow_candidate_instances;
+}
+
 /////////////////////////////////////////////////////////////////////////////
 // CameraData
 

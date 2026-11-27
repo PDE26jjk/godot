@@ -6081,6 +6081,8 @@ uint64_t RenderingDeviceDriverD3D12::limit_get(Limit p_limit) {
 			return subgroup_capabilities.supported_operations_flags_rd();
 		case LIMIT_MAX_SHADER_VARYINGS:
 			return MIN(D3D12_VS_OUTPUT_REGISTER_COUNT, D3D12_PS_INPUT_REGISTER_COUNT);
+		case LIMIT_MAX_DRAW_INDIRECT_COUNT:
+			return safe_unbounded;
 		default: {
 #ifdef DEV_ENABLED
 			WARN_PRINT("Returning maximum value for unknown limit " + itos(p_limit) + ".");
@@ -6137,6 +6139,12 @@ bool RenderingDeviceDriverD3D12::has_feature(Features p_feature) {
 			return misc_features_support.uma_supported || misc_features_support.gpu_upload_heap_supported;
 		case SUPPORTS_MULTI_DRAW_INDIRECT:
 		case SUPPORTS_DRAW_INDIRECT_FIRST_INSTANCE:
+			return false;
+		case SUPPORTS_DRAW_INDIRECT_COUNT:
+			return true;
+		case SUPPORTS_SHADER_DRAW_PARAMETERS:
+			return false;
+		case SUPPORTS_ARBITRARY_INDIRECT_STRIDE:
 			return false;
 		default:
 			return false;

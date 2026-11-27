@@ -135,6 +135,7 @@ private:
 		uint32_t vertex_count = 0;
 		uint32_t index_count = 0;
 		uint32_t index_stride = 0;
+		bool synthesize_indices = false;
 		RenderingServerTypes::SurfaceData surface_data;
 		Vector<uint8_t> canonical_vertices;
 		Vector<uint8_t> canonical_indices;
@@ -173,7 +174,7 @@ private:
 	void _free_ready_retired_arrays();
 	void _mark_fallback(const String &p_reason);
 	bool _enqueue_conversion(const SurfaceKey &p_key, RID p_mesh, uint64_t p_mesh_revision, uint32_t p_surface, uint64_t p_generation,
-			const RenderingServerTypes::SurfaceData &p_surface_data, uint32_t p_index_stride, String &r_reason);
+			const RenderingServerTypes::SurfaceData &p_surface_data, uint32_t p_index_stride, bool p_synthesize_indices, String &r_reason);
 	bool _finalize_conversion(ConversionJob *p_job);
 	void _poll_completed_conversions();
 
@@ -193,6 +194,7 @@ public:
 	RID get_page_index_array(uint32_t p_page) const;
 	RID get_allocation_index_array(const Allocation &p_allocation) const;
 	uint64_t get_canonical_vertex_format() const;
+	uint32_t get_max_conversion_jobs() const { return max_conversion_jobs; }
 	Stats get_stats() const;
 	String get_fallback_summary() const;
 	Dictionary get_diagnostics() const;

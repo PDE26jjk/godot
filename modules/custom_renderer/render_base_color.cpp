@@ -33,10 +33,12 @@
 #include "base_color_shading_strategy.h"
 #include "custom_geometry_instance.h"
 #include "custom_renderer_profiling.h"
+#include "custom_shadow_renderer.h"
 
 #include "core/os/os.h"
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
+#include "servers/rendering/rendering_device_binds.h"
 #include "servers/rendering/rendering_server_globals.h"
 
 namespace {
@@ -82,6 +84,341 @@ void RenderBaseColor::_report_unsupported_once(const StringName &p_reason, const
 	} else {
 		WARN_PRINT(vformat("[CustomRenderer] Unsupported: %s (%s)", p_reason, p_detail));
 	}
+}
+
+void RenderBaseColor::_apply_shadow_lifecycle_test_hooks() {
+	const uint64_t current_frame =
+			Engine::get_singleton()->get_frames_drawn();
+	auto reached_test_frame = [&](const char *p_environment) {
+		const String value =
+				OS::get_singleton()->get_environment(p_environment);
+		return value.is_valid_int() &&
+				current_frame >= uint64_t(MAX(0, value.to_int()));
+	};
+
+	if (shadow_renderer && !shadow_reset_test_done &&
+			reached_test_frame(
+					"CUSTOM_RENDERER_SHADOW_RESET_AFTER")) {
+		shadow_reset_test_done = true;
+		shadow_renderer->reset();
+		print_line(vformat(
+				"[CustomShadowLifecycle] reset frame=%d",
+				int(current_frame)));
+	}
+	if (shadow_renderer && !shadow_recreate_test_done &&
+			reached_test_frame(
+					"CUSTOM_RENDERER_SHADOW_RECREATE_AFTER")) {
+		shadow_recreate_test_done = true;
+		memdelete(shadow_renderer);
+		shadow_renderer = nullptr;
+		print_line(vformat(
+				"[CustomShadowLifecycle] recreate frame=%d",
+				int(current_frame)));
+	}
+}
+
+void RenderBaseColor::_run_indirect_count_self_test(RID p_framebuffer) {
+	RenderingDevice *rd = RD::get_singleton();
+	ERR_FAIL_NULL(rd);
+	if (!rd->has_feature(RenderingDevice::SUPPORTS_DRAW_INDIRECT_COUNT)) {
+		print_line(vformat(
+				"[RDIndirectCountSelfTest] api=%s result=unsupported",
+				rd->get_device_api_name()));
+		return;
+	}
+
+	Ref<RDShaderFile> shader_file;
+	shader_file.instantiate();
+	const Error shader_error = shader_file->parse_versions_from_text(R"glsl(
+#[vertex]
+
+#version 450
+
+#VERSION_DEFINES
+
+void main() {
+	vec2 position = vec2(-1.0);
+	if (gl_VertexIndex == 1) {
+		position = vec2(3.0, -1.0);
+	} else if (gl_VertexIndex == 2) {
+		position = vec2(-1.0, 3.0);
+	}
+	gl_Position = vec4(position, 0.0, 1.0);
+}
+
+#[fragment]
+
+#version 450
+
+#VERSION_DEFINES
+
+layout(location = 0) out vec4 color;
+
+void main() {
+	color = vec4(1.0, 0.0, 0.0, 1.0);
+}
+)glsl");
+	ERR_FAIL_COND_MSG(
+			shader_error != OK,
+			"Unable to parse indirect-count self-test shader.");
+	const RID shader = rd->shader_create_from_spirv(
+			shader_file->get_spirv_stages(),
+			"RDIndirectCountSelfTest");
+	ERR_FAIL_COND(shader.is_null());
+	const RID pipeline = rd->render_pipeline_create(
+			shader,
+			rd->framebuffer_get_format(p_framebuffer),
+			RD::INVALID_FORMAT_ID,
+			RD::RENDER_PRIMITIVE_TRIANGLES,
+			RD::PipelineRasterizationState(),
+			RD::PipelineMultisampleState(),
+			RD::PipelineDepthStencilState(),
+			RD::PipelineColorBlendState::create_disabled(1),
+			0);
+	if (pipeline.is_null()) {
+		rd->free_rid(shader);
+		ERR_FAIL_MSG("Unable to create indirect-count self-test pipeline.");
+	}
+
+	Vector<uint8_t> command_data;
+	command_data.resize(16);
+	memset(command_data.ptrw(), 0, command_data.size());
+	Vector<uint8_t> count_data;
+	count_data.resize(sizeof(uint32_t));
+	memset(count_data.ptrw(), 0, count_data.size());
+	const RID command_buffer = rd->storage_buffer_create(
+			command_data.size(),
+			command_data,
+			RenderingDevice::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
+	const RID count_buffer = rd->storage_buffer_create(
+			count_data.size(),
+			count_data,
+			RenderingDevice::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
+	const RID plain_buffer = rd->storage_buffer_create(
+			command_data.size(),
+			command_data);
+	ERR_FAIL_COND(command_buffer.is_null() || count_buffer.is_null() ||
+			plain_buffer.is_null());
+
+	auto run_positive_test = [&](bool p_use_indices) {
+		RenderingDevice::TextureFormat texture_format;
+		texture_format.width = 1;
+		texture_format.height = 1;
+		texture_format.depth = 1;
+		texture_format.array_layers = 1;
+		texture_format.mipmaps = 1;
+		texture_format.texture_type = RenderingDevice::TEXTURE_TYPE_2D;
+		texture_format.format = RenderingDevice::DATA_FORMAT_R8G8B8A8_UNORM;
+		texture_format.usage_bits =
+				RenderingDevice::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT |
+				RenderingDevice::TEXTURE_USAGE_CAN_COPY_FROM_BIT;
+		const RID color_texture =
+				rd->texture_create(texture_format, RenderingDevice::TextureView());
+		if (color_texture.is_null()) {
+			return false;
+		}
+		Vector<RID> attachments;
+		attachments.push_back(color_texture);
+		const RID framebuffer = rd->framebuffer_create(attachments);
+		if (framebuffer.is_null()) {
+			rd->free_rid(color_texture);
+			return false;
+		}
+		const RID positive_pipeline = rd->render_pipeline_create(
+				shader,
+				rd->framebuffer_get_format(framebuffer),
+				RD::INVALID_FORMAT_ID,
+				RD::RENDER_PRIMITIVE_TRIANGLES,
+				RD::PipelineRasterizationState(),
+				RD::PipelineMultisampleState(),
+				RD::PipelineDepthStencilState(),
+				RD::PipelineColorBlendState::create_disabled(1),
+				0);
+		if (positive_pipeline.is_null()) {
+			rd->free_rid(framebuffer);
+			rd->free_rid(color_texture);
+			return false;
+		}
+
+		uint32_t command[5] = { 3, 1, 0, 0, 0 };
+		const uint32_t command_size =
+				p_use_indices ? sizeof(command) : sizeof(command) - sizeof(uint32_t);
+		Vector<uint8_t> positive_command_data;
+		positive_command_data.resize(command_size);
+		memcpy(positive_command_data.ptrw(), command, command_size);
+		const uint32_t positive_count = 1;
+		Vector<uint8_t> positive_count_data;
+		positive_count_data.resize(sizeof(positive_count));
+		memcpy(positive_count_data.ptrw(), &positive_count, sizeof(positive_count));
+		const RID positive_command_buffer = rd->storage_buffer_create(
+				positive_command_data.size(),
+				positive_command_data,
+				RenderingDevice::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
+		const RID positive_count_buffer = rd->storage_buffer_create(
+				positive_count_data.size(),
+				positive_count_data,
+				RenderingDevice::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
+		if (positive_command_buffer.is_null() || positive_count_buffer.is_null()) {
+			if (positive_command_buffer.is_valid()) {
+				rd->free_rid(positive_command_buffer);
+			}
+			if (positive_count_buffer.is_valid()) {
+				rd->free_rid(positive_count_buffer);
+			}
+			rd->free_rid(positive_pipeline);
+			rd->free_rid(framebuffer);
+			rd->free_rid(color_texture);
+			return false;
+		}
+
+		RID index_buffer;
+		RID index_array;
+		if (p_use_indices) {
+			const uint32_t indices[3] = { 0, 1, 2 };
+			index_buffer = rd->index_buffer_create(
+					3,
+					RenderingDevice::INDEX_BUFFER_FORMAT_UINT32,
+					Span<uint8_t>(
+							reinterpret_cast<uint8_t *>(
+									const_cast<uint32_t *>(indices)),
+							sizeof(indices)));
+			if (index_buffer.is_valid()) {
+				index_array = rd->index_array_create(index_buffer, 0, 3);
+			}
+			if (index_array.is_null()) {
+				if (index_buffer.is_valid()) {
+					rd->free_rid(index_buffer);
+				}
+				rd->free_rid(positive_command_buffer);
+				rd->free_rid(positive_count_buffer);
+				rd->free_rid(positive_pipeline);
+				rd->free_rid(framebuffer);
+				rd->free_rid(color_texture);
+				return false;
+			}
+		}
+
+		Vector<Color> clear_colors;
+		clear_colors.push_back(Color(0.0f, 0.0f, 0.0f, 1.0f));
+		const RD::DrawListID positive_draw_list = rd->draw_list_begin(
+				framebuffer,
+				RenderingDevice::DRAW_CLEAR_ALL,
+				clear_colors,
+				0.0f,
+				0);
+		if (positive_draw_list == RD::INVALID_ID) {
+			if (index_array.is_valid()) {
+				rd->free_rid(index_array);
+			}
+			if (index_buffer.is_valid()) {
+				rd->free_rid(index_buffer);
+			}
+			rd->free_rid(positive_command_buffer);
+			rd->free_rid(positive_count_buffer);
+			rd->free_rid(positive_pipeline);
+			rd->free_rid(framebuffer);
+			rd->free_rid(color_texture);
+			return false;
+		}
+		rd->draw_list_bind_render_pipeline(positive_draw_list, positive_pipeline);
+		if (index_array.is_valid()) {
+			rd->draw_list_bind_index_array(positive_draw_list, index_array);
+		}
+		rd->draw_list_draw_indirect_count(
+				positive_draw_list,
+				p_use_indices,
+				positive_command_buffer,
+				0,
+				positive_count_buffer,
+				0,
+				1,
+				0);
+		rd->draw_list_end();
+
+		const Vector<uint8_t> pixel = rd->texture_get_data(color_texture, 0);
+		const bool passed = pixel.size() >= 4 && pixel[0] > 0 && pixel[1] == 0;
+		if (index_array.is_valid()) {
+			rd->free_rid(index_array);
+		}
+		if (index_buffer.is_valid()) {
+			rd->free_rid(index_buffer);
+		}
+		rd->free_rid(positive_command_buffer);
+		rd->free_rid(positive_count_buffer);
+		rd->free_rid(positive_pipeline);
+		rd->free_rid(framebuffer);
+		rd->free_rid(color_texture);
+		return passed;
+	};
+
+	const bool non_indexed_positive = run_positive_test(false);
+	const bool indexed_positive = run_positive_test(true);
+
+	const RD::DrawListID draw_list =
+			rd->draw_list_begin(p_framebuffer);
+	ERR_FAIL_COND(draw_list == RD::INVALID_ID);
+	rd->draw_list_bind_render_pipeline(draw_list, pipeline);
+	const uint64_t max_count =
+			rd->limit_get(RenderingDevice::LIMIT_MAX_DRAW_INDIRECT_COUNT);
+
+	print_line("[RDIndirectCountSelfTest] expect-error=max_draw_count_zero");
+	rd->draw_list_draw_indirect_count(
+			draw_list, false, command_buffer, 0, count_buffer, 0, 0, 16);
+	print_line("[RDIndirectCountSelfTest] expect-error=command_offset_alignment");
+	rd->draw_list_draw_indirect_count(
+			draw_list, false, command_buffer, 2, count_buffer, 0, 1, 16);
+	print_line("[RDIndirectCountSelfTest] expect-error=count_offset_alignment");
+	rd->draw_list_draw_indirect_count(
+			draw_list, false, command_buffer, 0, count_buffer, 2, 1, 16);
+	print_line("[RDIndirectCountSelfTest] expect-error=stride_alignment");
+	rd->draw_list_draw_indirect_count(
+			draw_list, false, command_buffer, 0, count_buffer, 0, 1, 17);
+	print_line("[RDIndirectCountSelfTest] expect-error=stride_too_small");
+	rd->draw_list_draw_indirect_count(
+			draw_list, false, command_buffer, 0, count_buffer, 0, 1, 4);
+	if (!rd->has_feature(
+				RenderingDevice::SUPPORTS_ARBITRARY_INDIRECT_STRIDE)) {
+		print_line("[RDIndirectCountSelfTest] expect-error=custom_stride_unsupported");
+		rd->draw_list_draw_indirect_count(
+				draw_list, false, command_buffer, 0, count_buffer, 0, 1, 32);
+	}
+	print_line("[RDIndirectCountSelfTest] expect-error=indirect_usage");
+	rd->draw_list_draw_indirect_count(
+			draw_list, false, plain_buffer, 0, count_buffer, 0, 1, 16);
+	print_line("[RDIndirectCountSelfTest] expect-error=command_range");
+	rd->draw_list_draw_indirect_count(
+			draw_list, false, command_buffer, 4, count_buffer, 0, 1, 16);
+	print_line("[RDIndirectCountSelfTest] expect-error=count_range");
+	rd->draw_list_draw_indirect_count(
+			draw_list, false, command_buffer, 0, count_buffer, 4, 1, 16);
+	if (max_count < UINT32_MAX) {
+		print_line("[RDIndirectCountSelfTest] expect-error=max_draw_count_limit");
+		rd->draw_list_draw_indirect_count(
+				draw_list,
+				false,
+				command_buffer,
+				0,
+				count_buffer,
+				0,
+				uint32_t(max_count + 1),
+				16);
+	}
+	rd->draw_list_draw_indirect_count(
+			draw_list, false, command_buffer, 0, count_buffer, 0, 1, 0);
+	rd->draw_list_end();
+	rd->free_rid(pipeline);
+	rd->free_rid(shader);
+	rd->free_rid(command_buffer);
+	rd->free_rid(count_buffer);
+	rd->free_rid(plain_buffer);
+	print_line(vformat(
+			"[RDIndirectCountSelfTest] api=%s result=pass valid_call=submitted indexed_positive=%s non_indexed_positive=%s",
+			rd->get_device_api_name(),
+			indexed_positive ? "pass" : "FAIL",
+			non_indexed_positive ? "pass" : "FAIL"));
+	ERR_FAIL_COND_MSG(
+			!indexed_positive || !non_indexed_positive,
+			"Indirect-count positive draw verification failed.");
 }
 
 bool RenderBaseColor::_check_backend() {
@@ -136,9 +473,17 @@ RenderBaseColor::RenderBaseColor() {
 			retains_surface_data = true;
 		}
 	}
+	RendererSceneRenderShadowHandoff::set_scene_candidates_required(
+			OS::get_singleton()->get_environment(
+					"CUSTOM_RENDERER_DISABLE_SHADOWS") != "1");
 }
 
 RenderBaseColor::~RenderBaseColor() {
+	RendererSceneRenderShadowHandoff::set_scene_candidates_required(false);
+	if (shadow_renderer) {
+		memdelete(shadow_renderer);
+		shadow_renderer = nullptr;
+	}
 	if (shading_strategy) {
 		shading_strategy->release();
 		if (retains_surface_data) {
@@ -150,6 +495,10 @@ RenderBaseColor::~RenderBaseColor() {
 		}
 		memdelete(shading_strategy);
 		shading_strategy = nullptr;
+	}
+	// Clear shared directional shadow state while the derived vtable is valid.
+	if (RSG::light_storage) {
+		RSG::light_storage->directional_shadow_atlas_set_size(0);
 	}
 }
 
@@ -171,6 +520,22 @@ void RenderBaseColor::_render_scene(RenderDataRD *p_render_data, const Color &p_
 		_report_unsupported_once(SNAME("reflection_probe_rendering"));
 		return;
 	}
+	const bool run_indirect_count_test =
+			!indirect_count_test_done &&
+			OS::get_singleton()->get_environment(
+					"CUSTOM_RENDERER_TEST_INDIRECT_COUNT") == "1";
+	if (run_indirect_count_test) {
+		Ref<RenderBufferDataCustom> test_rb_data =
+				p_render_data->render_buffers->get_custom_data(
+						RB_SCOPE_CUSTOM_SCENE);
+		ERR_FAIL_COND(test_rb_data.is_null());
+		const RID test_framebuffer =
+				test_rb_data->get_color_only_fb();
+		ERR_FAIL_COND(test_framebuffer.is_null());
+		indirect_count_test_done = true;
+		_run_indirect_count_self_test(test_framebuffer);
+		return;
+	}
 	if (!_check_backend()) {
 		return;
 	}
@@ -178,6 +543,7 @@ void RenderBaseColor::_render_scene(RenderDataRD *p_render_data, const Color &p_
 		_report_unsupported_once(SNAME("shading_strategy"));
 		return;
 	}
+	_apply_shadow_lifecycle_test_hooks();
 
 	Ref<RenderBufferDataCustom> rb_data = p_render_data->render_buffers->get_custom_data(RB_SCOPE_CUSTOM_SCENE);
 	ERR_FAIL_COND(rb_data.is_null());
@@ -188,6 +554,19 @@ void RenderBaseColor::_render_scene(RenderDataRD *p_render_data, const Color &p_
 	if (!shading_strategy->prepare(p_render_data, framebuffer)) {
 		_report_unsupported_once(SNAME("strategy_prepare"));
 		return;
+	}
+
+	CUSTOM_RENDERER_PROFILE_STAGE("Shadow Render");
+	if (OS::get_singleton()->get_environment(
+				"CUSTOM_RENDERER_DISABLE_SHADOWS") != "1") {
+		if (!shadow_renderer) {
+			shadow_renderer = memnew(CustomShadowRenderer);
+		}
+		shadow_renderer->render(
+				p_render_data,
+				get_scene_pass(),
+				copy_effects,
+				shading_strategy->get_geometry_pool());
 	}
 
 	CUSTOM_RENDERER_PROFILE_STAGE("Record BaseColor Pass");

@@ -922,6 +922,7 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 
 		void *next_features = nullptr;
 		VkPhysicalDeviceVulkan12Features device_features_vk_1_2 = {};
+		VkPhysicalDeviceVulkan11Features device_features_vk_1_1 = {};
 		VkPhysicalDeviceShaderFloat16Int8FeaturesKHR shader_features = {};
 		VkPhysicalDeviceBufferDeviceAddressFeaturesKHR buffer_device_address_features = {};
 		VkPhysicalDeviceVulkanMemoryModelFeaturesKHR vulkan_memory_model_features = {};
@@ -959,6 +960,11 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 				vulkan_memory_model_features.pNext = next_features;
 				next_features = &vulkan_memory_model_features;
 			}
+		}
+		if (physical_device_properties.apiVersion >= VK_API_VERSION_1_1) {
+			device_features_vk_1_1.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
+			device_features_vk_1_1.pNext = next_features;
+			next_features = &device_features_vk_1_1;
 		}
 
 		if (enabled_device_extension_names.has(VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME)) {
@@ -1053,6 +1059,7 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 				vulkan_memory_model_support = device_features_vk_1_2.vulkanMemoryModel;
 				vulkan_memory_model_device_scope_support = device_features_vk_1_2.vulkanMemoryModelDeviceScope;
 			}
+			draw_indirect_count_support = device_features_vk_1_2.drawIndirectCount;
 		} else {
 			if (enabled_device_extension_names.has(VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME)) {
 				shader_capabilities.shader_float16_is_supported = shader_features.shaderFloat16;
@@ -1065,6 +1072,10 @@ Error RenderingDeviceDriverVulkan::_check_device_capabilities() {
 				vulkan_memory_model_support = vulkan_memory_model_features.vulkanMemoryModel;
 				vulkan_memory_model_device_scope_support = vulkan_memory_model_features.vulkanMemoryModelDeviceScope;
 			}
+		}
+		if (physical_device_properties.apiVersion >= VK_API_VERSION_1_1) {
+			shader_draw_parameters_support =
+					device_features_vk_1_1.shaderDrawParameters;
 		}
 
 		if (enabled_device_extension_names.has(VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME)) {
@@ -1480,11 +1491,17 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 		create_info_next = &ray_query_features;
 	}
 
+	VkPhysicalDeviceVulkan12Features vulkan_1_2_features = {};
 	VkPhysicalDeviceVulkan11Features vulkan_1_1_features = {};
 	VkPhysicalDevice16BitStorageFeaturesKHR storage_features = {};
 	VkPhysicalDeviceMultiviewFeatures multiview_features = {};
 	const bool enable_1_2_features = physical_device_properties.apiVersion >= VK_API_VERSION_1_2;
 	if (enable_1_2_features) {
+		vulkan_1_2_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+		vulkan_1_2_features.pNext = create_info_next;
+		vulkan_1_2_features.drawIndirectCount = draw_indirect_count_support;
+		create_info_next = &vulkan_1_2_features;
+
 		// In Vulkan 1.2 and newer we use a newer struct to enable various features.
 		vulkan_1_1_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES;
 		vulkan_1_1_features.pNext = create_info_next;
@@ -1499,7 +1516,8 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 		vulkan_1_1_features.variablePointers = 0;
 		vulkan_1_1_features.protectedMemory = 0;
 		vulkan_1_1_features.samplerYcbcrConversion = 0;
-		vulkan_1_1_features.shaderDrawParameters = 0;
+		vulkan_1_1_features.shaderDrawParameters =
+				shader_draw_parameters_support;
 		create_info_next = &vulkan_1_1_features;
 	} else {
 		// On Vulkan 1.0 and 1.1 we use our older structs to initialize these features.
@@ -7377,6 +7395,8 @@ uint64_t RenderingDeviceDriverVulkan::limit_get(Limit p_limit) {
 			return limits.maxDescriptorSetUniformBuffers;
 		case LIMIT_MAX_DRAW_INDEXED_INDEX:
 			return limits.maxDrawIndexedIndexValue;
+		case LIMIT_MAX_DRAW_INDIRECT_COUNT:
+			return limits.maxDrawIndirectCount;
 		case LIMIT_MAX_FRAMEBUFFER_HEIGHT:
 			return limits.maxFramebufferHeight;
 		case LIMIT_MAX_FRAMEBUFFER_WIDTH:
@@ -7520,6 +7540,12 @@ bool RenderingDeviceDriverVulkan::has_feature(Features p_feature) {
 			return requested_device_features.multiDrawIndirect;
 		case SUPPORTS_DRAW_INDIRECT_FIRST_INSTANCE:
 			return requested_device_features.drawIndirectFirstInstance;
+		case SUPPORTS_DRAW_INDIRECT_COUNT:
+			return draw_indirect_count_support;
+		case SUPPORTS_SHADER_DRAW_PARAMETERS:
+			return shader_draw_parameters_support;
+		case SUPPORTS_ARBITRARY_INDIRECT_STRIDE:
+			return true;
 		default:
 			return false;
 	}

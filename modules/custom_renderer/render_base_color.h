@@ -35,6 +35,8 @@
 
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
 
+class CustomShadowRenderer;
+
 class RenderBaseColor : public RendererSceneRenderRD {
 	class RenderBufferDataCustom : public RenderBufferCustomDataRD {
 		GDCLASS(RenderBufferDataCustom, RenderBufferCustomDataRD)
@@ -49,14 +51,20 @@ class RenderBaseColor : public RendererSceneRenderRD {
 	};
 
 	CustomShadingStrategy *shading_strategy = nullptr;
+	CustomShadowRenderer *shadow_renderer = nullptr;
 	HashSet<StringName> reported_unsupported;
 	bool backend_reported = false;
 	bool retains_surface_data = false;
+	bool shadow_reset_test_done = false;
+	bool shadow_recreate_test_done = false;
+	bool indirect_count_test_done = false;
 
 	static void _geometry_instance_dependency_changed(Dependency::DependencyChangedNotification p_notification, DependencyTracker *p_tracker);
 	static void _geometry_instance_dependency_deleted(const RID &p_dependency, DependencyTracker *p_tracker);
 
 	void _report_unsupported_once(const StringName &p_reason, const String &p_detail = String());
+	void _apply_shadow_lifecycle_test_hooks();
+	void _run_indirect_count_self_test(RID p_framebuffer);
 	bool _check_backend();
 
 protected:

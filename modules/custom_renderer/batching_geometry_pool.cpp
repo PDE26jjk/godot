@@ -133,7 +133,9 @@ void BatchingGeometryPool::ConversionJob::run(void *p_userdata) {
 	const Vector<Vector3> positions = arrays[RSE::ARRAY_VERTEX];
 	const Vector<Vector2> uvs = arrays[RSE::ARRAY_TEX_UV];
 	if (positions.size() < int(job->vertex_count) || uvs.size() < int(job->vertex_count) ||
-			job->surface_data.index_data.size() < int(job->index_count * job->index_stride)) {
+			(!job->synthesize_indices &&
+					job->surface_data.index_data.size() <
+							int(job->index_count * job->index_stride))) {
 		job->error = "invalid_surface_data";
 		job->conversion_usec = OS::get_singleton()->get_ticks_usec() - start;
 		return;
@@ -153,7 +155,9 @@ void BatchingGeometryPool::ConversionJob::run(void *p_userdata) {
 	job->canonical_indices.resize(job->index_count * sizeof(uint32_t));
 	uint32_t *index_destination = reinterpret_cast<uint32_t *>(job->canonical_indices.ptrw());
 	for (uint32_t index = 0; index < job->index_count; index++) {
-		if (job->index_stride == sizeof(uint16_t)) {
+		if (job->synthesize_indices) {
+			index_destination[index] = index;
+		} else if (job->index_stride == sizeof(uint16_t)) {
 			index_destination[index] = reinterpret_cast<const uint16_t *>(job->surface_data.index_data.ptr())[index];
 		} else {
 			index_destination[index] = reinterpret_cast<const uint32_t *>(job->surface_data.index_data.ptr())[index];
@@ -313,6 +317,7 @@ bool BatchingGeometryPool::_enqueue_conversion(
 		uint64_t p_generation,
 		const RenderingServerTypes::SurfaceData &p_surface_data,
 		uint32_t p_index_stride,
+		bool p_synthesize_indices,
 		String &r_reason) {
 	if (conversion_jobs.size() >= max_conversion_jobs) {
 		r_reason = "geometry_pending";
@@ -355,6 +360,7 @@ bool BatchingGeometryPool::_enqueue_conversion(
 	job->vertex_count = p_surface_data.vertex_count;
 	job->index_count = p_surface_data.index_count;
 	job->index_stride = p_index_stride;
+	job->synthesize_indices = p_synthesize_indices;
 	job->surface_data = p_surface_data;
 	conversion_jobs.insert(p_key, job);
 	job->task_id = WorkerThreadPool::get_singleton()->add_native_task(
@@ -511,25 +517,36 @@ bool BatchingGeometryPool::ensure_surface(
 	}
 
 	const RSE::PrimitiveType primitive = mesh_storage->mesh_surface_get_primitive(surface);
-	const uint32_t index_count = mesh_storage->mesh_surface_get_index_count(surface);
+	uint32_t index_count = mesh_storage->mesh_surface_get_index_count(surface);
 	const uint32_t index_buffer_size = mesh_storage->mesh_surface_get_index_buffer_size(surface);
+	const uint32_t vertex_count = mesh_storage->mesh_surface_get_vertex_count(surface);
 	const uint64_t format = mesh_storage->mesh_surface_get_format(surface);
-	if (primitive != RSE::PRIMITIVE_TRIANGLES || index_count == 0 ||
+	if (primitive != RSE::PRIMITIVE_TRIANGLES || vertex_count == 0 ||
 			(format & RSE::ARRAY_FORMAT_VERTEX) == 0 || (format & RSE::ARRAY_FORMAT_TEX_UV) == 0) {
 		_mark_fallback("unsupported_geometry_layout");
 		r_reason = "unsupported_geometry_layout";
 		return false;
 	}
-	const uint32_t index_stride = index_buffer_size / index_count;
-	if (index_stride != 2 && index_stride != 4) {
+	const bool synthesize_indices = index_count == 0;
+	if (synthesize_indices) {
+		index_count = vertex_count;
+	}
+	const uint32_t index_stride = synthesize_indices
+			? sizeof(uint32_t)
+			: index_buffer_size / index_count;
+	if (!synthesize_indices && index_stride != 2 && index_stride != 4) {
 		_mark_fallback("unsupported_index_format");
 		r_reason = "unsupported_index_format";
 		return false;
 	}
-	const RenderingServerTypes::SurfaceData surface_data =
+	RenderingServerTypes::SurfaceData surface_data =
 			static_cast<const RendererRD::MeshStorage *>(mesh_storage)->mesh_get_surface(p_mesh, p_surface);
+	if (synthesize_indices) {
+		surface_data.index_count = index_count;
+	}
 	return _enqueue_conversion(
-			key, p_mesh, key.mesh_revision, p_surface, generation, surface_data, index_stride, r_reason);
+			key, p_mesh, key.mesh_revision, p_surface, generation, surface_data,
+			index_stride, synthesize_indices, r_reason);
 }
 
 void BatchingGeometryPool::record_fallback(const String &p_reason) {
@@ -955,6 +972,35 @@ bool BatchingGeometryPool::run_self_test(String &r_error) {
 		pool.release();
 		return false;
 	}
+
+	Array nonindexed_arrays;
+	nonindexed_arrays.resize(RSE::ARRAY_MAX);
+	nonindexed_arrays[RSE::ARRAY_VERTEX] = positions;
+	nonindexed_arrays[RSE::ARRAY_TEX_UV] = uvs;
+	const RID nonindexed_mesh = rendering_server->mesh_create();
+	rendering_server->mesh_add_surface_from_arrays(
+			nonindexed_mesh, RSE::PRIMITIVE_TRIANGLES, nonindexed_arrays);
+	Allocation nonindexed_allocation;
+	if (pool.ensure_surface(
+				nonindexed_mesh, 0, nonindexed_allocation, reason) ||
+			reason != "geometry_pending") {
+		r_error = "Non-indexed geometry conversion was not queued.";
+		rendering_server->free_rid(nonindexed_mesh);
+		rendering_server->free_rid(synthetic_mesh);
+		pool.release();
+		return false;
+	}
+	wait_for_conversions();
+	if (!pool.ensure_surface(
+				nonindexed_mesh, 0, nonindexed_allocation, reason) ||
+			nonindexed_allocation.range.index_count != positions.size()) {
+		r_error = "Non-indexed geometry did not synthesize canonical indices.";
+		rendering_server->free_rid(nonindexed_mesh);
+		rendering_server->free_rid(synthetic_mesh);
+		pool.release();
+		return false;
+	}
+	rendering_server->free_rid(nonindexed_mesh);
 
 	Array unsupported_arrays;
 	unsupported_arrays.resize(RSE::ARRAY_MAX);

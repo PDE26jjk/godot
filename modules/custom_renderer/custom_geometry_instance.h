@@ -33,7 +33,12 @@
 
 #include "servers/rendering/renderer_geometry_instance.h"
 
+#include <atomic>
+
 class CustomGeometryInstance : public RenderGeometryInstanceBase {
+	static std::atomic<uint64_t> next_instance_id;
+	static std::atomic<uint64_t> global_revision;
+	uint64_t instance_id = 0;
 	bool dirty = true;
 	uint64_t dirty_serial = 0;
 
@@ -71,6 +76,10 @@ public:
 	virtual void set_softshadow_projector_pairing(bool p_softshadow, bool p_projector) override;
 
 	bool is_dirty() const { return dirty; }
+	uint64_t get_instance_id() const { return instance_id; }
+	static uint64_t get_global_revision() {
+		return global_revision.load(std::memory_order_acquire);
+	}
 	uint64_t get_dirty_serial() const { return dirty_serial; }
 	void clear_dirty() { dirty = false; }
 

@@ -259,6 +259,7 @@ public:
 	virtual bool prepare(RenderDataRD *p_render_data, RID p_framebuffer) override;
 	virtual void render(RenderDataRD *p_render_data, RID p_framebuffer, const Color &p_clear_color) override;
 	virtual void release() override;
+	virtual BatchingGeometryPool *get_geometry_pool() override { return geometry_pool; }
 	virtual uint32_t get_surface_pass_index(
 			const RenderDataRD *p_render_data,
 			const CustomGeometryInstance *p_instance,

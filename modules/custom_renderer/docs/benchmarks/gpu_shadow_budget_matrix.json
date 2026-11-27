@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "change": "gpu-shadow-caster-culling",
+  "recorded_at": "2026-11-28",
+  "source_revision": "c5e2783af4",
+  "source_state": "working_tree",
+  "status": "current",
+  "environment": {
+    "platform": "Windows",
+    "rendering_driver": "Vulkan",
+    "rendering_method": "custom_base_color",
+    "gpu": "NVIDIA GeForce RTX 3070 Laptop GPU",
+    "build": "editor_dev_x86_64",
+    "viewport": "160x90"
+  },
+  "budgets": {
+    "culling_working_set_bytes": 134217728,
+    "directional_target_bytes": 67108864,
+    "positional_target_bytes": 268435456,
+    "max_shadowed_positional_lights": 32,
+    "max_positional_faces": 192
+  },
+  "scenarios": [
+    {
+      "name": "normal_gpu_path",
+      "mesh_instances": 12000,
+      "positional_lights": 32,
+      "shadow_views": 192,
+      "view_caster_pairs": 2304000,
+      "path": "gpu_indirect",
+      "reason": "selected",
+      "working_set_bytes": 88799872,
+      "directional_target_bytes": 33554432,
+      "positional_target_bytes": 41811968,
+      "positional_faces": 192,
+      "rendered_faces": 192,
+      "unshadowed_faces": 0,
+      "gpu_casters": 12000,
+      "target_budget_state": "dir=ok pos=ok lights=ok"
+    },
+    {
+      "name": "forced_culling_budget_over",
+      "mesh_instances": 12000,
+      "positional_lights": 32,
+      "shadow_views": 192,
+      "path": "cpu_fallback",
+      "reason": "culling_budget",
+      "configured_culling_budget_bytes": 1048576,
+      "working_set_bytes": 88799872,
+      "cpu_fallback_draws": 2304000,
+      "gpu_command_capacity": 0,
+      "gpu_accepted": 0,
+      "gpu_rejected": 0,
+      "target_budget_state": "dir=ok pos=ok lights=ok",
+      "decision": "reject_gpu_path_before_submission"
+    },
+    {
+      "name": "forced_positional_target_budget_over",
+      "mesh_instances": 100,
+      "positional_lights": 32,
+      "shadow_views": 192,
+      "path": "gpu_indirect",
+      "reason": "selected",
+      "configured_positional_target_budget_bytes": 20971520,
+      "positional_target_bytes": 41811968,
+      "positional_faces": 192,
+      "rendered_faces": 0,
+      "unshadowed_faces": 192,
+      "target_budget_state": "dir=ok pos=over lights=ok",
+      "decision": "clear_positional_views_and_report_unshadowed"
+    }
+  ]
+}

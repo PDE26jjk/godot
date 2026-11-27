@@ -30,10 +30,14 @@ The engine creates `RenderBaseColor` through a factory registered by this module
 - Packs compatible albedo textures into bounded material pages.
 - Preserves per-surface fallback for transparent, skinned, incompatible and
   unavailable-pipeline content.
+- Renders directional CSM, point cube/dual-paraboloid, and spot shadow-depth
+  targets with CPU fallback and Vulkan GPU caster culling.
 
 The module does not yet implement:
 
-- Lighting, shadows, GI, normal mapping or clustered visibility.
+- Lighting or shadow sampling in the base-color shading pass; the shadow-depth
+  targets are not yet consumed by the current albedo-only shader.
+- GI, normal mapping or clustered visibility.
 - Multimesh and particle geometry.
 - Renderer-specific pipeline specialization or mobile GPU tuning.
 

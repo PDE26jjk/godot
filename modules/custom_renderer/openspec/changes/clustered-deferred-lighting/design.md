@@ -1,0 +1,282 @@
+## Context
+
+See `proposal.md` for motivation. The custom renderer currently emits a
+base-color result, batches eligible opaque surfaces, and keeps transparent and
+skinned geometry on direct paths. The canonical batching geometry contains only
+position and UV1 at a 20-byte stride. Material pages contain only albedo
+textures, and direct vertex input requests only vertex and UV arrays.
+
+The scene inventory reports 1995 surfaces with `normal_enabled=true`, but the
+existing inventory does not prove how many have actual normal textures,
+tangents, roughness textures, metallic textures, AO, or emission. The first
+implementation therefore begins with a complete input inventory and versioned
+contract expansion.
+
+The shadow prerequisite supplies a shared runtime manager for directional CSM
+and positional depth shadows. The first deferred lighting implementation is
+validated without shadows before CSM and positional sampling are added.
+
+## Goals / Non-Goals
+
+**Goals:**
+
+- Produce complete dynamic direct lighting with no baked GI or lightmaps.
+- Expand geometry and material contracts enough to represent the scene's
+  supported StandardMaterial3D PBR surfaces.
+- Keep opaque deferred geometry, light records, and cluster data on the GPU.
+- Support 10,000 active unshadowed local lights with bounded memory and
+  correctness-preserving overflow.
+- Sample runtime directional CSM and point/spot shadows.
+- Keep transparent rendering ordered, lit, and independently replaceable.
+- Preserve a surface-description boundary for a future VisBuffer frontend.
+
+**Non-Goals:**
+
+- Implement a visibility buffer in this change.
+- Implement VSM, EVSM, MSM, virtual shadow maps, or shadow baking.
+- Implement GI, SDFGI, VoxelGI, SSR, SSGI, or lightmaps.
+- Implement TAA or deferred hardware MSAA.
+- Replace the transparent path with order-independent transparency.
+- Support custom shaders or rectangular area lights without a documented
+  fallback.
+
+## Decisions
+
+### Use clustered deferred for the first dynamic-lighting pipeline
+
+An opaque pass writes compact surface data, followed by clustered deferred
+lighting. Transparent geometry uses a dynamically lit forward shader with the
+same light-cluster and shadow data.
+
+This is selected over visibility-buffer rendering because deferred is easier to
+validate with StandardMaterial3D, while the current performance problem is
+outside material resolve. A future visibility buffer can replace the opaque
+frontend behind the same surface contract.
+
+Alternative rejected: visibility buffer immediately. It does not fix shadow
+caster selection and adds compute material resolve, derivatives, wave
+coherence, and AA constraints before a dynamic-lighting baseline exists.
+
+### Expand geometry and material inputs as explicit prerequisites
+
+Canonical geometry gains a versioned layout supporting:
+
+- position;
+- geometric normal;
+- tangent with handedness;
+- UV1.
+
+The target packed stride is 24 to 32 bytes. The exact layout is frozen with
+size, alignment, and shader-interface assertions. Compressed source data is
+decoded during geometry conversion; unsupported source layouts remain direct.
+
+Material input supports albedo, normal, roughness, metallic, ambient occlusion,
+and emission channels when enabled by StandardMaterial3D. Texture pages, UV
+transforms, sampler classes, and texture revisions are part of the material
+record and pipeline identity.
+
+A compatibility inventory is required before freezing the layout. It records
+actual normal, roughness, metallic, AO, and emission textures, tangents,
+compression, alpha scissor, double-sided mode, and UV transforms. The existing
+`normal_enabled` count alone is not sufficient evidence.
+
+Alternative rejected: reconstructing every normal map from derivatives at draw
+time. Geometry edges, UV seams, mirrored UVs, and packed tangent spaces would
+not match StandardMaterial3D closely enough.
+
+### Keep material residency under explicit channel budgets
+
+The initial aggregate source-plus-page residency budget is 1.5 GiB, subdivided
+into albedo, normal, and packed material-channel budgets. Exact sub-budgets are
+set after the compatibility inventory and must be reported.
+
+Over-budget textures or unsupported channel combinations route their surfaces
+to the forward or direct fallback. Existing revision and transactional page
+allocation rules remain mandatory.
+
+Alternative rejected: adding normal and material pages without a new aggregate
+budget. The current albedo pages already duplicate a substantial source
+texture set.
+
+### Use a compact single-sample G-buffer
+
+The initial surface representation targets approximately 12 bytes of color
+surface data per pixel plus depth:
+
+- base color and material/flag data;
+- octahedral normal;
+- roughness and metallic response;
+- shading eligibility and fallback class.
+
+Normal data uses more precision than roughness and metallic response. Alpha
+scissor is evaluated during surface generation. Double-sided surfaces flip the
+shading normal for back faces.
+
+Alternative rejected: four full-resolution RGBA16F attachments. It wastes
+bandwidth and would make the current deferred baseline unrepresentative.
+
+### Use 16 by 16 tiles with 32 view-depth slices
+
+The cluster grid uses 16 by 16 pixel screen tiles and 32 view-depth slices.
+Orthographic cameras divide the valid near-to-far range linearly. Perspective
+cameras use a logarithmic distribution and the engine's depth convention.
+
+The initial budgets are:
+
+- 16,384 persistent light records;
+- 256 light indices per cell before global overflow;
+- 8,388,608 global light-index entries, approximately 32 MiB as 32-bit values.
+
+The grid dimensions are derived from the render size. Offset, count, and index
+buffers are resized with the viewport.
+
+Alternative rejected: smaller tiles with more depth slices in the first
+version. They increase prefix and lighting overhead before profiling proves the
+extra accuracy is needed.
+
+### Assign lights from their affected cell bounds
+
+For each light, the builder projects its influence into a clipped screen tile
+range and depth-slice range. Work is emitted only for that affected range; the
+GPU does not test every light against every cluster.
+
+The builder counts references, performs prefix sums, and scatters compact light
+indices. Cell lists and the global list use stable light IDs.
+
+Directional lights and screen-filling local lights enter the global
+large-contribution list. If a cell exceeds 256 references or the global index
+budget is exhausted, affected lights enter the same global list so no light is
+silently dropped. This preserves correctness at increased shading cost.
+
+Alternative rejected: dropping overflow lights or deferring correctness to a
+later frame. The result would depend on camera and update order and fail the
+no-bake dynamic-light contract.
+
+### Upload lights through persistent dirty records
+
+The renderer converts engine light data into stable custom light records
+containing type, transform, color, energy, range, attenuation, spot parameters,
+shadow index, flags, and revision.
+
+Only changed records are uploaded. Removed lights release IDs after the device
+frame-delay safety window. Shadowed-light indices use the shared shadow-view
+identity supplied by the shadow manager.
+
+Alternative rejected: rebuilding all 16K light records every frame.
+
+### Separate shadowed and unshadowed light lists
+
+Every visible supported light remains available to cluster assignment. Only a
+configured subset allocates directional or positional shadow targets.
+Shadowed and unshadowed lists share the material shader permutation and differ
+through light-record flags and shadow indices.
+
+Directional CSM uses the shared directional shadow manager. Point and spot
+shadows use the shared positional shadow manager.
+
+Alternative rejected: implicit shadowing for every visible light. It couples
+light count to shadow-target capacity without a quality benefit.
+
+### Use dynamic depth maps with PCF first and PCSS later
+
+The initial filter is stable PCF over runtime CSM and positional depth maps.
+PCSS is added as an optional quality mode after correctness. VSM is excluded
+because it does not reduce caster selection and adds moment, blur, point-light
+seam, and light-bleeding complexity.
+
+Alternative rejected: VSM as the first filter. The current measured problem is
+caster culling, not PCF sampling.
+
+### Preserve a replaceable opaque surface contract
+
+Clustered lighting consumes coverage, world position, normal, base color,
+roughness, metallic response, material flags, and shadow indices through a
+surface interface.
+
+The first implementation fills it from the deferred G-buffer. A later
+visibility-buffer implementation may resolve equivalent values from an
+instance/triangle ID buffer without changing:
+
+- cluster layout;
+- light records;
+- shadow selection;
+- transparent ordering;
+- final compositing.
+
+Alternative rejected: binding clustered lighting directly to G-buffer texture
+layouts.
+
+### Use spatial AA only in the first deferred path
+
+The first deferred opaque path uses one surface sample per pixel and SMAA as
+the quality target, with FXAA as a lower-cost option. TAA is excluded because
+motion vectors, history, disocclusion, and dynamic geometry need a separate
+design. Hardware-MSAA viewports use the documented base-color fallback.
+
+Alternative rejected: claiming TAA in this change through
+`_render_buffers_get_velocity_texture()`, which currently returns an invalid RID
+and has no history implementation behind it.
+
+## Architecture
+
+```text
+Versioned geometry + PBR material inputs
+  -> opaque surface pass
+  -> compact G-buffer
+  -> 16x16x32 light clusters
+  -> deferred direct lighting
+       -> global large/overflow light list
+       -> default directional CSM and positional shadow sampling
+  -> transparent forward lighting
+  -> SMAA/FXAA and post processing
+```
+
+The deferred and transparent paths share:
+
+- stable light records and cluster storage;
+- shadowed/unshadowed light membership;
+- directional CSM and positional shadow indices;
+- camera and exposure data;
+- GPU timing and diagnostic counters.
+
+## Risks / Trade-offs
+
+- **Scene material coverage** -> complete the actual texture and tangent
+  inventory before freezing the vertex and material ABI.
+- **Material memory growth** -> enforce channel and aggregate budgets with
+  direct fallback.
+- **10K assignment cost** -> emit work only for affected cells and move large
+  or overflowing lights into the global list.
+- **Global overflow shading cost** -> retain correctness, expose counts, and
+  tune capacities from measured workloads rather than dropping lights.
+- **Cluster seams and depth errors** -> test known points against a CPU oracle
+  for orthographic and perspective cameras.
+- **G-buffer bandwidth** -> freeze a compact layout and compare explicitly with
+  the base-color and future VisBuffer frontends.
+- **Normal-map mismatch** -> use authored or validated canonical tangents and
+  route unsupported tangent spaces to forward fallback.
+- **Transparent cost** -> implement a real lit forward path and do not claim
+  the existing 570 direct surfaces become cheaper.
+- **AA limitations** -> expose single-sample deferred and retain the MSAA
+  fallback.
+- **Shadow-target pressure** -> separate visible and shadowed light budgets and
+  rely on the shared shadow manager's target policy.
+
+## Migration Plan
+
+1. Inventory actual vertex attributes and StandardMaterial3D channels.
+2. Version and implement geometry and material input expansion.
+3. Capture a dynamic-light reference from a controlled forward path.
+4. Implement opaque surface capture and validate decoded attributes without
+   lighting.
+5. Implement the 16x16x32 cluster builder and validate against a CPU oracle.
+6. Add deferred direct lighting without shadows.
+7. Integrate directional CSM and positional PCF from the shared shadow manager;
+   add PCSS after correctness.
+8. Implement the ordered transparent forward lighting path.
+9. Validate 10K-light capacity, overflow, memory, and performance.
+10. Select clustered deferred as the default custom strategy only after image,
+    fallback, memory, and performance acceptance pass.
+
+Rollback keeps the existing base-color strategy selectable. No scene asset or
+baked-data migration is required.

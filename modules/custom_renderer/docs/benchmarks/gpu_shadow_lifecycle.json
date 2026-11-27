@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "change": "gpu-shadow-caster-culling",
+  "recorded_at": "2026-11-28",
+  "source_revision": "c5e2783af4",
+  "source_state": "working_tree",
+  "build": "editor_dev_x86_64",
+  "checks": [
+    {
+      "name": "editor_viewport",
+      "scene": "res://main.tscn",
+      "rendering_method": "custom_base_color",
+      "rendering_driver": "Vulkan",
+      "viewport_size": [1698, 1271],
+      "output": "R:/git/godot_projects/orthographic-1/tests/editor_viewport_current.png",
+      "sha256": "90DC081820F923C37035C09A0884E051DD82D02DC0F472702D65C0B97E01C717",
+      "result": "pass"
+    },
+    {
+      "name": "scene_reload",
+      "reload_frame": 5,
+      "result": "pass"
+    },
+    {
+      "name": "noop_strategy_switch",
+      "strategy": "noop",
+      "result": "pass"
+    },
+    {
+      "name": "shadow_reset",
+      "reset_frame": 3,
+      "post_reset_self_test": "pass",
+      "result": "pass"
+    },
+    {
+      "name": "shadow_renderer_recreation",
+      "recreate_frame": 5,
+      "post_recreate_self_test": "pass",
+      "result": "pass"
+    }
+  ],
+  "validation_errors": []
+}
