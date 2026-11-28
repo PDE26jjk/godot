@@ -68,10 +68,15 @@ layout(set = 0, binding = 16) uniform sampler2DArray albedo_page_15;
 
 struct MaterialData {
 	vec4 albedo;
+	vec4 emission;
 	uint albedo_page;
 	uint albedo_layer;
 	uint sampler_class;
 	uint flags;
+	float roughness;
+	float metallic;
+	float ao;
+	float alpha_scissor_threshold;
 };
 
 layout(set = 0, binding = 18, std430) readonly buffer Materials {

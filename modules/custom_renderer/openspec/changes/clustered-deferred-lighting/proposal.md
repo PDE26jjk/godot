@@ -46,9 +46,8 @@ existing batching input cannot produce a representative PBR deferred surface.
 
 ### Modified Capabilities
 
-None. The change extends contracts from the active, not-yet-archived
-`dynamic-shader-grouped-batching` change, but no corresponding capability
-exists under `openspec/specs/`.
+None. The change extends the archived `dynamic-shader-grouped-batching`
+contract and the archived `gpu-shadow-caster-culling` contract.
 
 ## Impact
 

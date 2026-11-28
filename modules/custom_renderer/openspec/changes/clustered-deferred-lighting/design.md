@@ -1,16 +1,20 @@
 ## Context
 
-See `proposal.md` for motivation. The custom renderer currently emits a
-base-color result, batches eligible opaque surfaces, and keeps transparent and
-skinned geometry on direct paths. The canonical batching geometry contains only
-position and UV1 at a 20-byte stride. Material pages contain only albedo
-textures, and direct vertex input requests only vertex and UV arrays.
+See `proposal.md` for motivation. The custom renderer batches eligible opaque
+surfaces and keeps transparent and skinned geometry on direct paths. Geometry
+contract version 2 uses position, packed normal, packed tangent with
+handedness, and UV1 at a 32-byte stride. Material records expose emission,
+roughness, metallic, AO, channel flags, and alpha-scissor metadata. Albedo
+texture pages remain the only page-based channel in the first vertical slice;
+normal, roughness, metallic, AO, and emission textures are sampled directly
+until channel-page residency is implemented.
 
-The scene inventory reports 1995 surfaces with `normal_enabled=true`, but the
-existing inventory does not prove how many have actual normal textures,
-tangents, roughness textures, metallic textures, AO, or emission. The first
-implementation therefore begins with a complete input inventory and versioned
-contract expansion.
+The reproducible scene inventory is recorded in
+`docs/benchmarks/clustered_deferred_scene_inventory.json`. It reports 1999
+surfaces, all with normal, tangent, and UV1 data. Actual normal textures cover
+1995 surfaces, metallic and roughness textures cover 1963 surfaces, emission
+textures cover 7 surfaces, and AO textures cover none. No surface uses alpha
+scissor, alpha hash, alpha depth prepass, or a non-default UV1 transform.
 
 The shadow prerequisite supplies a shared runtime manager for directional CSM
 and positional depth shadows. The first deferred lighting implementation is
@@ -100,17 +104,25 @@ texture set.
 
 ### Use a compact single-sample G-buffer
 
-The initial surface representation targets approximately 12 bytes of color
-surface data per pixel plus depth:
+The first vertical slice uses 24 bytes of color surface data per pixel plus
+depth:
 
-- base color and material/flag data;
-- octahedral normal;
-- roughness and metallic response;
-- shading eligibility and fallback class.
+- world position: RGBA16F, 8 bytes;
+- shading normal and roughness: RGBA8, 4 bytes;
+- base color: RGBA8, 4 bytes;
+- metallic, AO, and surface coverage: RGBA8, 4 bytes;
+- emission: RGBA8, 4 bytes.
 
-Normal data uses more precision than roughness and metallic response. Alpha
-scissor is evaluated during surface generation. Double-sided surfaces flip the
-shading normal for back faces.
+The additional world-position attachment avoids deriving position from the
+engine depth convention during the first integration. It is an explicit
+intermediate step toward the replaceable surface-description boundary; a later
+VisBuffer frontend may reconstruct position from depth and omit this
+attachment.
+
+Alpha scissor is evaluated during surface generation. Double-sided surfaces
+flip the shading normal for back faces. Normal mapping uses the canonical
+tangent basis; surfaces without compatible tangent data are not accepted by
+the deferred path when a normal texture is enabled.
 
 Alternative rejected: four full-resolution RGBA16F attachments. It wastes
 bandwidth and would make the current deferred baseline unrepresentative.
@@ -147,6 +159,13 @@ Directional lights and screen-filling local lights enter the global
 large-contribution list. If a cell exceeds 256 references or the global index
 budget is exhausted, affected lights enter the same global list so no light is
 silently dropped. This preserves correctness at increased shading cost.
+
+If the bounded global index storage itself cannot represent another
+assignment, the renderer switches that view to the unclustered correctness
+fallback. The fallback evaluates every visible supported light for each shaded
+surface, reports the overflow count, and remains in use until the light and
+cluster set fits again. Overflow can therefore reduce performance, but it
+cannot drop lighting or make the result depend on update order.
 
 Alternative rejected: dropping overflow lights or deferring correctness to a
 later frame. The result would depend on camera and update order and fail the

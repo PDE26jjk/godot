@@ -47,6 +47,18 @@
 
 namespace {
 
+int8_t quantize_snorm(float p_value) {
+	return int8_t(CLAMP(int(Math::round(CLAMP(p_value, -1.0f, 1.0f) * 127.0f)),
+			-127, 127));
+}
+
+uint32_t pack_snorm4(float p_x, float p_y, float p_z, float p_w) {
+	return uint32_t(uint8_t(quantize_snorm(p_x))) |
+			(uint32_t(uint8_t(quantize_snorm(p_y))) << 8) |
+			(uint32_t(uint8_t(quantize_snorm(p_z))) << 16) |
+			(uint32_t(uint8_t(quantize_snorm(p_w))) << 24);
+}
+
 const char *INSTANCE_INDEX_VERTEX_SHADER = R"(
 #version 450
 
@@ -576,7 +588,16 @@ Dictionary BatchingFeasibilitySpike::_measure_cpu_conversion(const Vector<RID> &
 			if (unsupported_reason.is_empty()) {
 				const Vector<Vector3> positions = arrays[RSE::ARRAY_VERTEX];
 				const Vector<Vector2> uvs = arrays[RSE::ARRAY_TEX_UV];
-				const uint64_t destination_size = uint64_t(surface.vertex_count) * (sizeof(float) * 5) +
+				const Vector<Vector3> normals = arrays.size() > RSE::ARRAY_NORMAL &&
+								arrays[RSE::ARRAY_NORMAL].get_type() != Variant::NIL
+						? Vector<Vector3>(arrays[RSE::ARRAY_NORMAL])
+						: Vector<Vector3>();
+				const Vector<float> tangents = arrays.size() > RSE::ARRAY_TANGENT &&
+								arrays[RSE::ARRAY_TANGENT].get_type() != Variant::NIL
+						? Vector<float>(arrays[RSE::ARRAY_TANGENT])
+						: Vector<float>();
+				const uint64_t destination_size =
+						uint64_t(surface.vertex_count) * GPUBatching::CANONICAL_VERTEX_STRIDE +
 						uint64_t(surface.index_count) * sizeof(uint32_t);
 
 				const uint64_t interleave_start = OS::get_singleton()->get_ticks_usec();
@@ -584,15 +605,40 @@ Dictionary BatchingFeasibilitySpike::_measure_cpu_conversion(const Vector<RID> &
 				canonical.resize(destination_size);
 				uint8_t *destination = canonical.ptrw();
 				for (uint32_t vertex = 0; vertex < surface.vertex_count; vertex++) {
-					float *vertex_data = reinterpret_cast<float *>(destination + uint64_t(vertex) * sizeof(float) * 5);
-					vertex_data[0] = positions[vertex].x;
-					vertex_data[1] = positions[vertex].y;
-					vertex_data[2] = positions[vertex].z;
-					vertex_data[3] = uvs[vertex].x;
-					vertex_data[4] = uvs[vertex].y;
+					uint8_t *vertex_base = destination +
+							uint64_t(vertex) * GPUBatching::CANONICAL_VERTEX_STRIDE;
+					float *position_data = reinterpret_cast<float *>(vertex_base);
+					position_data[0] = positions[vertex].x;
+					position_data[1] = positions[vertex].y;
+					position_data[2] = positions[vertex].z;
+					const Vector3 normal = normals.size() > int(vertex)
+							? normals[vertex].normalized()
+							: Vector3(0.0f, 1.0f, 0.0f);
+					const uint32_t normal_bits =
+							pack_snorm4(normal.x, normal.y, normal.z, 0.0f);
+					memcpy(vertex_base + 12, &normal_bits, sizeof(normal_bits));
+					uint32_t tangent_bits = pack_snorm4(1.0f, 0.0f, 0.0f, 1.0f);
+					if (tangents.size() >= int((vertex + 1) * 4)) {
+						const uint32_t tangent_offset = vertex * 4;
+						Vector3 tangent(tangents[tangent_offset],
+								tangents[tangent_offset + 1],
+								tangents[tangent_offset + 2]);
+						if (!tangent.is_zero_approx()) {
+							tangent.normalize();
+						}
+						tangent_bits = pack_snorm4(
+								tangent.x, tangent.y, tangent.z,
+								tangents[tangent_offset + 3]);
+					}
+					memcpy(vertex_base + 16, &tangent_bits, sizeof(tangent_bits));
+					float *uv_data = reinterpret_cast<float *>(vertex_base + 20);
+					uv_data[0] = uvs[vertex].x;
+					uv_data[1] = uvs[vertex].y;
+					memset(vertex_base + 28, 0, sizeof(uint32_t));
 				}
 
-				uint8_t *index_destination = destination + uint64_t(surface.vertex_count) * sizeof(float) * 5;
+				uint8_t *index_destination = destination +
+						uint64_t(surface.vertex_count) * GPUBatching::CANONICAL_VERTEX_STRIDE;
 				const int source_index_size = surface.index_data.size() / surface.index_count;
 				for (uint32_t index = 0; index < surface.index_count; index++) {
 					uint32_t value = 0;

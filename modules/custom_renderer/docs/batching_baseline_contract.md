@@ -60,8 +60,8 @@ The custom renderer sees 1977 surfaces. All 1977 are triangle surfaces using
 | `0x800001c37` | 2 |
 | `0x800001017` | 1 |
 
-All surfaces contain position, UV1 and indices. No visible surface uses
-compressed attributes. LOD presence is:
+All surfaces contain position, normal, tangent, UV1, and indices. No visible
+surface uses compressed attributes. LOD presence is:
 
 | LOD count | Surfaces |
 |---|---:|
@@ -103,18 +103,20 @@ surfaces remain on the direct path.
 
 ## Frozen GPU ABI
 
-`gpu_batching_abi.h` is version 1 and includes only `<cstddef>` and
+`gpu_batching_abi.h` is version 2 and includes only `<cstddef>` and
 `<cstdint>`. It has no Forward+, Deferred, GI, strategy or rendering-server
 headers.
 
 | Structure | Size | Alignment |
 |---|---:|---:|
 | `InstanceRecord` | 64 | 16 |
-| `MaterialRecord` | 32 | 16 |
+| `MaterialRecord` | 64 | 16 |
 | `GeometryRange` | 16 | 16 |
 | `IndirectIndexedCommand` | 20 | 4 |
 
 Compile-time assertions freeze every size, alignment and key field offset.
+Canonical vertex layout version 2 uses a 32-byte stride containing position,
+packed normal, packed tangent with handedness, and UV1.
 The spike runner also rejects unexpected ABI summaries and rejects any new
 header dependency outside the two C++ standard headers.
 

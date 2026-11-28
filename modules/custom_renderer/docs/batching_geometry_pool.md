@@ -8,16 +8,22 @@ worker threads, while pending surfaces continue through the direct path.
 
 ```text
 float32 POSITION
+int8x4  NORMAL
+int8x4  TANGENT_AND_HANDEDNESS
 float32 UV1
+uint8x4 PADDING
 uint32 indices
 ```
 
-Vertex stride is 20 bytes. Index buffers always use 32-bit indices.
+Vertex stride is 32 bytes. Normal and tangent basis vectors use signed
+normalized 8-bit components. Index buffers always use 32-bit indices.
 
 Mesh storage retains a copy-on-write CPU snapshot of each source surface. This
 avoids the synchronous GPU readback and full-frame stall previously caused by
-`mesh_get_surface()`. Worker tasks decode positions and UV1 and rebase LOD0
-indices before the render thread uploads the completed range.
+`mesh_get_surface()`. Worker tasks decode positions, normals, tangents, and
+UV1 and rebase LOD0 indices before the render thread uploads the completed
+range. A normal-mapped surface without compatible tangent data remains on the
+forward or direct path.
 
 ## Page Allocation
 

@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "status": "success",
-  "timestamp": "2026-11-25T14:50:11.276Z",
+  "timestamp": "2026-11-27T17:06:51.661Z",
   "backend": {
     "graphics_api": "Vulkan",
     "graphics_api_version": "1.4.357",
@@ -21,8 +21,8 @@
     "instance_record_alignment": 16,
     "instance_record_size": 64,
     "material_record_alignment": 16,
-    "material_record_size": 32,
-    "version": 1,
+    "material_record_size": 64,
+    "version": 2,
     "strategy_independent": true,
     "header_dependencies": [
       "<cstddef>",
@@ -47,27 +47,27 @@
     "converted_vertices": 774744,
     "converted_indices": 2991768,
     "source_bytes": 34011024,
-    "destination_bytes": 27461952,
+    "destination_bytes": 36758880,
     "lod_index_bytes": 5190108,
     "source_readback_usec": {
-      "min": 1298436,
-      "median": 1319153,
-      "max": 1344604
+      "min": 1678,
+      "median": 1885,
+      "max": 1886
     },
     "decode_usec": {
-      "min": 200705,
-      "median": 201575,
-      "max": 206335
+      "min": 183509,
+      "median": 184517,
+      "max": 190204
     },
     "interleave_usec": {
-      "min": 32144,
-      "median": 32188,
-      "max": 32875
+      "min": 33018,
+      "median": 33021,
+      "max": 35073
     },
     "total_usec": {
-      "min": 1568606,
-      "median": 1597189,
-      "max": 1614600
+      "min": 484659,
+      "median": 491856,
+      "max": 494362
     }
   },
   "synthetic_compressed_conversion": {
@@ -77,26 +77,26 @@
     "converted_vertices": 16384,
     "converted_indices": 96774,
     "source_bytes": 390156,
-    "destination_bytes": 714776,
+    "destination_bytes": 911384,
     "source_readback_usec": {
-      "min": 652,
-      "median": 769,
-      "max": 770
+      "min": 1,
+      "median": 1,
+      "max": 2
     },
     "decode_usec": {
-      "min": 1061,
-      "median": 1076,
-      "max": 1108
+      "min": 977,
+      "median": 983,
+      "max": 997
     },
     "interleave_usec": {
-      "min": 735,
-      "median": 929,
-      "max": 945
+      "min": 957,
+      "median": 963,
+      "max": 963
     },
     "total_usec": {
-      "min": 2592,
-      "median": 2736,
-      "max": 2803
+      "min": 3581,
+      "median": 3671,
+      "max": 3864
     }
   },
   "surface_inventory": {
@@ -138,15 +138,15 @@
     "material_page_budget_bytes": 536870912,
     "material_page_budget_fits": true,
     "material_page_entries": 62,
-    "material_page_group_sizes": {
-      "130|type1:2048x2048x1:12mips:1layers|custom_anisotropic_repeat": 117441072,
-      "136|type1:16x16x1:5mips:1layers|custom_anisotropic_repeat": 6256,
-      "136|type1:2048x2048x1:12mips:1layers|custom_anisotropic_repeat": 16777296
-    },
     "material_page_group_entry_counts": {
       "130|type1:2048x2048x1:12mips:1layers|custom_anisotropic_repeat": 42,
       "136|type1:16x16x1:5mips:1layers|custom_anisotropic_repeat": 17,
       "136|type1:2048x2048x1:12mips:1layers|custom_anisotropic_repeat": 3
+    },
+    "material_page_group_sizes": {
+      "130|type1:2048x2048x1:12mips:1layers|custom_anisotropic_repeat": 117441072,
+      "136|type1:16x16x1:5mips:1layers|custom_anisotropic_repeat": 6256,
+      "136|type1:2048x2048x1:12mips:1layers|custom_anisotropic_repeat": 16777296
     },
     "material_page_groups": 3,
     "missing_material_count": 0,
@@ -178,5 +178,10 @@
       "0x800001037": 1974,
       "0x800001c37": 2
     }
-  }
+  },
+  "artifacts": [
+    "R:\\git\\godot_projects\\orthographic-1\\renders\\benchmarks\\batching_feasibility_spike_run_01.json",
+    "R:\\git\\godot_projects\\orthographic-1\\renders\\benchmarks\\batching_feasibility_spike_run_02.json",
+    "R:\\git\\godot_projects\\orthographic-1\\renders\\benchmarks\\batching_feasibility_spike_run_03.json"
+  ]
 }

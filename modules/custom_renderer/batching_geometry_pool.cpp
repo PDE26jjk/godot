@@ -44,6 +44,20 @@ uint32_t align_up(uint32_t p_value, uint32_t p_alignment) {
 	return ((p_value + p_alignment - 1) / p_alignment) * p_alignment;
 }
 
+int8_t quantize_snorm(float p_value) {
+	const float clamped = CLAMP(p_value, -1.0f, 1.0f);
+	const int rounded = int(Math::round(clamped * 127.0f));
+	return int8_t(CLAMP(rounded, -127, 127));
+}
+
+uint32_t pack_snorm4(float p_x, float p_y, float p_z, float p_w) {
+	const uint32_t x = uint32_t(uint8_t(quantize_snorm(p_x)));
+	const uint32_t y = uint32_t(uint8_t(quantize_snorm(p_y)));
+	const uint32_t z = uint32_t(uint8_t(quantize_snorm(p_z)));
+	const uint32_t w = uint32_t(uint8_t(quantize_snorm(p_w)));
+	return x | (y << 8) | (z << 16) | (w << 24);
+}
+
 uint32_t next_power_of_two(uint32_t p_value) {
 	uint32_t result = 1;
 	while (result < p_value) {
@@ -132,6 +146,14 @@ void BatchingGeometryPool::ConversionJob::run(void *p_userdata) {
 
 	const Vector<Vector3> positions = arrays[RSE::ARRAY_VERTEX];
 	const Vector<Vector2> uvs = arrays[RSE::ARRAY_TEX_UV];
+	const Vector<Vector3> normals = arrays.size() > RSE::ARRAY_NORMAL &&
+					arrays[RSE::ARRAY_NORMAL].get_type() != Variant::NIL
+			? Vector<Vector3>(arrays[RSE::ARRAY_NORMAL])
+			: Vector<Vector3>();
+	const Vector<float> tangents = arrays.size() > RSE::ARRAY_TANGENT &&
+					arrays[RSE::ARRAY_TANGENT].get_type() != Variant::NIL
+			? Vector<float>(arrays[RSE::ARRAY_TANGENT])
+			: Vector<float>();
 	if (positions.size() < int(job->vertex_count) || uvs.size() < int(job->vertex_count) ||
 			(!job->synthesize_indices &&
 					job->surface_data.index_data.size() <
@@ -144,12 +166,35 @@ void BatchingGeometryPool::ConversionJob::run(void *p_userdata) {
 	job->canonical_vertices.resize(job->vertex_count * VERTEX_STRIDE);
 	uint8_t *vertex_destination = job->canonical_vertices.ptrw();
 	for (uint32_t vertex = 0; vertex < job->vertex_count; vertex++) {
-		float *vertex_data = reinterpret_cast<float *>(vertex_destination + vertex * VERTEX_STRIDE);
-		vertex_data[0] = positions[vertex].x;
-		vertex_data[1] = positions[vertex].y;
-		vertex_data[2] = positions[vertex].z;
-		vertex_data[3] = uvs[vertex].x;
-		vertex_data[4] = uvs[vertex].y;
+		uint8_t *vertex_base = vertex_destination + vertex * VERTEX_STRIDE;
+		float *position_data = reinterpret_cast<float *>(vertex_base);
+		position_data[0] = positions[vertex].x;
+		position_data[1] = positions[vertex].y;
+		position_data[2] = positions[vertex].z;
+
+		const Vector3 normal = normals.size() > int(vertex)
+				? normals[vertex].normalized()
+				: Vector3(0.0f, 1.0f, 0.0f);
+		const uint32_t normal_bits = pack_snorm4(normal.x, normal.y, normal.z, 0.0f);
+		memcpy(vertex_base + 12, &normal_bits, sizeof(normal_bits));
+
+		uint32_t tangent_bits = pack_snorm4(1.0f, 0.0f, 0.0f, 1.0f);
+		if (tangents.size() >= int((vertex + 1) * 4)) {
+			const uint32_t tangent_offset = vertex * 4;
+			Vector3 tangent(tangents[tangent_offset], tangents[tangent_offset + 1],
+					tangents[tangent_offset + 2]);
+			if (!tangent.is_zero_approx()) {
+				tangent.normalize();
+			}
+			tangent_bits = pack_snorm4(
+					tangent.x, tangent.y, tangent.z, tangents[tangent_offset + 3]);
+		}
+		memcpy(vertex_base + 16, &tangent_bits, sizeof(tangent_bits));
+
+		float *uv_data = reinterpret_cast<float *>(vertex_base + 20);
+		uv_data[0] = uvs[vertex].x;
+		uv_data[1] = uvs[vertex].y;
+		memset(vertex_base + 28, 0, sizeof(uint32_t));
 	}
 
 	job->canonical_indices.resize(job->index_count * sizeof(uint32_t));
@@ -206,16 +251,34 @@ uint32_t BatchingGeometryPool::_create_page(uint32_t p_vertex_bytes, uint32_t p_
 	position.stride = VERTEX_STRIDE;
 	position.frequency = RenderingDevice::VERTEX_FREQUENCY_VERTEX;
 
+	RenderingDevice::VertexAttribute normal;
+	normal.binding = 0;
+	normal.location = 1;
+	normal.offset = 12;
+	normal.format = RenderingDevice::DATA_FORMAT_R8G8B8A8_SNORM;
+	normal.stride = VERTEX_STRIDE;
+	normal.frequency = RenderingDevice::VERTEX_FREQUENCY_VERTEX;
+
+	RenderingDevice::VertexAttribute tangent;
+	tangent.binding = 0;
+	tangent.location = 2;
+	tangent.offset = 16;
+	tangent.format = RenderingDevice::DATA_FORMAT_R8G8B8A8_SNORM;
+	tangent.stride = VERTEX_STRIDE;
+	tangent.frequency = RenderingDevice::VERTEX_FREQUENCY_VERTEX;
+
 	RenderingDevice::VertexAttribute uv;
 	uv.binding = 0;
 	uv.location = 4;
-	uv.offset = sizeof(float) * 3;
+	uv.offset = 20;
 	uv.format = RenderingDevice::DATA_FORMAT_R32G32_SFLOAT;
 	uv.stride = VERTEX_STRIDE;
 	uv.frequency = RenderingDevice::VERTEX_FREQUENCY_VERTEX;
 
 	Vector<RenderingDevice::VertexAttribute> attributes;
 	attributes.push_back(position);
+	attributes.push_back(normal);
+	attributes.push_back(tangent);
 	attributes.push_back(uv);
 	if (canonical_vertex_format == UINT64_MAX) {
 		canonical_vertex_format = rd->vertex_format_create(attributes);
@@ -796,7 +859,7 @@ bool BatchingGeometryPool::run_self_test(String &r_error) {
 		pool.release();
 		return false;
 	}
-	if (!pool._allocate_in_page(page0, 80, 20, vertex_offset, index_offset) ||
+	if (!pool._allocate_in_page(page0, VERTEX_STRIDE * 4, 20, vertex_offset, index_offset) ||
 			vertex_offset != 0 || index_offset != 0) {
 		r_error = "Unable to allocate the first geometry range.";
 		pool.release();
@@ -809,19 +872,19 @@ bool BatchingGeometryPool::run_self_test(String &r_error) {
 	first.range.first_index = index_offset / sizeof(uint32_t);
 	first.range.index_count = 5;
 
-	if (!pool._allocate_in_page(page0, 176, 44, vertex_offset, index_offset)) {
+	if (!pool._allocate_in_page(page0, VERTEX_STRIDE * 4, 44, vertex_offset, index_offset)) {
 		r_error = "Unable to fill the first geometry page.";
 		pool.release();
 		return false;
 	}
 	pool._release_range(first, pool.current_frame + GPUBatching::Budgets::FRAMES_IN_FLIGHT, RID(), false);
-	if (pool._allocate_in_page(page0, 80, 20, vertex_offset, index_offset)) {
+	if (pool._allocate_in_page(page0, VERTEX_STRIDE * 4, 20, vertex_offset, index_offset)) {
 		r_error = "Released geometry range was reused before GPU completion.";
 		pool.release();
 		return false;
 	}
 	pool.current_frame += GPUBatching::Budgets::FRAMES_IN_FLIGHT;
-	if (!pool._allocate_in_page(page0, 80, 20, vertex_offset, index_offset) ||
+	if (!pool._allocate_in_page(page0, VERTEX_STRIDE * 4, 20, vertex_offset, index_offset) ||
 			vertex_offset != 0 || index_offset != 0) {
 		r_error = "Released geometry range was not reused after GPU completion.";
 		pool.release();
@@ -852,6 +915,17 @@ bool BatchingGeometryPool::run_self_test(String &r_error) {
 	uvs.push_back(Vector2(1, 0));
 	uvs.push_back(Vector2(0, 1));
 	uvs.push_back(Vector2(1, 1));
+	PackedVector3Array normals;
+	for (int vertex = 0; vertex < positions.size(); vertex++) {
+		normals.push_back(Vector3(0, 0, 1));
+	}
+	PackedFloat32Array tangents;
+	for (int vertex = 0; vertex < positions.size(); vertex++) {
+		tangents.push_back(1.0f);
+		tangents.push_back(0.0f);
+		tangents.push_back(0.0f);
+		tangents.push_back(1.0f);
+	}
 	Vector<int> indices;
 	indices.push_back(0);
 	indices.push_back(1);
@@ -862,10 +936,13 @@ bool BatchingGeometryPool::run_self_test(String &r_error) {
 	Array arrays;
 	arrays.resize(RSE::ARRAY_MAX);
 	arrays[RSE::ARRAY_VERTEX] = positions;
+	arrays[RSE::ARRAY_NORMAL] = normals;
+	arrays[RSE::ARRAY_TANGENT] = tangents;
 	arrays[RSE::ARRAY_TEX_UV] = uvs;
 	arrays[RSE::ARRAY_INDEX] = indices;
 	const RID synthetic_mesh = rendering_server->mesh_create();
 	rendering_server->mesh_add_surface_from_arrays(synthetic_mesh, RSE::PRIMITIVE_TRIANGLES, arrays);
+	bool conversion_attributes_valid = true;
 	auto wait_for_conversions = [&]() {
 		WorkerThreadPool *worker_thread_pool = WorkerThreadPool::get_singleton();
 		Vector<SurfaceKey> completed_jobs;
@@ -880,6 +957,22 @@ bool BatchingGeometryPool::run_self_test(String &r_error) {
 			ConversionJob *job = job_entry->value;
 			if (worker_thread_pool) {
 				worker_thread_pool->wait_for_task_completion(job->task_id);
+			}
+			if (!job->success ||
+					job->canonical_vertices.size() < int(VERTEX_STRIDE)) {
+				conversion_attributes_valid = false;
+			} else {
+				const uint8_t *vertex = job->canonical_vertices.ptr();
+				const float *position = reinterpret_cast<const float *>(vertex);
+				const uint32_t normal_bits = pack_snorm4(0.0f, 0.0f, 1.0f, 0.0f);
+				const uint32_t tangent_bits = pack_snorm4(1.0f, 0.0f, 0.0f, 1.0f);
+				const float *uv = reinterpret_cast<const float *>(vertex + 20);
+				conversion_attributes_valid = conversion_attributes_valid &&
+						position[0] == 0.0f && position[1] == 0.0f &&
+						position[2] == 0.0f &&
+						memcmp(vertex + 12, &normal_bits, sizeof(normal_bits)) == 0 &&
+						memcmp(vertex + 16, &tangent_bits, sizeof(tangent_bits)) == 0 &&
+						uv[0] == 0.0f && uv[1] == 0.0f;
 			}
 			pool._finalize_conversion(job);
 			pool.conversion_jobs.remove(job_entry);
@@ -897,6 +990,12 @@ bool BatchingGeometryPool::run_self_test(String &r_error) {
 		return false;
 	}
 	wait_for_conversions();
+	if (!conversion_attributes_valid) {
+		r_error = "Canonical conversion did not preserve position, normal, tangent, or UV1.";
+		rendering_server->free_rid(synthetic_mesh);
+		pool.release();
+		return false;
+	}
 	if (!pool.ensure_surface(synthetic_mesh, 0, first_use, reason)) {
 		r_error = vformat(
 				"Asynchronous geometry conversion did not complete: %s pending=%d completed=%d failed=%d",
@@ -1001,6 +1100,48 @@ bool BatchingGeometryPool::run_self_test(String &r_error) {
 		return false;
 	}
 	rendering_server->free_rid(nonindexed_mesh);
+
+	RID compressed_mesh = rendering_server->mesh_create();
+	rendering_server->mesh_add_surface_from_arrays(
+			compressed_mesh,
+			RSE::PRIMITIVE_TRIANGLES,
+			arrays,
+			Array(),
+			Dictionary(),
+			RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES);
+	RendererRD::MeshStorage *compressed_mesh_storage =
+			RendererRD::MeshStorage::get_singleton();
+	void *compressed_surface = compressed_mesh_storage->mesh_get_surface(
+			compressed_mesh, uint32_t(0));
+	const uint64_t compressed_format = compressed_mesh_storage->mesh_surface_get_format(
+			compressed_surface);
+	if ((compressed_format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) == 0) {
+		r_error = "Synthetic surface was not compressed.";
+		rendering_server->free_rid(compressed_mesh);
+		rendering_server->free_rid(synthetic_mesh);
+		pool.release();
+		return false;
+	}
+	Allocation compressed_allocation;
+	if (pool.ensure_surface(
+				compressed_mesh, 0, compressed_allocation, reason) ||
+			reason != "geometry_pending") {
+		r_error = "Compressed geometry conversion was not queued.";
+		rendering_server->free_rid(compressed_mesh);
+		rendering_server->free_rid(synthetic_mesh);
+		pool.release();
+		return false;
+	}
+	wait_for_conversions();
+	if (!pool.ensure_surface(
+				compressed_mesh, 0, compressed_allocation, reason)) {
+		r_error = "Compressed geometry did not convert into the canonical layout.";
+		rendering_server->free_rid(compressed_mesh);
+		rendering_server->free_rid(synthetic_mesh);
+		pool.release();
+		return false;
+	}
+	rendering_server->free_rid(compressed_mesh);
 
 	Array unsupported_arrays;
 	unsupported_arrays.resize(RSE::ARRAY_MAX);

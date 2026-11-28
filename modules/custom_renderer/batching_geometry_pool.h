@@ -42,7 +42,8 @@
 class BatchingGeometryPool {
 public:
 	static constexpr uint32_t INVALID_PAGE = UINT32_MAX;
-	static constexpr uint32_t VERTEX_STRIDE = sizeof(float) * 5;
+	static constexpr uint32_t VERTEX_STRIDE = GPUBatching::CANONICAL_VERTEX_STRIDE;
+	static constexpr uint32_t VERTEX_LAYOUT_VERSION = 2;
 
 	struct Allocation {
 		uint32_t page = INVALID_PAGE;

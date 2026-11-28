@@ -102,6 +102,8 @@ identify Forward+.
 
 - `docs/dynamic_shader_batching.md`: current lower-layer batching design and
   backend constraints.
+- `docs/clustered_deferred_lighting.md`: implemented deferred surface and
+  lighting slice, fallback behavior, and remaining clustered-lighting work.
 - `docs/pipeline_identity_cache.md`: versioned identity, scoped cache,
   off-draw-list creation and device-cache behavior.
 - `docs/batching_feasibility_spikes.md`: Vulkan instance-index, indirect

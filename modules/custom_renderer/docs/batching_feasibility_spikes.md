@@ -32,22 +32,22 @@ index. No Vulkan device-feature change is required.
 ## CPU Geometry Conversion
 
 The Bistro scene contains 1114 unique meshes and 1977 visible surfaces. All
-surfaces
-support LOD0 `POSITION + UV1` with indices. Contrary to the earlier format
-assumption, none of the loaded Bistro surfaces use compressed attributes.
+surfaces support LOD0 position, normal, tangent, UV1, and indices in the
+version 2 canonical layout. None of the loaded Bistro surfaces use compressed
+attributes.
 
 Median measured costs across three runs:
 
 | Measurement | Result |
 |---|---:|
 | Source GPU buffers | 34,011,024 bytes |
-| Canonical destination | 27,461,952 bytes |
+| Canonical destination | 36,758,880 bytes |
 | Converted vertices | 774,744 |
 | Converted indices | 2,991,768 |
-| GPU-to-CPU readback | 1,319.153 ms |
-| Compressed-data decode | 201.575 ms |
-| Interleaved canonical write | 32.188 ms |
-| Total conversion | 1,597.189 ms |
+| GPU-to-CPU readback | 1.885 ms |
+| Compressed-data decode | 184.517 ms |
+| Interleaved canonical write | 33.021 ms |
+| Total conversion | 491.856 ms |
 
 The actual scene conversion therefore comes from GPU-resident source buffers,
 not a compressed-source path. To validate that path separately, the spike also
@@ -56,20 +56,20 @@ creates a synthetic 128 by 128 compressed grid:
 | Measurement | Result |
 |---|---:|
 | Compressed source | 390,156 bytes |
-| Canonical destination | 714,776 bytes |
+| Canonical destination | 911,384 bytes |
 | Converted vertices | 16,384 |
 | Converted indices | 96,774 |
-| GPU-to-CPU readback | 0.769 ms |
-| Compressed-data decode | 1.076 ms |
-| Interleaved canonical write | 0.929 ms |
-| Total conversion | 2.736 ms |
+| GPU-to-CPU readback | 0.001 ms |
+| Compressed-data decode | 0.983 ms |
+| Interleaved canonical write | 0.963 ms |
+| Total conversion | 3.671 ms |
 
 The Bistro result is dominated by synchronous per-mesh readback. CPU conversion
 remains the supported first-milestone path because it runs only during explicit
 geometry residency, does not add per-frame cost, and provides the canonical
 layout needed to validate the batching ABI.
 
-The trade-off is a qualified acceptance decision. A 1.60-second residency cost is
+The trade-off is a qualified acceptance decision. A 0.49-second residency cost is
 acceptable for the current acceptance scene, but it is not a general startup
 budget. A GPU conversion prototype becomes required if a supported scene needs
 less than 500 ms residency time or if the synchronous readback grows

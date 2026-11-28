@@ -3,7 +3,7 @@
 - [ ] 1.1 Capture a controlled Forward+ reference with directional CSM, fixed
   point, spot, and directional illumination on the orthographic Bistro scene;
   verify image and stage references are retained outside the repository
-- [ ] 1.2 Inventory actual `texture_normal`, roughness, metallic, AO, emission,
+- [x] 1.2 Inventory actual `texture_normal`, roughness, metallic, AO, emission,
   UV transform, alpha-scissor, cull mode, tangent, compression, and vertex
   layout usage instead of relying only on `normal_enabled`; verify counts are
   reproducible
@@ -25,22 +25,22 @@
 
 ## 2. Geometry Input Expansion
 
-- [ ] 2.1 Define canonical vertex layout version 2 with position, normal,
+- [x] 2.1 Define canonical vertex layout version 2 with position, normal,
   tangent handedness, and UV1; verify expected 24-to-32-byte packing, sizes,
   alignments, and shader offsets
-- [ ] 2.2 Extend source-surface snapshots and conversion jobs to retain normal,
+- [x] 2.2 Extend source-surface snapshots and conversion jobs to retain normal,
   tangent, and the selected source layout alongside position and UV1; verify
   the worker conversion output against source values
-- [ ] 2.3 Add compressed and uncompressed source-layout conversion paths;
+- [x] 2.3 Add compressed and uncompressed source-layout conversion paths;
   verify supported compressed attributes decode correctly and unsupported
   layouts route to fallback
-- [ ] 2.4 Update geometry pages, index ranges, vertex formats, pipeline
+- [x] 2.4 Update geometry pages, index ranges, vertex formats, pipeline
   identity, and ABI versions for the new layout; verify large pages and ranges
   remain valid after reload
-- [ ] 2.5 Add explicit missing-tangent and incompatible-tangent-space
+- [x] 2.5 Add explicit missing-tangent and incompatible-tangent-space
   classification; verify those surfaces do not receive deferred normal mapping
   and instead use the documented fallback
-- [ ] 2.6 Extend revision and stale-job checks for the new vertex attributes;
+- [x] 2.6 Extend revision and stale-job checks for the new vertex attributes;
   verify old conversion jobs cannot overwrite upgraded surface data
 
 ## 3. Material and Texture Expansion
@@ -75,7 +75,7 @@
   do not write surface data and masked edges match the reference tolerance
 - [ ] 4.4 Correct shading normals for double-sided surfaces and verify tangent
   space against the reference on mirrored and curved geometry
-- [ ] 4.5 Route transparent, unsupported-material, blend-shape, unsupported
+- [x] 4.5 Route transparent, unsupported-material, blend-shape, unsupported
   skinned, and incompatible-tangent surfaces to the lit forward or direct
   fallback; verify no invalid deferred surface is sampled
 - [ ] 4.6 Define the surface-description consumer boundary so future
