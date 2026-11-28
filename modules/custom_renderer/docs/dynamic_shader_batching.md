@@ -165,7 +165,8 @@ The current custom path uses one fixed anisotropic repeat sampler class for all
 textured materials. The scene resource probe reports 66 material resources and
 63 textures when all scene nodes are included.
 
-Material pages are bounded by a 512 MiB budget and 16 pages. Diagnostics report
+Material pages are bounded by a 1536 MiB source-plus-page aggregate budget,
+four channel sub-budgets, and 16 pages. Diagnostics report
 source texture memory, allocated page memory, duplicate residency and rejected
 textures. Incompatible or over-budget materials use the direct path rather than
 sampling the wrong layer.

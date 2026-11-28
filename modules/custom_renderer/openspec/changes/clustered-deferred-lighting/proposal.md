@@ -34,6 +34,9 @@ existing batching input cannot produce a representative PBR deferred surface.
   culling.
 - Exclude GI, lightmaps, SDFGI, VoxelGI, and offline lighting caches.
 - Leave rectangular area lights on an explicit unsupported or fallback path.
+- Defer texture streaming, per-channel unique-texture memory inventory, and
+  demand-sized material-page allocation to a follow-up change; the current
+  change documents these gaps without treating them as completion criteria.
 
 ## Capabilities
 

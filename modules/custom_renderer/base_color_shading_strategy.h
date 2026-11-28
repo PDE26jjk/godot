@@ -35,16 +35,20 @@
 #include "batching_geometry_pool.h"
 #include "batching_material_pages.h"
 #include "clustered_deferred_contracts.h"
+#include "clustered_light_builder.h"
 #include "custom_pipeline_cache.h"
 #include "custom_shading_strategy.h"
 
 class CustomGeometryInstance;
 
 class BaseColorShadingStrategy : public CustomShadingStrategy {
+	static constexpr uint32_t SAMPLER_CLASS_COUNT = 12;
+
 	enum ShaderMode {
 		SHADER_MODE_DIRECT,
 		SHADER_MODE_PAGE,
 		SHADER_MODE_BATCH,
+		SHADER_MODE_FORWARD_PBR,
 	};
 
 	struct PipelineBucketKey {
@@ -53,13 +57,15 @@ class BaseColorShadingStrategy : public CustomShadingStrategy {
 		bool transparent = false;
 		ShaderMode shader_mode = SHADER_MODE_DIRECT;
 		RD::PolygonCullMode cull_mode = RD::POLYGON_CULL_DISABLED;
+		uint32_t blend_mode = 0;
 
 		bool operator==(const PipelineBucketKey &p_other) const {
 			return vertex_format == p_other.vertex_format &&
 					primitive == p_other.primitive &&
 					transparent == p_other.transparent &&
 					shader_mode == p_other.shader_mode &&
-					cull_mode == p_other.cull_mode;
+					cull_mode == p_other.cull_mode &&
+					blend_mode == p_other.blend_mode;
 		}
 
 		static uint32_t hash(const PipelineBucketKey &p_key) {
@@ -68,6 +74,7 @@ class BaseColorShadingStrategy : public CustomShadingStrategy {
 			hash ^= uint64_t(p_key.transparent) << 32;
 			hash ^= uint64_t(p_key.shader_mode) << 33;
 			hash ^= uint64_t(p_key.cull_mode) << 34;
+			hash ^= uint64_t(p_key.blend_mode) << 35;
 			hash ^= hash >> 33;
 			return uint32_t(hash);
 		}
@@ -93,11 +100,15 @@ class BaseColorShadingStrategy : public CustomShadingStrategy {
 		uint32_t vertex_count = 0;
 		uint32_t sampler_class = 5;
 		uint32_t material_flags = 0;
+		uint32_t blend_mode = 0;
+		Vector2 uv1_scale = Vector2(1.0f, 1.0f);
+		Vector2 uv1_offset;
 		float depth = 0.0f;
 		bool transparent = false;
 		bool pooled_geometry = false;
 		bool page_rendering = false;
 		bool deferred_eligible = false;
+		bool forward_pbr_eligible = false;
 		uint32_t geometry_page = UINT32_MAX;
 		GPUBatching::GeometryRange geometry_range;
 		uint32_t pass_index = 0;
@@ -180,42 +191,15 @@ class BaseColorShadingStrategy : public CustomShadingStrategy {
 		}
 	};
 
-	struct DeferredTextureUniformSetKey {
-		RID albedo;
-		RID normal;
-		RID roughness;
-		RID metallic;
-		RID emission;
-		RID ao;
-		uint32_t frame_slot = 0;
-
-		bool operator==(const DeferredTextureUniformSetKey &p_other) const {
-			return albedo == p_other.albedo &&
-					normal == p_other.normal &&
-					roughness == p_other.roughness &&
-					metallic == p_other.metallic &&
-					emission == p_other.emission &&
-					ao == p_other.ao &&
-					frame_slot == p_other.frame_slot;
-		}
-
-		static uint32_t hash(const DeferredTextureUniformSetKey &p_key) {
-			uint64_t hash = p_key.albedo.get_id();
-			hash ^= p_key.normal.get_id() * 0x9E3779B97F4A7C15ULL;
-			hash ^= p_key.roughness.get_id() * 0xC2B2AE3D27D4EB4FULL;
-			hash ^= p_key.metallic.get_id() * 0x165667B19E3779F9ULL;
-			hash ^= p_key.emission.get_id() * 0xD6E8FEB86659FD93ULL;
-			hash ^= p_key.ao.get_id() * 0xA24BAED4963EE407ULL;
-			hash ^= uint64_t(p_key.frame_slot) << 48;
-			hash ^= hash >> 33;
-			return uint32_t(hash);
-		}
-	};
-
 	struct MaterialResolution {
 		Color albedo;
 		Color emission;
 		BatchingMaterialPagePool::Placement page;
+		BatchingMaterialPagePool::Placement normal_page;
+		BatchingMaterialPagePool::Placement roughness_page;
+		BatchingMaterialPagePool::Placement metallic_page;
+		BatchingMaterialPagePool::Placement ao_page;
+		BatchingMaterialPagePool::Placement emission_page;
 		RID texture;
 		RID normal_texture;
 		RID roughness_texture;
@@ -228,6 +212,9 @@ class BaseColorShadingStrategy : public CustomShadingStrategy {
 		uint64_t metallic_revision = 0;
 		uint64_t emission_revision = 0;
 		uint64_t ao_revision = 0;
+		uint64_t material_revision = 0;
+		uint32_t revision_check_serial = 0;
+		uint32_t last_used_frame = 0;
 		bool texture_is_render_target = false;
 		uint32_t material_id = 0;
 		uint32_t sampler_class = 5;
@@ -237,15 +224,22 @@ class BaseColorShadingStrategy : public CustomShadingStrategy {
 		float metallic = 0.0f;
 		float specular = 0.5f;
 		float ao = 1.0f;
+		uint32_t blend_mode = 0;
 		float alpha_scissor_threshold = 0.0f;
+		Vector2 uv1_scale = Vector2(1.0f, 1.0f);
+		Vector2 uv1_offset;
 		bool transparent = false;
 		bool page_rendering = true;
+		bool deferred_textures_paged = true;
+		bool standard_shader_compatible = true;
+		bool deferred_parameter_compatible = true;
 		bool deferred_compatible = true;
 	};
 
 	RID shader;
 	RID page_shader;
 	RID batch_shader;
+	RID forward_pbr_shader;
 	RID deferred_surface_shader;
 	RID deferred_lighting_shader;
 	RID deferred_dfg_shader;
@@ -254,15 +248,23 @@ class BaseColorShadingStrategy : public CustomShadingStrategy {
 	RID deferred_dfg_uniform_set;
 	RID camera_uniform_buffer;
 	RID deferred_light_buffer;
-	RID samplers[6];
+	RID deferred_visible_light_buffer;
+	RID deferred_shadow_view_buffer;
+	RID samplers[SAMPLER_CLASS_COUNT];
 	RID white_texture;
 	RID deferred_dfg_sampler;
 	HashMap<TextureUniformSetKey, RID, TextureUniformSetKey> texture_uniform_sets;
-	HashMap<DeferredTextureUniformSetKey, RID, DeferredTextureUniformSetKey> deferred_texture_uniform_sets;
 	RID page_uniform_sets[GPUBatching::Budgets::FRAMES_IN_FLIGHT];
 	uint32_t page_uniform_set_page_counts[GPUBatching::Budgets::FRAMES_IN_FLIGHT] = {};
 	RID batch_uniform_sets[GPUBatching::Budgets::FRAMES_IN_FLIGHT];
 	uint32_t batch_uniform_set_page_counts[GPUBatching::Budgets::FRAMES_IN_FLIGHT] = {};
+	RID forward_pbr_uniform_sets[GPUBatching::Budgets::FRAMES_IN_FLIGHT];
+	uint32_t forward_pbr_uniform_set_page_counts[GPUBatching::Budgets::FRAMES_IN_FLIGHT] = {};
+	uint32_t forward_pbr_uniform_set_generations[GPUBatching::Budgets::FRAMES_IN_FLIGHT] = {};
+	RID forward_pbr_directional_shadows[GPUBatching::Budgets::FRAMES_IN_FLIGHT];
+	RID forward_pbr_positional_shadows[GPUBatching::Budgets::FRAMES_IN_FLIGHT];
+	RID deferred_page_uniform_sets[GPUBatching::Budgets::FRAMES_IN_FLIGHT];
+	uint32_t deferred_page_uniform_set_page_counts[GPUBatching::Budgets::FRAMES_IN_FLIGHT] = {};
 	RID deferred_position_texture;
 	RID deferred_normal_roughness_texture;
 	RID deferred_albedo_texture;
@@ -272,24 +274,35 @@ class BaseColorShadingStrategy : public CustomShadingStrategy {
 	RID deferred_framebuffer;
 	RID deferred_lighting_uniform_set;
 	RID deferred_lighting_pipeline;
+	RID deferred_directional_shadow_texture;
+	RID deferred_positional_shadow_texture;
+	uint32_t deferred_lighting_uniform_generation = UINT32_MAX;
 	HashMap<RID, MaterialResolution> material_resolutions;
 	CustomPipelineCache *pipeline_cache = nullptr;
 	BatchingGPUStorage *gpu_storage = nullptr;
 	BatchingGeometryPool *geometry_pool = nullptr;
 	BatchingMaterialPagePool *material_page_pool = nullptr;
+	ClusteredLightBuilder *clustered_light_builder = nullptr;
 	Vector<DrawItem> draw_items;
 	Vector<BatchGroup> batch_groups;
 	uint64_t shader_semantic_hash = 0;
 	uint64_t page_shader_semantic_hash = 0;
 	uint64_t batch_shader_semantic_hash = 0;
+	uint64_t forward_pbr_shader_semantic_hash = 0;
 	uint64_t deferred_surface_shader_semantic_hash = 0;
 	uint64_t deferred_lighting_shader_semantic_hash = 0;
+	uint32_t material_resolution_check_serial = 0;
+	uint32_t material_resolution_frame = 0;
 	bool batching_enabled = true;
 	bool deferred_enabled = true;
+	bool deferred_capable = true;
 	bool deferred_active = false;
 	bool force_single_indirect = false;
 	bool force_first_instance_unavailable = false;
 	bool force_order_split = false;
+	bool force_unclustered_lighting = false;
+	bool forward_pbr_enabled = true;
+	bool pcss_enabled = false;
 	bool force_batch_pipeline_failure = false;
 	bool batch_failure_diagnostic_printed = false;
 	bool first_instance_diagnostic_printed = false;
@@ -297,7 +310,13 @@ class BaseColorShadingStrategy : public CustomShadingStrategy {
 	bool invalid_indices_diagnostic_printed = false;
 	bool geometry_fallback_diagnostic_printed = false;
 	bool material_page_failure_diagnostic_printed = false;
+	bool material_page_diagnostics_printed = false;
 	bool deferred_fallback_diagnostic_printed = false;
+	bool deferred_material_fallback_diagnostic_printed = false;
+	bool deferred_unsupported_light_diagnostic_printed = false;
+	bool deferred_missing_shadow_diagnostic_printed = false;
+	bool deferred_cluster_fallback_diagnostic_printed = false;
+	bool deferred_shadow_mapping_diagnostic_printed = false;
 
 	bool initialized = false;
 	bool batching_spike_completed = false;
@@ -306,26 +325,52 @@ class BaseColorShadingStrategy : public CustomShadingStrategy {
 	uint32_t last_transparent_count = 0;
 	uint32_t last_skinned_count = 0;
 	uint32_t deferred_light_count = 0;
+	uint32_t deferred_unsupported_light_count = 0;
+	uint32_t deferred_shadowed_light_count = 0;
+	uint32_t cluster_global_light_count = 0;
+	uint32_t cluster_overflow = 0;
+	uint32_t cluster_reference_count = 0;
+	uint32_t cluster_maximum_cell = 0;
+	bool cluster_statistics_read_pending = false;
+	uint32_t light_frame_serial = 1;
+	uint32_t light_records_recycled = 0;
+	uint32_t light_records_updated = 0;
+	uint32_t deferred_shadow_record_count = 0;
+	HashMap<RID, uint32_t> light_record_slots;
+	Vector<ClusteredDeferred::LightRecord> light_record_cache;
+	Vector<uint32_t> light_record_last_used;
+	Vector<uint8_t> light_record_present;
+	Vector<uint8_t> light_record_valid;
+	Vector<uint32_t> free_light_record_slots;
+	Vector<uint32_t> deferred_visible_light_indices;
 	Vector2i deferred_size;
 	uint64_t deferred_lighting_framebuffer_format = UINT64_MAX;
 
 	void _initialize();
 	void _free_resources();
 	RID _get_texture_uniform_set(RID p_texture, uint32_t p_frame_slot);
-	RID _get_deferred_texture_uniform_set(const MaterialResolution &p_material, uint32_t p_frame_slot);
+	RID _get_deferred_page_uniform_set(uint32_t p_frame_slot);
 	RID _get_page_uniform_set(uint32_t p_frame_slot);
 	RID _get_batch_uniform_set(uint32_t p_frame_slot);
+	RID _get_forward_pbr_uniform_set(uint32_t p_frame_slot);
+	bool _create_deferred_lighting_uniform_set(RenderDataRD *p_render_data);
 	Color _get_material_color(RID p_material) const;
 	Color _get_material_color_param(RID p_material, const StringName &p_name, const Color &p_default) const;
 	float _get_material_float_param(RID p_material, const StringName &p_name, float p_default) const;
-	uint32_t _get_material_texture_channel(RID p_material, const StringName &p_name) const;
+	bool _get_material_bool_param(RID p_material, const StringName &p_name, bool p_default) const;
+	uint32_t _get_material_texture_channel(RID p_material, const StringName &p_channel_name,
+			const StringName &p_texture_name) const;
 	RID _get_material_texture(RID p_material, const StringName &p_name,
 			bool p_srgb, uint64_t *r_revision = nullptr,
-			bool *r_render_target = nullptr);
+			bool *r_render_target = nullptr) const;
 	MaterialResolution _resolve_material(RID p_material);
+	bool _material_textures_changed(RID p_material, const MaterialResolution &p_resolution) const;
+	void _set_material_texture_placement(GPUBatching::MaterialRecord &r_record,
+			uint32_t p_channel, const BatchingMaterialPagePool::Placement &p_placement) const;
 	bool _ensure_deferred_targets(RenderDataRD *p_render_data);
 	void _free_deferred_targets();
 	void _collect_deferred_lights(RenderDataRD *p_render_data);
+	void _collect_deferred_shadow_views(RenderDataRD *p_render_data);
 	uint32_t _get_material_id(RID p_material) const;
 	uint32_t _get_object_id(const CustomGeometryInstance *p_instance) const;
 	void _publish_batching_statistics() const;
@@ -345,7 +390,8 @@ class BaseColorShadingStrategy : public CustomShadingStrategy {
 			RD::DataFormat p_color_format,
 			RD::DataFormat p_depth_format,
 			bool p_vrs_enabled,
-			uint32_t p_color_attachment_count = 1) const;
+			uint32_t p_color_attachment_count = 1,
+			uint32_t p_blend_mode = 0) const;
 
 public:
 	BaseColorShadingStrategy();

@@ -98,6 +98,16 @@ Dictionary DirectPathFrameCounters::to_dictionary() const {
 	result["batch_command_range_errors"] = batch_command_range_errors;
 	result["pipeline_pre_draw_wait_usec"] = pipeline_pre_draw_wait_usec;
 	result["active_pipeline_cache_size"] = active_pipeline_cache_size;
+	result["deferred_surfaces"] = deferred_surfaces;
+	result["forward_pbr_surfaces"] = forward_pbr_surfaces;
+	result["deferred_fallbacks"] = deferred_fallbacks;
+	result["shadowed_lights"] = shadowed_lights;
+	result["cluster_cells"] = cluster_cells;
+	result["cluster_global_lights"] = cluster_global_lights;
+	result["cluster_overflow"] = cluster_overflow;
+	result["cluster_references"] = cluster_references;
+	result["cluster_maximum_cell"] = cluster_maximum_cell;
+	result["cluster_memory_bytes"] = cluster_memory_bytes;
 	result["device_pipeline_cache_enabled"] = device_pipeline_cache_enabled;
 	result["device_pipeline_cache_uuid"] = device_pipeline_cache_uuid;
 	return result;
@@ -303,6 +313,29 @@ void DirectPathStatistics::set_batch_snapshot(
 	frame_counters.batch_indirect_submissions = p_indirect_submissions;
 	frame_counters.batch_degraded_submissions = p_degraded_submissions;
 	frame_counters.batch_command_range_errors = p_command_range_errors;
+}
+
+void DirectPathStatistics::set_deferred_snapshot(
+		uint32_t p_deferred_surfaces,
+		uint32_t p_forward_pbr_surfaces,
+		uint32_t p_deferred_fallbacks,
+		uint32_t p_shadowed_lights,
+		uint32_t p_cluster_cells,
+		uint32_t p_cluster_global_lights,
+		uint32_t p_cluster_overflow,
+		uint32_t p_cluster_references,
+		uint32_t p_cluster_maximum_cell,
+		uint64_t p_cluster_memory_bytes) {
+	frame_counters.deferred_surfaces = p_deferred_surfaces;
+	frame_counters.forward_pbr_surfaces = p_forward_pbr_surfaces;
+	frame_counters.deferred_fallbacks = p_deferred_fallbacks;
+	frame_counters.shadowed_lights = p_shadowed_lights;
+	frame_counters.cluster_cells = p_cluster_cells;
+	frame_counters.cluster_global_lights = p_cluster_global_lights;
+	frame_counters.cluster_overflow = p_cluster_overflow;
+	frame_counters.cluster_references = p_cluster_references;
+	frame_counters.cluster_maximum_cell = p_cluster_maximum_cell;
+	frame_counters.cluster_memory_bytes = p_cluster_memory_bytes;
 }
 
 void DirectPathStatistics::set_draw_list_active(bool p_active) {

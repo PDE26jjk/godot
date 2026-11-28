@@ -43,6 +43,14 @@ public:
 	static constexpr uint32_t INVALID_PAGE = UINT32_MAX;
 	static constexpr uint32_t MAX_PAGE_LAYERS = 32;
 
+	enum BudgetClass {
+		BUDGET_CLASS_ALBEDO,
+		BUDGET_CLASS_NORMAL,
+		BUDGET_CLASS_PBR,
+		BUDGET_CLASS_EMISSION,
+		BUDGET_CLASS_COUNT,
+	};
+
 	struct Placement {
 		uint32_t page = INVALID_PAGE;
 		uint32_t layer = UINT32_MAX;
@@ -58,6 +66,8 @@ public:
 		uint64_t page_bytes = 0;
 		uint64_t duplicate_bytes = 0;
 		uint64_t upload_usec = 0;
+		uint64_t class_source_bytes[BUDGET_CLASS_COUNT] = {};
+		uint64_t class_page_bytes[BUDGET_CLASS_COUNT] = {};
 	};
 
 private:
@@ -110,6 +120,7 @@ private:
 	struct Page {
 		RID texture;
 		PageKey key;
+		BudgetClass budget_class = BUDGET_CLASS_ALBEDO;
 		uint32_t used_layers = 0;
 		uint64_t allocation_bytes = 0;
 	};
@@ -122,10 +133,19 @@ private:
 	Placement fallback;
 	Stats stats;
 	uint32_t page_limit = GPUBatching::Budgets::MAX_MATERIAL_PAGES;
-	uint64_t page_byte_budget = GPUBatching::Budgets::MATERIAL_PAGE_BYTE_BUDGET;
+	uint64_t aggregate_byte_budget = GPUBatching::Budgets::MATERIAL_AGGREGATE_BYTE_BUDGET;
+	uint64_t class_byte_budgets[BUDGET_CLASS_COUNT] = {
+		GPUBatching::Budgets::MATERIAL_ALBEDO_BYTE_BUDGET,
+		GPUBatching::Budgets::MATERIAL_NORMAL_BYTE_BUDGET,
+		GPUBatching::Budgets::MATERIAL_PBR_BYTE_BUDGET,
+		GPUBatching::Budgets::MATERIAL_EMISSION_BYTE_BUDGET,
+	};
 
 	RID _create_fallback_page();
-	uint32_t _create_texture_page(const PageKey &p_key, String &r_reason);
+	uint32_t _create_texture_page(const PageKey &p_key, BudgetClass p_budget_class,
+			uint64_t p_source_byte_delta, String &r_reason);
+	bool _budget_fits(BudgetClass p_budget_class, uint64_t p_source_byte_delta,
+			uint64_t p_page_byte_delta, String &r_reason) const;
 
 public:
 	BatchingMaterialPagePool();
@@ -133,7 +153,8 @@ public:
 
 	bool initialize(String &r_error);
 	bool ensure_texture(RID p_texture, uint64_t p_revision, bool p_render_target,
-			uint32_t p_sampler_class, Placement &r_placement, String &r_reason);
+			uint32_t p_sampler_class, BudgetClass p_budget_class,
+			Placement &r_placement, String &r_reason);
 	Placement get_fallback() const;
 	RID get_page_texture(uint32_t p_page) const;
 	uint32_t get_page_sampler_class(uint32_t p_page) const;

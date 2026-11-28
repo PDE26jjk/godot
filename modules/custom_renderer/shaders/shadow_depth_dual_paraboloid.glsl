@@ -8,6 +8,7 @@ layout(location = 0) in vec3 vertex_position;
 layout(location = 4) in vec2 vertex_uv;
 layout(location = 0) out vec2 uv_interp;
 layout(location = 1) out vec3 object_position_interp;
+layout(location = 2) out float dp_clip;
 
 layout(push_constant, std430) uniform ShadowDrawData {
 	vec4 transform_0;
@@ -36,11 +37,15 @@ void main() {
 	float z_far = abs(draw_data.signed_z_far);
 	float side = draw_data.signed_z_far < 0.0 ? -1.0 : 1.0;
 	view_position.z *= side;
+	dp_clip = view_position.z;
 	float distance = length(view_position.xyz);
 	vec3 projected = normalize(view_position.xyz);
 	projected.xy /= 1.0 - projected.z;
 	projected.z = distance / z_far * 2.0 - 1.0;
-	gl_Position = vec4(projected, 1.0);
+	gl_Position = vec4(
+			projected.xy,
+			0.5 - 0.5 * projected.z,
+			1.0);
 }
 
 #[fragment]
@@ -51,6 +56,7 @@ void main() {
 
 layout(location = 0) in vec2 uv_interp;
 layout(location = 1) in vec3 object_position_interp;
+layout(location = 2) in float dp_clip;
 
 layout(push_constant, std430) uniform ShadowDrawData {
 	vec4 transform_0;
@@ -126,6 +132,9 @@ float compute_alpha_hash_threshold(vec3 pos, float hash_scale) {
 }
 
 void main() {
+	if (dp_clip > 0.0) {
+		discard;
+	}
 	float sampled_alpha =
 			sample_albedo_alpha(uv_interp) * draw_data.albedo_alpha;
 	if ((draw_data.flags & 1u) != 0u &&

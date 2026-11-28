@@ -44,10 +44,10 @@ Median measured costs across three runs:
 | Canonical destination | 36,758,880 bytes |
 | Converted vertices | 774,744 |
 | Converted indices | 2,991,768 |
-| GPU-to-CPU readback | 1.885 ms |
-| Compressed-data decode | 184.517 ms |
-| Interleaved canonical write | 33.021 ms |
-| Total conversion | 491.856 ms |
+| GPU-to-CPU readback | 2.274 ms |
+| Compressed-data decode | 185.140 ms |
+| Interleaved canonical write | 258.571 ms |
+| Total conversion | 467.767 ms |
 
 The actual scene conversion therefore comes from GPU-resident source buffers,
 not a compressed-source path. To validate that path separately, the spike also
@@ -60,16 +60,17 @@ creates a synthetic 128 by 128 compressed grid:
 | Converted vertices | 16,384 |
 | Converted indices | 96,774 |
 | GPU-to-CPU readback | 0.001 ms |
-| Compressed-data decode | 0.983 ms |
-| Interleaved canonical write | 0.963 ms |
-| Total conversion | 3.671 ms |
+| Compressed-data decode | 1.226 ms |
+| Interleaved canonical write | 3.050 ms |
+| Total conversion | 4.322 ms |
 
-The Bistro result is dominated by synchronous per-mesh readback. CPU conversion
+After source metadata is warm, the Bistro result is dominated by canonical
+vertex writing and attribute decode rather than GPU readback. CPU conversion
 remains the supported first-milestone path because it runs only during explicit
 geometry residency, does not add per-frame cost, and provides the canonical
 layout needed to validate the batching ABI.
 
-The trade-off is a qualified acceptance decision. A 0.49-second residency cost is
+The trade-off is a qualified acceptance decision. A 0.47-second residency cost is
 acceptable for the current acceptance scene, but it is not a general startup
 budget. A GPU conversion prototype becomes required if a supported scene needs
 less than 500 ms residency time or if the synchronous readback grows

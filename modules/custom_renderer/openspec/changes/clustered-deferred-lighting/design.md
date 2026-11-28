@@ -4,10 +4,9 @@ See `proposal.md` for motivation. The custom renderer batches eligible opaque
 surfaces and keeps transparent and skinned geometry on direct paths. Geometry
 contract version 2 uses position, packed normal, packed tangent with
 handedness, and UV1 at a 32-byte stride. Material records expose emission,
-roughness, metallic, AO, channel flags, and alpha-scissor metadata. Albedo
-texture pages remain the only page-based channel in the first vertical slice;
-normal, roughness, metallic, AO, and emission textures are sampled directly
-until channel-page residency is implemented.
+roughness, metallic, AO, channel flags, alpha-scissor metadata, and packed
+page/layer placements for all six texture channels. Albedo, normal, roughness,
+metallic, AO, and emission share the material page pool.
 
 The reproducible scene inventory is recorded in
 `docs/benchmarks/clustered_deferred_scene_inventory.json`. It reports 1999
@@ -90,9 +89,32 @@ not match StandardMaterial3D closely enough.
 
 ### Keep material residency under explicit channel budgets
 
-The initial aggregate source-plus-page residency budget is 1.5 GiB, subdivided
-into albedo, normal, and packed material-channel budgets. Exact sub-budgets are
-set after the compatibility inventory and must be reported.
+The current aggregate source-plus-page residency budget is provisionally
+1.5 GiB, subdivided into albedo, normal, packed material-channel, and emission
+budgets. This is a guardrail for the current allocator, not an accepted target
+footprint.
+
+The measured Bistro residency is approximately 416 MiB of unique compressed
+source textures plus approximately 683 MiB of page arrays. However, each page
+currently reserves 32 layers regardless of demand. The measured page
+allocation is therefore approximately 267 MiB larger than a one-copy,
+demand-sized layout would require.
+
+The source inventory reports DXT1/BC1 and DXT5/BC3 textures with complete mip
+chains; no uncompressed resident PBR source is accepted by the page path.
+Surface-level resolution counts are 1,083 at 2048 by 2048 and 912 at 16 by 16.
+The resident allocator has 10 pages and therefore 320 fixed layers. It uses 187
+layers, for 58.4 percent layer utilization and 133 reserved empty layers.
+A perfectly proportional demand-sized page allocation would be approximately
+399 MiB, or roughly 284 MiB below the current page allocation. This is a
+sizing bound rather than an allocator result because page formats, dimension
+groups, and layer occupancy cannot be perfectly repacked without the
+follow-up inventory.
+
+Per-unique-texture resolution and sampled-format distribution is not yet
+retained by the allocator. The reproducible surface inventory and aggregate
+source accounting are measured; unique-texture histograms, source-RID sharing,
+fragmentation, and mip-tail residency remain part of the deferred follow-up.
 
 Over-budget textures or unsupported channel combinations route their surfaces
 to the forward or direct fallback. Existing revision and transactional page
@@ -101,6 +123,24 @@ allocation rules remain mandatory.
 Alternative rejected: adding normal and material pages without a new aggregate
 budget. The current albedo pages already duplicate a substantial source
 texture set.
+
+### Defer texture streaming and demand-sized pages
+
+Texture streaming and page-capacity right-sizing are intentionally outside this
+change. They require a separate design covering residency planning, mip-tail
+selection, eviction, frame-delay-safe replacement, descriptor updates, and
+fallback behavior.
+
+The follow-up design SHALL first inventory unique textures per channel by
+dimensions, sampled format, mip count, compression, source allocation, sharing,
+and render-target status. It SHALL then compare demand-sized page arrays,
+fixed-size overflow pages, mip streaming, and backend-specific bindless source
+views before changing the 1.5 GiB provisional ceiling.
+
+Acceptance for the follow-up is expected to report page-layer utilization and
+allocation overhead, preserve zero Bistro material-budget fallbacks, and select
+a target aggregate budget from measured unique texture payload plus explicit
+headroom.
 
 ### Use a compact single-sample G-buffer
 
@@ -280,6 +320,10 @@ The deferred and transparent paths share:
   fallback.
 - **Shadow-target pressure** -> separate visible and shadowed light budgets and
   rely on the shared shadow manager's target policy.
+- **Editor overlay and dynamic deformation acceptance** -> final completion is
+  gated on `renderer-editor-overlay-skinned-forward`, which covers editor gizmo
+  semantics and active-version/deformation-revision correctness for animated
+  surfaces.
 
 ## Migration Plan
 

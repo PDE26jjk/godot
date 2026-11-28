@@ -1576,7 +1576,6 @@ void CustomShadowRenderer::_render_view(
 		return;
 	}
 
-	CUSTOM_RENDERER_PROFILE_STAGE("Shadow Depth Begin");
 	const Rect2 region = p_view.handoff.target_rect.size.width > 0
 			? Rect2(p_view.handoff.target_rect.position, p_view.handoff.target_rect.size)
 			: Rect2();
@@ -1661,12 +1660,10 @@ void CustomShadowRenderer::_render_view(
 				sizeof(GPUShadow::IndirectIndexedCommand));
 	}
 	rd->draw_list_end();
-	CUSTOM_RENDERER_PROFILE_STAGE("Shadow Submit");
 	rd->draw_command_end_label();
 
 	if (p_view.copy_cube_to_dp && p_copy_effects && p_view.copy_source.is_valid() &&
 			p_view.copy_destination.is_valid()) {
-		CUSTOM_RENDERER_PROFILE_STAGE("Shadow Cube To DP");
 		const Rect2 atlas_bounds(0.0f, 0.0f, 1.0f, 1.0f);
 		if (OS::get_singleton()->get_environment("CUSTOM_RENDERER_SHADOW_VERBOSE") == "1") {
 			print_line(vformat(
@@ -2105,8 +2102,8 @@ void CustomShadowRenderer::render(
 	Vector<Vector<ShadowDraw>> view_draws;
 	views.reserve(p_render_data->render_shadow_count);
 
+	CUSTOM_RENDERER_PROFILE_STAGE("Build Shadow Views");
 	for (int shadow_index = 0; shadow_index < p_render_data->render_shadow_count; shadow_index++) {
-		CUSTOM_RENDERER_PROFILE_STAGE("Shadow View");
 		const RendererSceneRender::RenderShadowData &shadow_data =
 				p_render_data->render_shadows[shadow_index];
 		ShadowView view;
@@ -2666,13 +2663,13 @@ void CustomShadowRenderer::render(
 		}
 	}
 
+	CUSTOM_RENDERER_PROFILE_STAGE("Filter Shadow Draws");
 	for (uint32_t view_index = 0;
 			view_index < uint32_t(views.size()); view_index++) {
 		const uint64_t filter_start_usec =
 				OS::get_singleton()->get_ticks_usec();
 		ShadowView &view = views.write[view_index];
 		Vector<ShadowDraw> draws;
-		CUSTOM_RENDERER_PROFILE_STAGE("Shadow Filter");
 		if (view.handoff.scene_instances) {
 			const bool previous_allow_gpu_candidates = allow_gpu_candidates;
 			allow_gpu_candidates = false;
@@ -3357,6 +3354,7 @@ void CustomShadowRenderer::render(
 				int(stats.positional_unshadowed_faces)));
 	}
 
+	CUSTOM_RENDERER_PROFILE_STAGE("Record Shadow Views");
 	for (uint32_t view_index = 0; view_index < uint32_t(views.size());
 			view_index++) {
 		const ShadowView &view = views[view_index];
@@ -3460,7 +3458,6 @@ void CustomShadowRenderer::render(
 			stats.cpu_fallback_draws += cpu_draws.size();
 		}
 
-		CUSTOM_RENDERER_PROFILE_STAGE("Shadow Depth");
 		_render_view(view, cpu_draws, p_copy_effects, indirect_draws);
 		_dump_shadow_view_depth(view, view_index, light_storage);
 

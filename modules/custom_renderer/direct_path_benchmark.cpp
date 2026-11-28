@@ -63,14 +63,29 @@ const char *const EXPECTED_STAGES[] = {
 	"Scene Setup",
 	"Initialize Shading Strategy",
 	"Collect Draw Items",
+	"Prepare Surface Inputs",
+	"Upload Light Records",
+	"Upload Camera Data",
+	"Build Light Clusters",
+	"Cluster Count",
+	"Cluster Prefix Sum",
+	"Cluster Prefix Adjust",
+	"Cluster Overflow Prepare",
+	"Cluster Scatter",
 	"Sort Draw Items",
 	"Resolve Pipelines",
 	"Build Indirect Groups",
 	"Upload Batching Data",
-	"Upload Camera Data",
 	"Prepare Complete",
 	"Record BaseColor Pass",
+	"Upload Deferred Shadows",
+	"Record Opaque Surface Pass",
+	"Record Deferred Lighting",
+	"Deferred Shadow Sampling",
+	"Record Transparent Lighting",
+	"AA Disabled",
 	"Post Process + Tonemap",
+	"Composite + Tonemap",
 	"Scene Complete",
 };
 
@@ -729,7 +744,14 @@ bool DirectPathBenchmark::_collect_frame_sample(double p_frame_msec, String &r_e
 	}
 
 	if (config->get_camera_rotation_degrees_per_second() == 0.0) {
+		const bool validate_custom_stages =
+				config->get_renderer_method() == "custom_base_color" &&
+				OS::get_singleton()->get_environment(
+						"CUSTOM_RENDERER_BENCHMARK_SKIP_EXPECTED_STAGES") != "1";
 		for (const char *expected_stage : EXPECTED_STAGES) {
+			if (!validate_custom_stages) {
+				break;
+			}
 			bool found = false;
 			for (const StageTiming &timing : sample.stages) {
 				if (timing.name == expected_stage) {

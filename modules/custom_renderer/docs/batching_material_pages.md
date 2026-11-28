@@ -31,7 +31,11 @@ index remains stable as additional pages are added.
 
 | Setting | Default |
 |---|---:|
-| Material-page byte budget | 512 MiB |
+| Material source-plus-page aggregate budget | 1536 MiB |
+| Albedo sub-budget | 512 MiB |
+| Normal sub-budget | 768 MiB |
+| Roughness/metallic/AO sub-budget | 64 MiB |
+| Emission sub-budget | 192 MiB |
 | Page limit including the fallback page | 16 |
 | Layers per texture page | 32 |
 

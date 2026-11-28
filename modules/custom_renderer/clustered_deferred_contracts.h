@@ -42,6 +42,8 @@ constexpr uint32_t DEPTH_SLICES = 32;
 constexpr uint32_t MAX_LIGHT_RECORDS = 16384;
 constexpr uint32_t MAX_LIGHT_INDICES_PER_CELL = 256;
 constexpr uint32_t MAX_GLOBAL_LIGHT_INDICES = 8388608;
+constexpr uint32_t MAX_LOCAL_LIGHT_INDICES = 8388608;
+constexpr uint32_t MAX_SCAN_LEVELS = 4;
 
 enum LightType : uint32_t {
 	LIGHT_TYPE_DIRECTIONAL = 1,
@@ -66,6 +68,14 @@ struct alignas(16) LightRecord {
 	float spot_attenuation = 1.0f;
 	uint32_t shadow_index = UINT32_MAX;
 	uint32_t revision = 0;
+};
+
+struct alignas(16) ShadowViewRecord {
+	float view_projection[16];
+	float atlas_rect[4];
+	float parameters[4]; // bias, normal bias, atlas UV texel size, camera-space split.
+	float extra[4]; // dual-paraboloid offset xy, opacity, valid flag.
+	float soft[4]; // light size, shadow blur, reserved, reserved.
 };
 
 struct alignas(16) ClusterHeader {
@@ -95,6 +105,8 @@ static_assert(sizeof(LightRecord) == 80);
 static_assert(alignof(LightRecord) == 16);
 static_assert(offsetof(LightRecord, type) == 48);
 static_assert(offsetof(LightRecord, cos_outer) == 64);
+static_assert(sizeof(ShadowViewRecord) == 128);
+static_assert(alignof(ShadowViewRecord) == 16);
 static_assert(sizeof(ClusterHeader) == 16);
 static_assert(sizeof(SurfaceDescription) == 80);
 static_assert(sizeof(LargeLightList) == 16);

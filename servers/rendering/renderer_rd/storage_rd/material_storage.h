@@ -304,6 +304,7 @@ private:
 		//shortcut to shader data and type
 		ShaderType shader_type = SHADER_TYPE_MAX;
 		uint32_t shader_id = 0;
+		uint64_t version = 1;
 		bool uniform_dirty = false;
 		bool texture_dirty = false;
 		HashMap<StringName, Variant> params;
@@ -506,6 +507,11 @@ public:
 
 	virtual void material_set_param(RID p_material, const StringName &p_param, const Variant &p_value) override;
 	virtual Variant material_get_param(RID p_material, const StringName &p_param) const override;
+	uint32_t material_get_texture_channel(RID p_material, const StringName &p_texture_name) const;
+	uint32_t material_get_sampler_class(RID p_material) const;
+	bool material_is_standard_shader(RID p_material) const;
+	bool material_is_standard_shader_deferred_compatible(RID p_material) const;
+	uint32_t material_get_standard_blend_mode(RID p_material) const;
 
 	virtual void material_set_next_pass(RID p_material, RID p_next_material) override;
 	virtual void material_set_render_priority(RID p_material, int priority) override;
@@ -525,6 +531,11 @@ public:
 	_FORCE_INLINE_ uint32_t material_get_shader_id(RID p_material) {
 		Material *material = material_owner.get_or_null(p_material);
 		return material->shader_id;
+	}
+
+	_FORCE_INLINE_ uint64_t material_get_version(RID p_material) const {
+		const Material *material = material_owner.get_or_null(p_material);
+		return material ? material->version : 0;
 	}
 
 	_FORCE_INLINE_ MaterialData *material_get_data(RID p_material, ShaderType p_shader_type) {

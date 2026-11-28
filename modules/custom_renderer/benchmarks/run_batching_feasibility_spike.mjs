@@ -137,10 +137,10 @@ function requireSpikeResult(result, runIndex) {
     throw new Error(`Spike run ${runIndex} exceeds a frozen batching resource budget.`);
   }
   const abi = result.abi;
-  if (abi?.version !== 2 ||
+  if (abi?.version !== 4 ||
       abi.instance_record_size !== 64 ||
       abi.instance_record_alignment !== 16 ||
-      abi.material_record_size !== 64 ||
+      abi.material_record_size !== 96 ||
       abi.material_record_alignment !== 16 ||
       abi.geometry_range_size !== 16 ||
       abi.geometry_range_alignment !== 16 ||

@@ -1253,6 +1253,18 @@ void LightStorage::update_light_buffers(RenderDataRD *p_render_data, const Paged
 		} else {
 			light_data.shadow_opacity = 0.0;
 		}
+		if (type == RSE::LIGHT_OMNI &&
+				OS::get_singleton()->get_environment(
+						"CUSTOM_RENDERER_DEBUG_LIGHT_STORAGE") == "1") {
+			print_line(vformat(
+					"[CustomLightStorage] omni atlas=%s dual=(%f,%f) radius=%f opacity=%f",
+					Rect2(light_data.atlas_rect[0], light_data.atlas_rect[1],
+							light_data.atlas_rect[2], light_data.atlas_rect[3]),
+					light_data.direction[0],
+					light_data.direction[1],
+					radius,
+					light_data.shadow_opacity));
+		}
 
 		light_instance->cull_mask = light->cull_mask;
 

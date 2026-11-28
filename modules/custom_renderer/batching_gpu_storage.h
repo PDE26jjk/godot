@@ -63,14 +63,18 @@ public:
 	struct MaterialKey {
 		RID material;
 		uint32_t alpha_bits = 0;
+		uint32_t record_version = GPUBatching::ABI_VERSION;
 
 		bool operator==(const MaterialKey &p_other) const {
-			return material == p_other.material && alpha_bits == p_other.alpha_bits;
+			return material == p_other.material &&
+					alpha_bits == p_other.alpha_bits &&
+					record_version == p_other.record_version;
 		}
 
 		static uint32_t hash(const MaterialKey &p_key) {
 			uint64_t hash = p_key.material.get_id();
 			hash ^= uint64_t(p_key.alpha_bits) << 32;
+			hash ^= uint64_t(p_key.record_version) * 0xD6E8FEB86659FD93ULL;
 			hash ^= hash >> 33;
 			return uint32_t(hash);
 		}

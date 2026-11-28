@@ -2315,6 +2315,7 @@ void MaterialStorage::shader_set_code(RID p_shader, const String &p_code) {
 
 	for (Material *E : shader->owners) {
 		Material *material = E;
+		material->version++;
 		material->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MATERIAL);
 		_material_queue_update(material, true, true);
 	}
@@ -2534,6 +2535,7 @@ void MaterialStorage::material_set_shader(RID p_material, RID p_shader) {
 	if (p_shader.is_null()) {
 		material->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_MATERIAL);
 		material->shader_id = 0;
+		material->version++;
 		return;
 	}
 
@@ -2545,6 +2547,7 @@ void MaterialStorage::material_set_shader(RID p_material, RID p_shader) {
 	material->shader = shader;
 	material->shader_type = shader->type;
 	material->shader_id = p_shader.get_local_index();
+	material->version++;
 	shader->owners.insert(material);
 
 	if (shader->type == SHADER_TYPE_MAX) {
@@ -2576,11 +2579,19 @@ void MaterialStorage::material_set_param(RID p_material, const StringName &p_par
 	ERR_FAIL_NULL(material);
 
 	if (p_value.get_type() == Variant::NIL) {
+		if (!material->params.has(p_param)) {
+			return;
+		}
 		material->params.erase(p_param);
 	} else {
 		ERR_FAIL_COND(p_value.get_type() == Variant::OBJECT); //object not allowed
+		if (material->params.has(p_param) &&
+				material->params[p_param] == p_value) {
+			return;
+		}
 		material->params[p_param] = p_value;
 	}
+	material->version++;
 
 	if (material->shader && material->shader->data) { //shader is valid
 		bool is_texture = material->shader->data->is_parameter_texture(p_param);
@@ -2600,6 +2611,90 @@ Variant MaterialStorage::material_get_param(RID p_material, const StringName &p_
 	}
 }
 
+uint32_t MaterialStorage::material_get_texture_channel(
+		RID p_material,
+		const StringName &p_texture_name) const {
+	const Material *material = material_owner.get_or_null(p_material);
+	if (!material || !material->shader) {
+		return UINT32_MAX;
+	}
+
+	struct TextureChannelHint {
+		const char *uniform;
+		uint32_t channel;
+	};
+	static const TextureChannelHint texture_channel_hints[] = {
+		{ "texture_roughness : hint_roughness_r", 0 },
+		{ "texture_roughness : hint_roughness_g", 1 },
+		{ "texture_roughness : hint_roughness_b", 2 },
+		{ "texture_roughness : hint_roughness_a", 3 },
+		{ "texture_roughness : hint_roughness_gray", 4 },
+	};
+	for (const TextureChannelHint &hint : texture_channel_hints) {
+		if (material->shader->code.contains(hint.uniform)) {
+			return hint.channel;
+		}
+	}
+
+	return UINT32_MAX;
+}
+
+uint32_t MaterialStorage::material_get_sampler_class(RID p_material) const {
+	const Material *material = material_owner.get_or_null(p_material);
+	if (!material || !material->shader) {
+		return 5;
+	}
+
+	const String &code = material->shader->code;
+	const int start = code.find("texture_albedo");
+	if (start < 0) {
+		return 5;
+	}
+	const int end = code.find("\n", start);
+	const String declaration = code.substr(
+			start, end < 0 ? -1 : end - start);
+	uint32_t filter_class = 5;
+	if (declaration.contains("filter_nearest_mipmap_anisotropic")) {
+		filter_class = 4;
+	} else if (declaration.contains("filter_linear_mipmap_anisotropic")) {
+		filter_class = 5;
+	} else if (declaration.contains("filter_nearest_mipmap")) {
+		filter_class = 2;
+	} else if (declaration.contains("filter_linear_mipmap")) {
+		filter_class = 3;
+	} else if (declaration.contains("filter_nearest")) {
+		filter_class = 0;
+	} else if (declaration.contains("filter_linear")) {
+		filter_class = 1;
+	}
+	return filter_class + (declaration.contains("repeat_disable") ? 6 : 0);
+}
+
+bool MaterialStorage::material_is_standard_shader(RID p_material) const {
+	const Material *material = material_owner.get_or_null(p_material);
+	return !material || !material->shader ||
+			material->shader->path_hint.begins_with(
+					"__generated_standard_material_3d:");
+}
+
+bool MaterialStorage::material_is_standard_shader_deferred_compatible(
+		RID p_material) const {
+	const Material *material = material_owner.get_or_null(p_material);
+	return !material || !material->shader ||
+			material->shader->path_hint.begins_with(
+					"__generated_standard_material_3d:deferred:");
+}
+
+uint32_t MaterialStorage::material_get_standard_blend_mode(
+		RID p_material) const {
+	const Material *material = material_owner.get_or_null(p_material);
+	if (!material || !material->shader ||
+			!material_is_standard_shader(p_material)) {
+		return 0;
+	}
+	return uint32_t(material->shader->path_hint.get_slice(":", 2).to_int());
+}
+
 void MaterialStorage::material_set_next_pass(RID p_material, RID p_next_material) {
 	Material *material = material_owner.get_or_null(p_material);
 	ERR_FAIL_NULL(material);
@@ -2609,6 +2704,7 @@ void MaterialStorage::material_set_next_pass(RID p_material, RID p_next_material
 	}
 
 	material->next_pass = p_next_material;
+	material->version++;
 	if (material->data) {
 		material->data->set_next_pass(p_next_material);
 	}
@@ -2620,6 +2716,7 @@ void MaterialStorage::material_set_render_priority(RID p_material, int priority)
 	Material *material = material_owner.get_or_null(p_material);
 	ERR_FAIL_NULL(material);
 	material->priority = priority;
+	material->version++;
 	if (material->data) {
 		material->data->set_render_priority(priority);
 	}

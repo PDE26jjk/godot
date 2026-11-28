@@ -2088,7 +2088,53 @@ void fragment() {)";
 	// We must create the shader outside the shader_map_mutex to avoid potential deadlocks with
 	// other tasks in the WorkerThreadPool simultaneously creating materials, which
 	// may also hold the shared shader_map_mutex lock.
-	RID new_shader = RS::get_singleton()->shader_create_from_code(code);
+	const uint32_t unsupported_feature_mask =
+			(1U << FEATURE_RIM) |
+			(1U << FEATURE_CLEARCOAT) |
+			(1U << FEATURE_ANISOTROPY) |
+			(1U << FEATURE_HEIGHT_MAPPING) |
+			(1U << FEATURE_SUBSURFACE_SCATTERING) |
+			(1U << FEATURE_SUBSURFACE_TRANSMITTANCE) |
+			(1U << FEATURE_BACKLIGHT) |
+			(1U << FEATURE_REFRACTION) |
+			(1U << FEATURE_DETAIL) |
+			(1U << FEATURE_BENT_NORMAL_MAPPING) |
+			(1U << FEATURE_PARTICLES_ANIMATION);
+	const uint32_t unsupported_flag_mask =
+			(1U << FLAG_ALBEDO_FROM_VERTEX_COLOR) |
+			(1U << FLAG_USE_POINT_SIZE) |
+			(1U << FLAG_FIXED_SIZE) |
+			(1U << FLAG_UV1_USE_TRIPLANAR) |
+			(1U << FLAG_UV1_USE_WORLD_TRIPLANAR) |
+			(1U << FLAG_AO_ON_UV2) |
+			(1U << FLAG_EMISSION_ON_UV2) |
+			(1U << FLAG_DONT_RECEIVE_SHADOWS) |
+			(1U << FLAG_USE_SHADOW_TO_OPACITY) |
+			(1U << FLAG_PARTICLE_TRAILS_MODE) |
+			(1U << FLAG_ALBEDO_TEXTURE_MSDF) |
+			(1U << FLAG_USE_Z_CLIP_SCALE) |
+			(1U << FLAG_USE_FOV_OVERRIDE);
+	const bool deferred_compatible =
+			(current_key.feature_mask & unsupported_feature_mask) == 0 &&
+			(current_key.flags & unsupported_flag_mask) == 0 &&
+			shading_mode == SHADING_MODE_PER_PIXEL &&
+			transparency <= TRANSPARENCY_ALPHA_SCISSOR &&
+			alpha_antialiasing_mode == ALPHA_ANTIALIASING_OFF &&
+			billboard_mode == BILLBOARD_DISABLED &&
+			diffuse_mode == DIFFUSE_BURLEY &&
+			specular_mode == SPECULAR_SCHLICK_GGX &&
+			depth_test == DEPTH_TEST_DEFAULT &&
+			stencil_mode == STENCIL_MODE_DISABLED &&
+			emission_op == EMISSION_OP_ADD &&
+			distance_fade == DISTANCE_FADE_DISABLED &&
+			!grow_enabled &&
+			!proximity_fade_enabled;
+	const String shader_path_hint =
+			String("__generated_standard_material_3d:") +
+			(deferred_compatible ? "deferred" : "fallback") +
+			":" + itos(int(blend_mode));
+	RID new_shader = RS::get_singleton()->shader_create_from_code(
+			code, shader_path_hint);
 
 	MutexLock lock(shader_map_mutex);
 

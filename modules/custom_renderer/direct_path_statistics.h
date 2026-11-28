@@ -99,6 +99,16 @@ struct DirectPathFrameCounters {
 	uint32_t batch_command_range_errors = 0;
 	uint64_t pipeline_pre_draw_wait_usec = 0;
 	uint32_t active_pipeline_cache_size = 0;
+	uint32_t deferred_surfaces = 0;
+	uint32_t forward_pbr_surfaces = 0;
+	uint32_t deferred_fallbacks = 0;
+	uint32_t shadowed_lights = 0;
+	uint32_t cluster_cells = 0;
+	uint32_t cluster_global_lights = 0;
+	uint32_t cluster_overflow = 0;
+	uint32_t cluster_references = 0;
+	uint32_t cluster_maximum_cell = 0;
+	uint64_t cluster_memory_bytes = 0;
 	bool device_pipeline_cache_enabled = false;
 	String device_pipeline_cache_uuid;
 
@@ -183,6 +193,17 @@ public:
 			uint32_t p_indirect_submissions,
 			uint32_t p_degraded_submissions,
 			uint32_t p_command_range_errors);
+	void set_deferred_snapshot(
+			uint32_t p_deferred_surfaces,
+			uint32_t p_forward_pbr_surfaces,
+			uint32_t p_deferred_fallbacks,
+			uint32_t p_shadowed_lights,
+			uint32_t p_cluster_cells,
+			uint32_t p_cluster_global_lights,
+			uint32_t p_cluster_overflow,
+			uint32_t p_cluster_references,
+			uint32_t p_cluster_maximum_cell,
+			uint64_t p_cluster_memory_bytes);
 	void set_draw_list_active(bool p_active);
 	bool is_draw_list_active() const;
 

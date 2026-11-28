@@ -36,7 +36,7 @@
 
 namespace GPUBatching {
 
-constexpr uint32_t ABI_VERSION = 2;
+constexpr uint32_t ABI_VERSION = 4;
 
 constexpr uint32_t CANONICAL_VERTEX_STRIDE = 32;
 
@@ -58,6 +58,21 @@ enum MaterialFlags : uint32_t {
 	MATERIAL_CHANNEL_MASK = 0x7U,
 };
 
+enum MaterialTextureChannel : uint32_t {
+	MATERIAL_TEXTURE_ALBEDO = 0,
+	MATERIAL_TEXTURE_NORMAL = 1,
+	MATERIAL_TEXTURE_ROUGHNESS = 2,
+	MATERIAL_TEXTURE_METALLIC = 3,
+	MATERIAL_TEXTURE_AO = 4,
+	MATERIAL_TEXTURE_EMISSION = 5,
+	MATERIAL_TEXTURE_CHANNEL_COUNT = 6,
+	MATERIAL_TEXTURE_PLACEMENTS_PER_WORD = 3,
+	MATERIAL_TEXTURE_PLACEMENT_BITS = 9,
+	MATERIAL_TEXTURE_PLACEMENT_MASK = (1U << MATERIAL_TEXTURE_PLACEMENT_BITS) - 1U,
+	MATERIAL_TEXTURE_PAGE_MASK = 0x0FU,
+	MATERIAL_TEXTURE_LAYER_SHIFT = 4U,
+};
+
 struct alignas(16) InstanceRecord {
 	float transform[12];
 	uint32_t material_index;
@@ -69,14 +84,16 @@ struct alignas(16) InstanceRecord {
 struct alignas(16) MaterialRecord {
 	float albedo[4];
 	float emission[4]; // RGB: emission, alpha: material specular.
-	uint32_t albedo_page;
-	uint32_t albedo_layer;
-	uint32_t sampler_class;
+	uint32_t texture_placements_low;
+	uint32_t texture_placements_high;
 	uint32_t flags;
 	float roughness;
 	float metallic;
 	float ao;
 	float alpha_scissor_threshold;
+	uint32_t padding;
+	float uv1_scale[4];
+	float uv1_offset[4];
 };
 
 struct alignas(16) GeometryRange {
@@ -96,11 +113,21 @@ struct alignas(4) IndirectIndexedCommand {
 
 namespace Budgets {
 
-constexpr uint64_t MATERIAL_PAGE_BYTE_BUDGET = 512ULL * 1024ULL * 1024ULL;
+constexpr uint64_t MATERIAL_AGGREGATE_BYTE_BUDGET = 1536ULL * 1024ULL * 1024ULL;
+constexpr uint64_t MATERIAL_ALBEDO_BYTE_BUDGET = 512ULL * 1024ULL * 1024ULL;
+constexpr uint64_t MATERIAL_NORMAL_BYTE_BUDGET = 768ULL * 1024ULL * 1024ULL;
+constexpr uint64_t MATERIAL_PBR_BYTE_BUDGET = 64ULL * 1024ULL * 1024ULL;
+constexpr uint64_t MATERIAL_EMISSION_BYTE_BUDGET = 192ULL * 1024ULL * 1024ULL;
 constexpr uint64_t GEOMETRY_VERTEX_BYTE_BUDGET = 256ULL * 1024ULL * 1024ULL;
 constexpr uint64_t GEOMETRY_INDEX_BYTE_BUDGET = 128ULL * 1024ULL * 1024ULL;
 constexpr uint32_t MAX_MATERIAL_PAGES = 16;
 constexpr uint32_t FRAMES_IN_FLIGHT = 2;
+
+static_assert(MATERIAL_ALBEDO_BYTE_BUDGET +
+				MATERIAL_NORMAL_BYTE_BUDGET +
+				MATERIAL_PBR_BYTE_BUDGET +
+				MATERIAL_EMISSION_BYTE_BUDGET ==
+		MATERIAL_AGGREGATE_BYTE_BUDGET);
 
 } // namespace Budgets
 
@@ -109,10 +136,15 @@ static_assert(alignof(InstanceRecord) == 16);
 static_assert(offsetof(InstanceRecord, material_index) == 48);
 static_assert(offsetof(InstanceRecord, padding) == 60);
 
-static_assert(sizeof(MaterialRecord) == 64);
+static_assert(sizeof(MaterialRecord) == 96);
 static_assert(alignof(MaterialRecord) == 16);
-static_assert(offsetof(MaterialRecord, albedo_page) == 32);
-static_assert(offsetof(MaterialRecord, roughness) == 48);
+static_assert(offsetof(MaterialRecord, texture_placements_low) == 32);
+static_assert(offsetof(MaterialRecord, texture_placements_high) == 36);
+static_assert(offsetof(MaterialRecord, flags) == 40);
+static_assert(offsetof(MaterialRecord, roughness) == 44);
+static_assert(offsetof(MaterialRecord, alpha_scissor_threshold) == 56);
+static_assert(offsetof(MaterialRecord, uv1_scale) == 64);
+static_assert(offsetof(MaterialRecord, uv1_offset) == 80);
 
 static_assert(sizeof(GeometryRange) == 16);
 static_assert(alignof(GeometryRange) == 16);

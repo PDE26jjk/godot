@@ -853,9 +853,13 @@ Dictionary BatchingFeasibilitySpike::_build_surface_inventory(const Vector<Surfa
 	result["projected_material_page_bytes"] = projected_material_page_bytes;
 	result["duplicate_texture_residency_bytes"] = projected_material_page_bytes;
 	result["source_and_page_texture_bytes"] = texture_source_bytes + projected_material_page_bytes;
-	result["material_page_budget_bytes"] = GPUBatching::Budgets::MATERIAL_PAGE_BYTE_BUDGET;
+	result["material_aggregate_budget_bytes"] =
+			GPUBatching::Budgets::MATERIAL_AGGREGATE_BYTE_BUDGET;
+	result["material_albedo_budget_bytes"] =
+			GPUBatching::Budgets::MATERIAL_ALBEDO_BYTE_BUDGET;
 	result["material_page_budget_fits"] =
-			projected_material_page_bytes <= GPUBatching::Budgets::MATERIAL_PAGE_BYTE_BUDGET &&
+			texture_source_bytes + projected_material_page_bytes <=
+					GPUBatching::Budgets::MATERIAL_ALBEDO_BYTE_BUDGET &&
 			material_page_groups.size() <= GPUBatching::Budgets::MAX_MATERIAL_PAGES;
 	result["material_page_group_sizes"] = material_page_group_sizes;
 	result["material_page_group_entry_counts"] = material_page_group_entry_counts;

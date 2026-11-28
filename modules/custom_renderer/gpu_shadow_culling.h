@@ -247,6 +247,7 @@ inline constexpr const char GPUSHADOW_INDIRECT_GLSL[] = R"glsl(#[vertex]
 #VERSION_DEFINES
 
 layout(location = 0) in vec3 vertex_position;
+layout(location = 0) out float dp_clip;
 
 layout(set = 0, binding = 0, std430) readonly buffer CasterRecords {
 	uint data[];
@@ -286,12 +287,17 @@ void main() {
 		const float z_far = abs(view.depth_scale);
 		const float side = view.depth_scale < 0.0 ? -1.0 : 1.0;
 		view_position.z *= side;
+		dp_clip = view_position.z;
 		const float distance = length(view_position.xyz);
 		vec3 projected = normalize(view_position.xyz);
 		projected.xy /= 1.0 - projected.z;
 		projected.z = distance / z_far * 2.0 - 1.0;
-		gl_Position = vec4(projected, 1.0);
+		gl_Position = vec4(
+				projected.xy,
+				0.5 - 0.5 * projected.z,
+				1.0);
 	} else {
+		dp_clip = -1.0;
 		gl_Position = view_position;
 	}
 }
@@ -302,7 +308,12 @@ void main() {
 
 #VERSION_DEFINES
 
+layout(location = 0) in float dp_clip;
+
 void main() {
+	if (dp_clip > 0.0) {
+		discard;
+	}
 }
 )glsl";
 
@@ -314,6 +325,7 @@ inline constexpr const char GPUSHADOW_INDIRECT_DUAL_PARABOLOID_GLSL[] =
 #VERSION_DEFINES
 
 layout(location = 0) in vec3 vertex_position;
+layout(location = 0) out float dp_clip;
 
 layout(set = 0, binding = 0, std430) readonly buffer CasterRecords {
 	uint data[];
@@ -352,11 +364,15 @@ void main() {
 	const float z_far = abs(view.depth_scale);
 	const float side = view.depth_scale < 0.0 ? -1.0 : 1.0;
 	view_position.z *= side;
+	dp_clip = view_position.z;
 	const float distance = length(view_position.xyz);
 	vec3 projected = normalize(view_position.xyz);
 	projected.xy /= 1.0 - projected.z;
 	projected.z = distance / z_far * 2.0 - 1.0;
-	gl_Position = vec4(projected, 1.0);
+	gl_Position = vec4(
+			projected.xy,
+			0.5 - 0.5 * projected.z,
+			1.0);
 }
 
 #[fragment]
@@ -365,7 +381,12 @@ void main() {
 
 #VERSION_DEFINES
 
+layout(location = 0) in float dp_clip;
+
 void main() {
+	if (dp_clip > 0.0) {
+		discard;
+	}
 }
 )glsl";
 

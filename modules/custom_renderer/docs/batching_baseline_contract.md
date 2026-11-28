@@ -103,20 +103,22 @@ surfaces remain on the direct path.
 
 ## Frozen GPU ABI
 
-`gpu_batching_abi.h` is version 2 and includes only `<cstddef>` and
+`gpu_batching_abi.h` is version 4 and includes only `<cstddef>` and
 `<cstdint>`. It has no Forward+, Deferred, GI, strategy or rendering-server
 headers.
 
 | Structure | Size | Alignment |
 |---|---:|---:|
 | `InstanceRecord` | 64 | 16 |
-| `MaterialRecord` | 64 | 16 |
+| `MaterialRecord` | 96 | 16 |
 | `GeometryRange` | 16 | 16 |
 | `IndirectIndexedCommand` | 20 | 4 |
 
 Compile-time assertions freeze every size, alignment and key field offset.
 Canonical vertex layout version 2 uses a 32-byte stride containing position,
 packed normal, packed tangent with handedness, and UV1.
+Material layout version 4 packs six texture page/layer placements into two
+32-bit words and appends UV1 scale and offset.
 The spike runner also rejects unexpected ABI summaries and rejects any new
 header dependency outside the two C++ standard headers.
 
@@ -128,7 +130,11 @@ count. Indexed indirect commands use the five 32-bit fields required by
 
 | Setting | Value |
 |---|---:|
-| Material-page byte budget | 512 MiB |
+| Material source-plus-page aggregate budget | 1536 MiB |
+| Albedo sub-budget | 512 MiB |
+| Normal sub-budget | 768 MiB |
+| Roughness/metallic/AO sub-budget | 64 MiB |
+| Emission sub-budget | 192 MiB |
 | Maximum material pages | 16 |
 | Geometry vertex-byte budget | 256 MiB |
 | Geometry index-byte budget | 128 MiB |

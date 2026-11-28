@@ -17,10 +17,9 @@ layout(push_constant, std430) uniform DrawIndex {
 	vec4 transform_1;
 	vec4 transform_2;
 	vec4 albedo;
+	vec4 uv_transform;
 	uint sampler_class;
 	uint flags;
-	uint padding_0;
-	uint padding_1;
 } draw_data;
 
 void main() {
@@ -48,16 +47,21 @@ layout(set = 0, binding = 3) uniform sampler2D albedo_filter_2;
 layout(set = 0, binding = 4) uniform sampler2D albedo_filter_3;
 layout(set = 0, binding = 5) uniform sampler2D albedo_filter_4;
 layout(set = 0, binding = 6) uniform sampler2D albedo_filter_5;
+layout(set = 0, binding = 7) uniform sampler2D albedo_filter_6;
+layout(set = 0, binding = 8) uniform sampler2D albedo_filter_7;
+layout(set = 0, binding = 9) uniform sampler2D albedo_filter_8;
+layout(set = 0, binding = 10) uniform sampler2D albedo_filter_9;
+layout(set = 0, binding = 11) uniform sampler2D albedo_filter_10;
+layout(set = 0, binding = 12) uniform sampler2D albedo_filter_11;
 
 layout(push_constant, std430) uniform DrawIndex {
 	vec4 transform_0;
 	vec4 transform_1;
 	vec4 transform_2;
 	vec4 albedo;
+	vec4 uv_transform;
 	uint sampler_class;
 	uint flags;
-	uint padding_0;
-	uint padding_1;
 } draw_data;
 
 vec4 sample_albedo(vec2 p_uv) {
@@ -72,11 +76,24 @@ vec4 sample_albedo(vec2 p_uv) {
 			return texture(albedo_filter_3, p_uv);
 		case 4:
 			return texture(albedo_filter_4, p_uv);
-		default:
+		case 5:
 			return texture(albedo_filter_5, p_uv);
+		case 6:
+			return texture(albedo_filter_6, p_uv);
+		case 7:
+			return texture(albedo_filter_7, p_uv);
+		case 8:
+			return texture(albedo_filter_8, p_uv);
+		case 9:
+			return texture(albedo_filter_9, p_uv);
+		case 10:
+			return texture(albedo_filter_10, p_uv);
+		default:
+			return texture(albedo_filter_11, p_uv);
 	}
 }
 
 void main() {
-	frag_color = sample_albedo(uv_interp) * draw_data.albedo;
+	const vec2 uv = uv_interp * draw_data.uv_transform.xy + draw_data.uv_transform.zw;
+	frag_color = sample_albedo(uv) * draw_data.albedo;
 }

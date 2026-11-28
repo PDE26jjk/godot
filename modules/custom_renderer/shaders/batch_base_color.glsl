@@ -49,78 +49,98 @@ layout(location = 0) in vec2 uv_interp;
 layout(location = 1) flat in uint material_index_interp;
 layout(location = 0) out vec4 frag_color;
 
-layout(set = 0, binding = 1) uniform sampler2DArray albedo_page_0;
-layout(set = 0, binding = 2) uniform sampler2DArray albedo_page_1;
-layout(set = 0, binding = 3) uniform sampler2DArray albedo_page_2;
-layout(set = 0, binding = 4) uniform sampler2DArray albedo_page_3;
-layout(set = 0, binding = 5) uniform sampler2DArray albedo_page_4;
-layout(set = 0, binding = 6) uniform sampler2DArray albedo_page_5;
-layout(set = 0, binding = 7) uniform sampler2DArray albedo_page_6;
-layout(set = 0, binding = 8) uniform sampler2DArray albedo_page_7;
-layout(set = 0, binding = 9) uniform sampler2DArray albedo_page_8;
-layout(set = 0, binding = 10) uniform sampler2DArray albedo_page_9;
-layout(set = 0, binding = 11) uniform sampler2DArray albedo_page_10;
-layout(set = 0, binding = 12) uniform sampler2DArray albedo_page_11;
-layout(set = 0, binding = 13) uniform sampler2DArray albedo_page_12;
-layout(set = 0, binding = 14) uniform sampler2DArray albedo_page_13;
-layout(set = 0, binding = 15) uniform sampler2DArray albedo_page_14;
-layout(set = 0, binding = 16) uniform sampler2DArray albedo_page_15;
+layout(set = 0, binding = 1) uniform sampler2DArray material_page_0;
+layout(set = 0, binding = 2) uniform sampler2DArray material_page_1;
+layout(set = 0, binding = 3) uniform sampler2DArray material_page_2;
+layout(set = 0, binding = 4) uniform sampler2DArray material_page_3;
+layout(set = 0, binding = 5) uniform sampler2DArray material_page_4;
+layout(set = 0, binding = 6) uniform sampler2DArray material_page_5;
+layout(set = 0, binding = 7) uniform sampler2DArray material_page_6;
+layout(set = 0, binding = 8) uniform sampler2DArray material_page_7;
+layout(set = 0, binding = 9) uniform sampler2DArray material_page_8;
+layout(set = 0, binding = 10) uniform sampler2DArray material_page_9;
+layout(set = 0, binding = 11) uniform sampler2DArray material_page_10;
+layout(set = 0, binding = 12) uniform sampler2DArray material_page_11;
+layout(set = 0, binding = 13) uniform sampler2DArray material_page_12;
+layout(set = 0, binding = 14) uniform sampler2DArray material_page_13;
+layout(set = 0, binding = 15) uniform sampler2DArray material_page_14;
+layout(set = 0, binding = 16) uniform sampler2DArray material_page_15;
 
 struct MaterialData {
 	vec4 albedo;
 	vec4 emission;
-	uint albedo_page;
-	uint albedo_layer;
-	uint sampler_class;
+	uint texture_placements_low;
+	uint texture_placements_high;
 	uint flags;
 	float roughness;
 	float metallic;
 	float ao;
 	float alpha_scissor_threshold;
+	uint padding;
+	vec4 uv1_scale;
+	vec4 uv1_offset;
 };
 
 layout(set = 0, binding = 18, std430) readonly buffer Materials {
 	MaterialData records[];
 } materials;
 
-vec4 sample_albedo(vec3 p_uv_layer, uint p_page) {
-	switch (p_page) {
+const uint PLACEMENTS_PER_WORD = 3U;
+const uint PLACEMENT_BITS = 9U;
+const uint PLACEMENT_MASK = (1U << PLACEMENT_BITS) - 1U;
+const uint PAGE_MASK = 0x0FU;
+const uint LAYER_SHIFT = 4U;
+
+vec4 sample_material_page(MaterialData p_material, uint p_channel, vec2 p_uv) {
+	const uint word = p_channel < PLACEMENTS_PER_WORD
+			? p_material.texture_placements_low
+			: p_material.texture_placements_high;
+	const uint channel_in_word = p_channel < PLACEMENTS_PER_WORD
+			? p_channel
+			: p_channel - PLACEMENTS_PER_WORD;
+	const uint placement =
+			(word >> (channel_in_word * PLACEMENT_BITS)) & PLACEMENT_MASK;
+	const uint page = placement & PAGE_MASK;
+	const uint layer = placement >> LAYER_SHIFT;
+	const vec3 uv_layer = vec3(p_uv, float(layer));
+	switch (page) {
 		case 0:
-			return texture(albedo_page_0, p_uv_layer);
+			return texture(material_page_0, uv_layer);
 		case 1:
-			return texture(albedo_page_1, p_uv_layer);
+			return texture(material_page_1, uv_layer);
 		case 2:
-			return texture(albedo_page_2, p_uv_layer);
+			return texture(material_page_2, uv_layer);
 		case 3:
-			return texture(albedo_page_3, p_uv_layer);
+			return texture(material_page_3, uv_layer);
 		case 4:
-			return texture(albedo_page_4, p_uv_layer);
+			return texture(material_page_4, uv_layer);
 		case 5:
-			return texture(albedo_page_5, p_uv_layer);
+			return texture(material_page_5, uv_layer);
 		case 6:
-			return texture(albedo_page_6, p_uv_layer);
+			return texture(material_page_6, uv_layer);
 		case 7:
-			return texture(albedo_page_7, p_uv_layer);
+			return texture(material_page_7, uv_layer);
 		case 8:
-			return texture(albedo_page_8, p_uv_layer);
+			return texture(material_page_8, uv_layer);
 		case 9:
-			return texture(albedo_page_9, p_uv_layer);
+			return texture(material_page_9, uv_layer);
 		case 10:
-			return texture(albedo_page_10, p_uv_layer);
+			return texture(material_page_10, uv_layer);
 		case 11:
-			return texture(albedo_page_11, p_uv_layer);
+			return texture(material_page_11, uv_layer);
 		case 12:
-			return texture(albedo_page_12, p_uv_layer);
+			return texture(material_page_12, uv_layer);
 		case 13:
-			return texture(albedo_page_13, p_uv_layer);
+			return texture(material_page_13, uv_layer);
 		case 14:
-			return texture(albedo_page_14, p_uv_layer);
+			return texture(material_page_14, uv_layer);
 		default:
-			return texture(albedo_page_15, p_uv_layer);
+			return texture(material_page_15, uv_layer);
 	}
 }
 
 void main() {
 	MaterialData material = materials.records[material_index_interp];
-	frag_color = sample_albedo(vec3(uv_interp, float(material.albedo_layer)), material.albedo_page) * material.albedo;
+	const vec2 uv = uv_interp * material.uv1_scale.xy + material.uv1_offset.xy;
+	frag_color = sample_material_page(material, 0U, uv) * material.albedo;
 }

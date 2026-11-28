@@ -571,9 +571,21 @@ void RenderBaseColor::_render_scene(RenderDataRD *p_render_data, const Color &p_
 
 	CUSTOM_RENDERER_PROFILE_STAGE("Record BaseColor Pass");
 	shading_strategy->render(p_render_data, framebuffer, p_default_color);
-	CUSTOM_RENDERER_PROFILE_STAGE("Post Process + Tonemap");
 	const bool use_msaa = p_render_data->render_buffers->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED;
+	if (use_msaa) {
+		CUSTOM_RENDERER_PROFILE_STAGE("MSAA Resolve");
+	} else if (p_render_data->render_buffers->get_screen_space_aa() ==
+			RSE::VIEWPORT_SCREEN_SPACE_AA_FXAA) {
+		CUSTOM_RENDERER_PROFILE_STAGE("FXAA");
+	} else if (p_render_data->render_buffers->get_screen_space_aa() ==
+			RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA) {
+		CUSTOM_RENDERER_PROFILE_STAGE("SMAA");
+	} else {
+		CUSTOM_RENDERER_PROFILE_STAGE("AA Disabled");
+	}
+	CUSTOM_RENDERER_PROFILE_STAGE("Post Process + Tonemap");
 	_render_buffers_post_process_and_tonemap(p_render_data, use_msaa);
+	CUSTOM_RENDERER_PROFILE_STAGE("Composite + Tonemap");
 	CUSTOM_RENDERER_PROFILE_STAGE("Scene Complete");
 }
 
