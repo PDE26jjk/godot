@@ -36,6 +36,11 @@
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
 
 class CustomShadowRenderer;
+class ForwardSceneMaterialPass;
+
+namespace RendererSceneRenderImplementation {
+class SceneShaderForwardClustered;
+}
 
 class RenderBaseColor : public RendererSceneRenderRD {
 	class RenderBufferDataCustom : public RenderBufferCustomDataRD {
@@ -52,6 +57,8 @@ class RenderBaseColor : public RendererSceneRenderRD {
 
 	CustomShadingStrategy *shading_strategy = nullptr;
 	CustomShadowRenderer *shadow_renderer = nullptr;
+	RendererSceneRenderImplementation::SceneShaderForwardClustered *forward_material_scene_shader = nullptr;
+	ForwardSceneMaterialPass *forward_material_compatibility_pass = nullptr;
 	HashSet<StringName> reported_unsupported;
 	bool backend_reported = false;
 	bool retains_surface_data = false;

@@ -33,6 +33,8 @@
 
 #include "servers/rendering/renderer_geometry_instance.h"
 
+#include "core/templates/hash_map.h"
+
 #include <atomic>
 
 class CustomGeometryInstance : public RenderGeometryInstanceBase {
@@ -57,6 +59,13 @@ class CustomGeometryInstance : public RenderGeometryInstanceBase {
 	bool projector = false;
 
 public:
+	struct DeformationSnapshot {
+		uint64_t revision = 0;
+		uint64_t frame = 0;
+		uint32_t buffer = 0;
+	};
+	mutable HashMap<uint32_t, DeformationSnapshot> shadow_deformation_snapshots;
+
 	CustomGeometryInstance();
 	~CustomGeometryInstance();
 

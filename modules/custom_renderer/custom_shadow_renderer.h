@@ -213,6 +213,9 @@ private:
 		uint32_t index_count = 0;
 		uint32_t caster_index = GPUShadowCasterStore::INVALID_RECORD_INDEX;
 		uint32_t geometry_page = UINT32_MAX;
+		uint64_t deformation_revision = 0;
+		uint64_t deformation_frame = 0;
+		uint32_t deformation_buffer = 0;
 		bool gpu_eligible = false;
 	};
 
@@ -331,6 +334,7 @@ private:
 	bool instance_candidates_valid = false;
 	uint64_t cached_instance_revision = 0;
 	uint32_t cached_candidate_count = 0;
+	uint32_t last_geometry_pending = 0;
 	uint64_t cached_gpu_input_signature = 0;
 	uint64_t cached_gpu_result_signature = 0;
 	uint64_t cached_candidate_signature = 0;
@@ -346,6 +350,7 @@ private:
 	uint32_t gpu_count_request_casters = 0;
 	uint32_t gpu_count_request_groups = 0;
 	HashSet<String> reported_gpu_path_reasons;
+	HashSet<uint64_t> dynamic_revision_diagnostic_keys;
 	Stats stats;
 
 	void _initialize();

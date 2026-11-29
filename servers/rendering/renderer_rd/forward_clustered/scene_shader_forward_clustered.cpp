@@ -637,6 +637,55 @@ SceneShaderForwardClustered::~SceneShaderForwardClustered() {
 	material_storage->material_free(debug_shadow_splits_material);
 }
 
+String SceneShaderForwardClustered::build_default_defines(
+		uint32_t p_roughness_layers,
+		bool p_radiance_octmap_array,
+		uint32_t p_sdfgi_oct_size) {
+	String defines;
+	defines += "\n#define MAX_ROUGHNESS_LOD " + itos(p_roughness_layers - 1) + ".0\n";
+	if (p_radiance_octmap_array) {
+		defines += "\n#define USE_RADIANCE_OCTMAP_ARRAY \n";
+	}
+	defines += "\n#define SDFGI_OCT_SIZE " + itos(p_sdfgi_oct_size) + "\n";
+	defines += "\n#define MAX_DIRECTIONAL_LIGHT_DATA_STRUCTS " + itos(RendererSceneRender::MAX_DIRECTIONAL_LIGHTS) + "\n";
+
+	bool force_vertex_shading = GLOBAL_GET("rendering/shading/overrides/force_vertex_shading");
+	if (force_vertex_shading) {
+		defines += "\n#define USE_VERTEX_LIGHTING\n";
+	}
+
+	bool multi_bounce_occlusion = GLOBAL_GET("rendering/lights_and_shadows/multi_bounce_occlusion/enabled");
+	if (multi_bounce_occlusion) {
+		defines += "\n#define MULTI_BOUNCE_OCCLUSION_ENABLED\n";
+	}
+
+	bool specular_occlusion = GLOBAL_GET("rendering/reflections/specular_occlusion/enabled");
+	if (!specular_occlusion) {
+		defines += "\n#define SPECULAR_OCCLUSION_DISABLED\n";
+	}
+
+#ifdef MODULE_TEXTURE_STREAMING_ENABLED
+	bool texture_streaming = GLOBAL_GET("rendering/textures/streaming/enabled");
+	if (texture_streaming) {
+		defines += "\n#define TEXTURE_STREAMING\n";
+
+		bool prepass_enabled = GLOBAL_GET("rendering/driver/depth_prepass/enable");
+		if (prepass_enabled) {
+			defines += "\n#define TEXTURE_STREAMING_DEPTH_PREPASS\n";
+		}
+	}
+#endif
+
+	defines += "\n#define MAX_LIGHTMAP_TEXTURES " + itos(MAX_LIGHTMAPS) + "\n";
+	defines += "\n#define MAX_LIGHTMAPS " + itos(MAX_LIGHTMAPS) + "\n";
+	defines += "\n#define MATERIAL_UNIFORM_SET " + itos(MATERIAL_UNIFORM_SET) + "\n";
+#ifdef REAL_T_IS_DOUBLE
+	defines += "\n#define USE_DOUBLE_PRECISION \n";
+#endif
+
+	return defines;
+}
+
 void SceneShaderForwardClustered::init(const String p_defines) {
 	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
 

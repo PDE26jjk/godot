@@ -47,12 +47,12 @@ namespace RendererRD {
 class MaterialStorage : public RendererMaterialStorage {
 public:
 	enum class AlphaMode {
-		OPAQUE,
-		SCISSOR,
-		HASH,
-		BLEND,
-		DISCARD,
-		DEPTH_PREPASS,
+		ALPHA_MODE_OPAQUE,
+		ALPHA_MODE_SCISSOR,
+		ALPHA_MODE_HASH,
+		ALPHA_MODE_BLEND,
+		ALPHA_MODE_DISCARD,
+		ALPHA_MODE_DEPTH_PREPASS,
 	};
 
 	enum ShaderType {
@@ -512,6 +512,8 @@ public:
 	bool material_is_standard_shader(RID p_material) const;
 	bool material_is_standard_shader_deferred_compatible(RID p_material) const;
 	uint32_t material_get_standard_blend_mode(RID p_material) const;
+	String material_get_shader_code(RID p_material) const;
+	int material_get_render_priority(RID p_material) const;
 
 	virtual void material_set_next_pass(RID p_material, RID p_next_material) override;
 	virtual void material_set_render_priority(RID p_material, int priority) override;
@@ -546,6 +548,11 @@ public:
 			return material->data;
 		}
 	}
+
+	void material_update_now(RID p_material);
+	Vector<uint8_t> material_get_uniform_buffer_data(
+			RID p_material,
+			bool p_linear_color) const;
 
 	_FORCE_INLINE_ uint32_t num_materials() const {
 		return material_owner.get_rid_count();

@@ -5110,6 +5110,46 @@ void RenderForwardClustered::geometry_instance_free(RenderGeometryInstance *p_ge
 	geometry_instance_alloc.free(ginstance);
 }
 
+uint32_t RenderForwardClustered::get_render_pass_uniform_buffer_size() {
+	return sizeof(SceneState::UBO);
+}
+
+uint32_t RenderForwardClustered::get_scene_instance_data_size() {
+	return sizeof(SceneState::InstanceData);
+}
+
+void RenderForwardClustered::write_scene_instance_data(
+		uint8_t *p_destination,
+		const Transform3D &p_transform,
+		uint32_t p_flags,
+		uint32_t p_layer_mask,
+		int32_t p_shader_uniforms_offset,
+		const AABB &p_surface_aabb,
+		const Vector4 &p_uv_scale) {
+	ERR_FAIL_NULL(p_destination);
+
+	SceneState::InstanceData instance_data;
+	RendererRD::MaterialStorage::store_transform_transposed_3x4(p_transform, instance_data.transform);
+	RendererRD::MaterialStorage::store_transform_transposed_3x4(p_transform, instance_data.prev_transform);
+#ifdef REAL_T_IS_DOUBLE
+	RendererRD::MaterialStorage::split_double(p_transform.origin.x, &instance_data.transform[3], &instance_data.model_precision[0]);
+	RendererRD::MaterialStorage::split_double(p_transform.origin.y, &instance_data.transform[7], &instance_data.model_precision[1]);
+	RendererRD::MaterialStorage::split_double(p_transform.origin.z, &instance_data.transform[11], &instance_data.model_precision[2]);
+	RendererRD::MaterialStorage::split_double(p_transform.origin.x, &instance_data.prev_transform[3], &instance_data.prev_model_precision[0]);
+	RendererRD::MaterialStorage::split_double(p_transform.origin.y, &instance_data.prev_transform[7], &instance_data.prev_model_precision[1]);
+	RendererRD::MaterialStorage::split_double(p_transform.origin.z, &instance_data.prev_transform[11], &instance_data.prev_model_precision[2]);
+#endif
+	instance_data.flags = p_flags;
+	instance_data.layer_mask = p_layer_mask;
+	instance_data.instance_uniforms_ofs = uint32_t(MAX(p_shader_uniforms_offset, 0));
+	instance_data.material_feedback_index = UINT32_MAX;
+	instance_data.gi_offset = 0;
+	instance_data.set_lightmap_uv_scale(Rect2());
+	instance_data.set_compressed_aabb(p_surface_aabb);
+	instance_data.set_uv_scale(p_uv_scale);
+	memcpy(p_destination, &instance_data, sizeof(instance_data));
+}
+
 uint32_t RenderForwardClustered::geometry_instance_get_pair_mask() {
 	return (1 << RSE::INSTANCE_VOXEL_GI);
 }
@@ -5241,46 +5281,9 @@ RenderForwardClustered::RenderForwardClustered() {
 	/* SCENE SHADER */
 
 	{
-		String defines;
-		defines += "\n#define MAX_ROUGHNESS_LOD " + itos(get_roughness_layers() - 1) + ".0\n";
-		if (is_using_radiance_octmap_array()) {
-			defines += "\n#define USE_RADIANCE_OCTMAP_ARRAY \n";
-		}
-		defines += "\n#define SDFGI_OCT_SIZE " + itos(gi.sdfgi_get_lightprobe_octahedron_size()) + "\n";
-		defines += "\n#define MAX_DIRECTIONAL_LIGHT_DATA_STRUCTS " + itos(MAX_DIRECTIONAL_LIGHTS) + "\n";
-
-		bool force_vertex_shading = GLOBAL_GET("rendering/shading/overrides/force_vertex_shading");
-		if (force_vertex_shading) {
-			defines += "\n#define USE_VERTEX_LIGHTING\n";
-		}
-
-		bool multi_bounce_occlusion = GLOBAL_GET("rendering/lights_and_shadows/multi_bounce_occlusion/enabled");
-		if (multi_bounce_occlusion) {
-			defines += "\n#define MULTI_BOUNCE_OCCLUSION_ENABLED\n";
-		}
-
-		bool specular_occlusion = GLOBAL_GET("rendering/reflections/specular_occlusion/enabled");
-		if (!specular_occlusion) {
-			defines += "\n#define SPECULAR_OCCLUSION_DISABLED\n";
-		}
-
-#ifdef MODULE_TEXTURE_STREAMING_ENABLED
-		bool texture_streaming = GLOBAL_GET("rendering/textures/streaming/enabled");
-		if (texture_streaming) {
-			defines += "\n#define TEXTURE_STREAMING\n";
-
-			bool prepass_enabled = GLOBAL_GET("rendering/driver/depth_prepass/enable");
-			if (prepass_enabled) {
-				defines += "\n#define TEXTURE_STREAMING_DEPTH_PREPASS\n";
-			}
-		}
-#endif
-
 		{
 			//lightmaps
 			scene_state.max_lightmaps = MAX_LIGHTMAPS;
-			defines += "\n#define MAX_LIGHTMAP_TEXTURES " + itos(scene_state.max_lightmaps) + "\n";
-			defines += "\n#define MAX_LIGHTMAPS " + itos(scene_state.max_lightmaps) + "\n";
 
 			scene_state.lightmap_buffer = RD::get_singleton()->storage_buffer_create(sizeof(LightmapData) * scene_state.max_lightmaps);
 		}
@@ -5290,16 +5293,10 @@ RenderForwardClustered::RenderForwardClustered() {
 			scene_state.lightmap_captures = memnew_arr(LightmapCaptureData, scene_state.max_lightmap_captures);
 			scene_state.lightmap_capture_buffer = RD::get_singleton()->storage_buffer_create(sizeof(LightmapCaptureData) * scene_state.max_lightmap_captures);
 		}
-		{
-			defines += "\n#define MATERIAL_UNIFORM_SET " + itos(MATERIAL_UNIFORM_SET) + "\n";
-		}
-#ifdef REAL_T_IS_DOUBLE
-		{
-			defines += "\n#define USE_DOUBLE_PRECISION \n";
-		}
-#endif
-
-		scene_shader.init(defines);
+		scene_shader.init(SceneShaderForwardClustered::build_default_defines(
+				get_roughness_layers(),
+				is_using_radiance_octmap_array(),
+				gi.sdfgi_get_lightprobe_octahedron_size()));
 	}
 
 	/* shadow sampler */

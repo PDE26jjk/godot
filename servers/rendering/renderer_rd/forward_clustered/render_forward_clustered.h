@@ -61,16 +61,16 @@ class RenderForwardClustered : public RendererSceneRenderRD {
 	friend SceneShaderForwardClustered;
 
 	enum {
-		SCENE_UNIFORM_SET = 0,
-		RENDER_PASS_UNIFORM_SET = 1,
-		TRANSFORMS_UNIFORM_SET = 2,
-		MATERIAL_UNIFORM_SET = 3,
+		SCENE_UNIFORM_SET = SceneShaderForwardClustered::SCENE_UNIFORM_SET,
+		RENDER_PASS_UNIFORM_SET = SceneShaderForwardClustered::RENDER_PASS_UNIFORM_SET,
+		TRANSFORMS_UNIFORM_SET = SceneShaderForwardClustered::TRANSFORMS_UNIFORM_SET,
+		MATERIAL_UNIFORM_SET = SceneShaderForwardClustered::MATERIAL_UNIFORM_SET,
 	};
 
 	enum {
 		SDFGI_MAX_CASCADES = 8,
-		MAX_VOXEL_GI_INSTANCESS = 8,
-		MAX_LIGHTMAPS = 8,
+		MAX_VOXEL_GI_INSTANCESS = SceneShaderForwardClustered::MAX_VOXEL_GI_INSTANCESS,
+		MAX_LIGHTMAPS = SceneShaderForwardClustered::MAX_LIGHTMAPS,
 		MAX_VOXEL_GI_INSTANCESS_PER_INSTANCE = 2,
 		INSTANCE_DATA_BUFFER_MIN_SIZE = 4096
 	};
@@ -276,7 +276,7 @@ private:
 	enum {
 		INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT = 1 << 2,
 		INSTANCE_DATA_FLAGS_DYNAMIC = 1 << 3,
-		INSTANCE_DATA_FLAGS_NON_UNIFORM_SCALE = 1 << 4,
+		INSTANCE_DATA_FLAGS_NON_UNIFORM_SCALE = SceneShaderForwardClustered::INSTANCE_DATA_FLAG_NON_UNIFORM_SCALE,
 		INSTANCE_DATA_FLAG_USE_GI_BUFFERS = 1 << 5,
 		INSTANCE_DATA_FLAG_USE_SDFGI = 1 << 6,
 		INSTANCE_DATA_FLAG_USE_LIGHTMAP_CAPTURE = 1 << 7,
@@ -828,6 +828,17 @@ protected:
 	virtual void _render_particle_collider_heightfield(RID p_fb, const Transform3D &p_cam_transform, const Projection &p_cam_projection, const PagedArray<RenderGeometryInstance *> &p_instances) override;
 
 public:
+	static uint32_t get_render_pass_uniform_buffer_size();
+	static uint32_t get_scene_instance_data_size();
+	static void write_scene_instance_data(
+			uint8_t *p_destination,
+			const Transform3D &p_transform,
+			uint32_t p_flags,
+			uint32_t p_layer_mask,
+			int32_t p_shader_uniforms_offset,
+			const AABB &p_surface_aabb,
+			const Vector4 &p_uv_scale);
+
 	static RenderForwardClustered *get_singleton() { return singleton; }
 
 	ClusterBuilderSharedDataRD *get_cluster_builder_shared() { return &cluster_builder_shared; }

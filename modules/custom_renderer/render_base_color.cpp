@@ -34,12 +34,18 @@
 #include "custom_geometry_instance.h"
 #include "custom_renderer_profiling.h"
 #include "custom_shadow_renderer.h"
+#include "direct_path_statistics.h"
+#include "forward_material_compatibility.h"
 
 #include "core/os/os.h"
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
+#include "servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.h"
+#include "servers/rendering/renderer_rd/forward_clustered/scene_shader_forward_clustered.h"
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
 #include "servers/rendering/rendering_device_binds.h"
 #include "servers/rendering/rendering_server_globals.h"
+
+using namespace RendererSceneRenderImplementation;
 
 namespace {
 
@@ -463,6 +469,17 @@ void RenderBaseColor::RenderBufferDataCustom::free_data() {
 }
 
 RenderBaseColor::RenderBaseColor() {
+	forward_material_scene_shader = memnew(SceneShaderForwardClustered);
+	forward_material_scene_shader->init(
+			SceneShaderForwardClustered::build_default_defines(
+					get_roughness_layers(),
+					is_using_radiance_octmap_array(),
+					gi.sdfgi_get_lightprobe_octahedron_size()));
+	forward_material_scene_shader->depth_prepass_enabled = false;
+	forward_material_scene_shader->enable_advanced_shader_group();
+	forward_material_compatibility_pass =
+			memnew(ForwardSceneMaterialPass(forward_material_scene_shader));
+
 	if (OS::get_singleton()->get_environment("CUSTOM_RENDERER_STRATEGY") == "noop") {
 		shading_strategy = memnew(NoopShadingStrategy);
 	} else {
@@ -473,6 +490,10 @@ RenderBaseColor::RenderBaseColor() {
 			retains_surface_data = true;
 		}
 	}
+	if (shading_strategy) {
+		shading_strategy->set_forward_material_compatibility_pass(
+				forward_material_compatibility_pass);
+	}
 	RendererSceneRenderShadowHandoff::set_scene_candidates_required(
 			OS::get_singleton()->get_environment(
 					"CUSTOM_RENDERER_DISABLE_SHADOWS") != "1");
@@ -480,6 +501,10 @@ RenderBaseColor::RenderBaseColor() {
 
 RenderBaseColor::~RenderBaseColor() {
 	RendererSceneRenderShadowHandoff::set_scene_candidates_required(false);
+	if (forward_material_compatibility_pass) {
+		memdelete(forward_material_compatibility_pass);
+		forward_material_compatibility_pass = nullptr;
+	}
 	if (shadow_renderer) {
 		memdelete(shadow_renderer);
 		shadow_renderer = nullptr;
@@ -495,6 +520,10 @@ RenderBaseColor::~RenderBaseColor() {
 		}
 		memdelete(shading_strategy);
 		shading_strategy = nullptr;
+	}
+	if (forward_material_scene_shader) {
+		memdelete(forward_material_scene_shader);
+		forward_material_scene_shader = nullptr;
 	}
 	// Clear shared directional shadow state while the derived vtable is valid.
 	if (RSG::light_storage) {
@@ -550,6 +579,58 @@ void RenderBaseColor::_render_scene(RenderDataRD *p_render_data, const Color &p_
 
 	const RID framebuffer = rb_data->get_color_only_fb();
 	ERR_FAIL_COND(framebuffer.is_null());
+	Color clear_color = p_default_color;
+	if (p_render_data->environment.is_valid()) {
+		const RSE::EnvironmentBG background =
+				environment_get_background(p_render_data->environment);
+		if (background == RSE::ENV_BG_COLOR ||
+				background == RSE::ENV_BG_CLEAR_COLOR) {
+			clear_color = background == RSE::ENV_BG_CLEAR_COLOR
+					? p_default_color
+					: environment_get_bg_color(p_render_data->environment);
+			float energy_multiplier =
+					environment_get_bg_energy_multiplier(
+							p_render_data->environment);
+			energy_multiplier *= environment_get_bg_intensity(
+					p_render_data->environment);
+			if (p_render_data->camera_attributes.is_valid()) {
+				energy_multiplier *=
+						RSG::camera_attributes
+								->camera_attributes_get_exposure_normalization_factor(
+										p_render_data->camera_attributes);
+			}
+			clear_color = clear_color.srgb_to_linear();
+			clear_color.r *= energy_multiplier;
+			clear_color.g *= energy_multiplier;
+			clear_color.b *= energy_multiplier;
+		}
+	} else {
+		clear_color = p_default_color.srgb_to_linear();
+	}
+	RendererRD::LightStorage *compatibility_light_storage =
+			RendererRD::LightStorage::get_singleton();
+	ERR_FAIL_NULL(compatibility_light_storage);
+	uint32_t compatibility_directional_light_count = 0;
+	uint32_t compatibility_positional_light_count = 0;
+	compatibility_light_storage->update_light_buffers(
+			p_render_data,
+			*p_render_data->lights,
+			p_render_data->scene_data->cam_transform,
+			p_render_data->shadow_atlas,
+			true,
+			compatibility_directional_light_count,
+			compatibility_positional_light_count,
+			p_render_data->directional_light_soft_shadows);
+	compatibility_light_storage->update_reflection_probe_buffer(
+			p_render_data,
+			*p_render_data->reflection_probes,
+			p_render_data->scene_data->cam_transform.affine_inverse(),
+			p_render_data->environment);
+	RendererRD::TextureStorage::get_singleton()->update_decal_buffer(
+			*p_render_data->decals,
+			p_render_data->scene_data->cam_transform);
+	p_render_data->directional_light_count =
+			compatibility_directional_light_count;
 
 	if (!shading_strategy->prepare(p_render_data, framebuffer)) {
 		_report_unsupported_once(SNAME("strategy_prepare"));
@@ -567,13 +648,43 @@ void RenderBaseColor::_render_scene(RenderDataRD *p_render_data, const Color &p_
 				get_scene_pass(),
 				copy_effects,
 				shading_strategy->get_geometry_pool());
+		const CustomShadowRenderer::Stats shadow_stats =
+				shadow_renderer->get_stats();
+		DirectPathStatistics::get_singleton().set_shadow_snapshot(
+				shadow_stats.views,
+				shadow_stats.directional_views,
+				shadow_stats.cube_views,
+				shadow_stats.dual_paraboloid_views,
+				shadow_stats.spot_views,
+				shadow_stats.candidate_instances,
+				shadow_stats.draw_surfaces,
+				shadow_stats.cpu_fallback_draws,
+				shadow_stats.gpu_caster_fallbacks,
+				shadow_stats.gpu_path_selected,
+				shadow_stats.gpu_caster_count,
+				shadow_stats.storage_path,
+				shadow_stats.gpu_path_reason,
+				shadow_stats.geometry_pending,
+				shadow_stats.view_build_usec,
+				shadow_stats.primary_view_usec,
+				shadow_stats.reuse_view_usec,
+				shadow_stats.gpu_setup_usec,
+				shadow_stats.submit_usec,
+				shadow_stats.cpu_usec);
 	}
 
 	CUSTOM_RENDERER_PROFILE_STAGE("Record BaseColor Pass");
-	shading_strategy->render(p_render_data, framebuffer, p_default_color);
+	shading_strategy->render(p_render_data, framebuffer, clear_color);
 	const bool use_msaa = p_render_data->render_buffers->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED;
 	if (use_msaa) {
 		CUSTOM_RENDERER_PROFILE_STAGE("MSAA Resolve");
+		for (uint32_t view = 0;
+				view < p_render_data->render_buffers->get_view_count();
+				view++) {
+			RD::get_singleton()->texture_resolve_multisample(
+					p_render_data->render_buffers->get_color_msaa(view),
+					p_render_data->render_buffers->get_internal_texture(view));
+		}
 	} else if (p_render_data->render_buffers->get_screen_space_aa() ==
 			RSE::VIEWPORT_SCREEN_SPACE_AA_FXAA) {
 		CUSTOM_RENDERER_PROFILE_STAGE("FXAA");

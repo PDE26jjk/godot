@@ -35,6 +35,7 @@
 
 class CustomGeometryInstance;
 class BatchingGeometryPool;
+class ForwardSceneMaterialPass;
 
 class CustomShadingStrategy {
 public:
@@ -44,6 +45,10 @@ public:
 	virtual bool prepare(RenderDataRD *p_render_data, RID p_framebuffer) = 0;
 	virtual void render(RenderDataRD *p_render_data, RID p_framebuffer, const Color &p_clear_color) = 0;
 	virtual void release() = 0;
+	virtual void set_forward_material_compatibility_pass(
+			ForwardSceneMaterialPass *p_pass) {
+		(void)p_pass;
+	}
 	virtual BatchingGeometryPool *get_geometry_pool() { return nullptr; }
 	virtual uint32_t get_surface_pass_index(
 			const RenderDataRD *p_render_data,

@@ -108,6 +108,26 @@ Dictionary DirectPathFrameCounters::to_dictionary() const {
 	result["cluster_references"] = cluster_references;
 	result["cluster_maximum_cell"] = cluster_maximum_cell;
 	result["cluster_memory_bytes"] = cluster_memory_bytes;
+	result["shadow_views"] = shadow_views;
+	result["shadow_directional_views"] = shadow_directional_views;
+	result["shadow_cube_views"] = shadow_cube_views;
+	result["shadow_dual_paraboloid_views"] = shadow_dual_paraboloid_views;
+	result["shadow_spot_views"] = shadow_spot_views;
+	result["shadow_candidate_instances"] = shadow_candidate_instances;
+	result["shadow_draw_surfaces"] = shadow_draw_surfaces;
+	result["shadow_cpu_fallback_draws"] = shadow_cpu_fallback_draws;
+	result["shadow_gpu_caster_fallbacks"] = shadow_gpu_caster_fallbacks;
+	result["shadow_gpu_path_selected"] = shadow_gpu_path_selected;
+	result["shadow_gpu_caster_count"] = shadow_gpu_caster_count;
+	result["shadow_storage_path"] = shadow_storage_path;
+	result["shadow_gpu_path_reason"] = shadow_gpu_path_reason;
+	result["shadow_geometry_pending"] = shadow_geometry_pending;
+	result["shadow_view_build_usec"] = shadow_view_build_usec;
+	result["shadow_primary_view_usec"] = shadow_primary_view_usec;
+	result["shadow_reuse_view_usec"] = shadow_reuse_view_usec;
+	result["shadow_gpu_setup_usec"] = shadow_gpu_setup_usec;
+	result["shadow_submit_usec"] = shadow_submit_usec;
+	result["shadow_cpu_usec"] = shadow_cpu_usec;
 	result["device_pipeline_cache_enabled"] = device_pipeline_cache_enabled;
 	result["device_pipeline_cache_uuid"] = device_pipeline_cache_uuid;
 	return result;
@@ -336,6 +356,49 @@ void DirectPathStatistics::set_deferred_snapshot(
 	frame_counters.cluster_references = p_cluster_references;
 	frame_counters.cluster_maximum_cell = p_cluster_maximum_cell;
 	frame_counters.cluster_memory_bytes = p_cluster_memory_bytes;
+}
+
+void DirectPathStatistics::set_shadow_snapshot(
+		uint32_t p_views,
+		uint32_t p_directional_views,
+		uint32_t p_cube_views,
+		uint32_t p_dual_paraboloid_views,
+		uint32_t p_spot_views,
+		uint32_t p_candidate_instances,
+		uint32_t p_draw_surfaces,
+		uint32_t p_cpu_fallback_draws,
+		uint32_t p_gpu_caster_fallbacks,
+		uint32_t p_gpu_path_selected,
+		uint32_t p_gpu_caster_count,
+		const String &p_storage_path,
+		const String &p_gpu_path_reason,
+		uint32_t p_geometry_pending,
+		uint64_t p_view_build_usec,
+		uint64_t p_primary_view_usec,
+		uint64_t p_reuse_view_usec,
+		uint64_t p_gpu_setup_usec,
+		uint64_t p_submit_usec,
+		uint64_t p_cpu_usec) {
+	frame_counters.shadow_views = p_views;
+	frame_counters.shadow_directional_views = p_directional_views;
+	frame_counters.shadow_cube_views = p_cube_views;
+	frame_counters.shadow_dual_paraboloid_views = p_dual_paraboloid_views;
+	frame_counters.shadow_spot_views = p_spot_views;
+	frame_counters.shadow_candidate_instances = p_candidate_instances;
+	frame_counters.shadow_draw_surfaces = p_draw_surfaces;
+	frame_counters.shadow_cpu_fallback_draws = p_cpu_fallback_draws;
+	frame_counters.shadow_gpu_caster_fallbacks = p_gpu_caster_fallbacks;
+	frame_counters.shadow_gpu_path_selected = p_gpu_path_selected;
+	frame_counters.shadow_gpu_caster_count = p_gpu_caster_count;
+	frame_counters.shadow_storage_path = p_storage_path;
+	frame_counters.shadow_gpu_path_reason = p_gpu_path_reason;
+	frame_counters.shadow_geometry_pending = p_geometry_pending;
+	frame_counters.shadow_view_build_usec = p_view_build_usec;
+	frame_counters.shadow_primary_view_usec = p_primary_view_usec;
+	frame_counters.shadow_reuse_view_usec = p_reuse_view_usec;
+	frame_counters.shadow_gpu_setup_usec = p_gpu_setup_usec;
+	frame_counters.shadow_submit_usec = p_submit_usec;
+	frame_counters.shadow_cpu_usec = p_cpu_usec;
 }
 
 void DirectPathStatistics::set_draw_list_active(bool p_active) {

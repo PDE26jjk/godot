@@ -1290,6 +1290,7 @@ void MeshStorage::update_mesh_instances() {
 			if (mi_surface_uniform_set.is_null()) {
 				continue;
 			}
+			mi->surfaces[i].deformation_revision++;
 
 			bool array_is_2d = mi->mesh->surfaces[i]->format & RSE::ARRAY_FLAG_USE_2D_VERTICES;
 

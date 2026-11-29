@@ -38,11 +38,15 @@
 #include "clustered_light_builder.h"
 #include "custom_pipeline_cache.h"
 #include "custom_shading_strategy.h"
+#include "forward_material_compatibility.h"
 
 class CustomGeometryInstance;
 
 class BaseColorShadingStrategy : public CustomShadingStrategy {
 	static constexpr uint32_t SAMPLER_CLASS_COUNT = 12;
+
+	ForwardSceneMaterialPass *forward_material_compatibility_pass = nullptr;
+	LocalVector<ForwardSceneMaterialPass::DrawItem> forward_material_items;
 
 	enum ShaderMode {
 		SHADER_MODE_DIRECT,
@@ -58,6 +62,9 @@ class BaseColorShadingStrategy : public CustomShadingStrategy {
 		ShaderMode shader_mode = SHADER_MODE_DIRECT;
 		RD::PolygonCullMode cull_mode = RD::POLYGON_CULL_DISABLED;
 		uint32_t blend_mode = 0;
+		bool depth_test = true;
+		bool depth_write = true;
+		uint32_t overlay_flags = 0;
 
 		bool operator==(const PipelineBucketKey &p_other) const {
 			return vertex_format == p_other.vertex_format &&
@@ -65,7 +72,10 @@ class BaseColorShadingStrategy : public CustomShadingStrategy {
 					transparent == p_other.transparent &&
 					shader_mode == p_other.shader_mode &&
 					cull_mode == p_other.cull_mode &&
-					blend_mode == p_other.blend_mode;
+					blend_mode == p_other.blend_mode &&
+					depth_test == p_other.depth_test &&
+					depth_write == p_other.depth_write &&
+					overlay_flags == p_other.overlay_flags;
 		}
 
 		static uint32_t hash(const PipelineBucketKey &p_key) {
@@ -75,6 +85,9 @@ class BaseColorShadingStrategy : public CustomShadingStrategy {
 			hash ^= uint64_t(p_key.shader_mode) << 33;
 			hash ^= uint64_t(p_key.cull_mode) << 34;
 			hash ^= uint64_t(p_key.blend_mode) << 35;
+			hash ^= uint64_t(p_key.depth_test) << 39;
+			hash ^= uint64_t(p_key.depth_write) << 40;
+			hash ^= uint64_t(p_key.overlay_flags) << 41;
 			hash ^= hash >> 33;
 			return uint32_t(hash);
 		}
@@ -98,9 +111,17 @@ class BaseColorShadingStrategy : public CustomShadingStrategy {
 		uint32_t object_id = 0;
 		uint32_t material_id = 0;
 		uint32_t vertex_count = 0;
+		uint64_t input_mask = 0;
+		uint64_t deformation_revision = 0;
+		uint64_t deformation_frame = 0;
+		uint32_t deformation_buffer = 0;
+		RD::VertexFormatID active_vertex_format = RD::INVALID_FORMAT_ID;
 		uint32_t sampler_class = 5;
 		uint32_t material_flags = 0;
+		uint32_t overlay_flags = 0;
 		uint32_t blend_mode = 0;
+		float point_size = 1.0f;
+		float alpha_scissor_threshold = 0.0f;
 		Vector2 uv1_scale = Vector2(1.0f, 1.0f);
 		Vector2 uv1_offset;
 		float depth = 0.0f;
@@ -109,6 +130,7 @@ class BaseColorShadingStrategy : public CustomShadingStrategy {
 		bool page_rendering = false;
 		bool deferred_eligible = false;
 		bool forward_pbr_eligible = false;
+		bool point_size_emulated = false;
 		uint32_t geometry_page = UINT32_MAX;
 		GPUBatching::GeometryRange geometry_range;
 		uint32_t pass_index = 0;
@@ -180,7 +202,8 @@ class BaseColorShadingStrategy : public CustomShadingStrategy {
 		uint32_t frame_slot = 0;
 
 		bool operator==(const TextureUniformSetKey &p_other) const {
-			return texture == p_other.texture && frame_slot == p_other.frame_slot;
+			return texture == p_other.texture &&
+					frame_slot == p_other.frame_slot;
 		}
 
 		static uint32_t hash(const TextureUniformSetKey &p_key) {
@@ -229,6 +252,17 @@ class BaseColorShadingStrategy : public CustomShadingStrategy {
 		Vector2 uv1_scale = Vector2(1.0f, 1.0f);
 		Vector2 uv1_offset;
 		bool transparent = false;
+		bool unshaded = false;
+		bool depth_test = true;
+		bool depth_write = true;
+		bool use_point_size = false;
+		bool use_vertex_color = false;
+		bool vertex_color_srgb = false;
+		bool billboard = false;
+		bool fixed_size = false;
+		int32_t render_priority = 0;
+		float point_size = 1.0f;
+		uint32_t overlay_flags = 0;
 		bool page_rendering = true;
 		bool deferred_textures_paged = true;
 		bool standard_shader_compatible = true;
@@ -317,6 +351,8 @@ class BaseColorShadingStrategy : public CustomShadingStrategy {
 	bool deferred_missing_shadow_diagnostic_printed = false;
 	bool deferred_cluster_fallback_diagnostic_printed = false;
 	bool deferred_shadow_mapping_diagnostic_printed = false;
+	HashSet<uint64_t> dynamic_input_diagnostic_keys;
+	HashSet<uint64_t> dynamic_fallback_diagnostic_keys;
 
 	bool initialized = false;
 	bool batching_spike_completed = false;
@@ -348,7 +384,9 @@ class BaseColorShadingStrategy : public CustomShadingStrategy {
 
 	void _initialize();
 	void _free_resources();
-	RID _get_texture_uniform_set(RID p_texture, uint32_t p_frame_slot);
+	RID _get_texture_uniform_set(
+			RID p_texture,
+			uint32_t p_frame_slot);
 	RID _get_deferred_page_uniform_set(uint32_t p_frame_slot);
 	RID _get_page_uniform_set(uint32_t p_frame_slot);
 	RID _get_batch_uniform_set(uint32_t p_frame_slot);
@@ -391,7 +429,9 @@ class BaseColorShadingStrategy : public CustomShadingStrategy {
 			RD::DataFormat p_depth_format,
 			bool p_vrs_enabled,
 			uint32_t p_color_attachment_count = 1,
-			uint32_t p_blend_mode = 0) const;
+			uint32_t p_blend_mode = 0,
+			bool p_depth_test = true,
+			bool p_depth_write = true) const;
 
 public:
 	BaseColorShadingStrategy();
@@ -401,6 +441,10 @@ public:
 	virtual bool prepare(RenderDataRD *p_render_data, RID p_framebuffer) override;
 	virtual void render(RenderDataRD *p_render_data, RID p_framebuffer, const Color &p_clear_color) override;
 	virtual void release() override;
+	virtual void set_forward_material_compatibility_pass(
+			ForwardSceneMaterialPass *p_pass) override {
+		forward_material_compatibility_pass = p_pass;
+	}
 	virtual BatchingGeometryPool *get_geometry_pool() override { return geometry_pool; }
 	virtual uint32_t get_surface_pass_index(
 			const RenderDataRD *p_render_data,

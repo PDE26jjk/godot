@@ -109,6 +109,26 @@ struct DirectPathFrameCounters {
 	uint32_t cluster_references = 0;
 	uint32_t cluster_maximum_cell = 0;
 	uint64_t cluster_memory_bytes = 0;
+	uint32_t shadow_views = 0;
+	uint32_t shadow_directional_views = 0;
+	uint32_t shadow_cube_views = 0;
+	uint32_t shadow_dual_paraboloid_views = 0;
+	uint32_t shadow_spot_views = 0;
+	uint32_t shadow_candidate_instances = 0;
+	uint32_t shadow_draw_surfaces = 0;
+	uint32_t shadow_cpu_fallback_draws = 0;
+	uint32_t shadow_gpu_caster_fallbacks = 0;
+	uint32_t shadow_gpu_path_selected = 0;
+	uint32_t shadow_gpu_caster_count = 0;
+	String shadow_storage_path;
+	String shadow_gpu_path_reason;
+	uint32_t shadow_geometry_pending = 0;
+	uint64_t shadow_view_build_usec = 0;
+	uint64_t shadow_primary_view_usec = 0;
+	uint64_t shadow_reuse_view_usec = 0;
+	uint64_t shadow_gpu_setup_usec = 0;
+	uint64_t shadow_submit_usec = 0;
+	uint64_t shadow_cpu_usec = 0;
 	bool device_pipeline_cache_enabled = false;
 	String device_pipeline_cache_uuid;
 
@@ -204,6 +224,27 @@ public:
 			uint32_t p_cluster_references,
 			uint32_t p_cluster_maximum_cell,
 			uint64_t p_cluster_memory_bytes);
+	void set_shadow_snapshot(
+			uint32_t p_views,
+			uint32_t p_directional_views,
+			uint32_t p_cube_views,
+			uint32_t p_dual_paraboloid_views,
+			uint32_t p_spot_views,
+			uint32_t p_candidate_instances,
+			uint32_t p_draw_surfaces,
+			uint32_t p_cpu_fallback_draws,
+			uint32_t p_gpu_caster_fallbacks,
+			uint32_t p_gpu_path_selected,
+			uint32_t p_gpu_caster_count,
+			const String &p_storage_path,
+			const String &p_gpu_path_reason,
+			uint32_t p_geometry_pending,
+			uint64_t p_view_build_usec,
+			uint64_t p_primary_view_usec,
+			uint64_t p_reuse_view_usec,
+			uint64_t p_gpu_setup_usec,
+			uint64_t p_submit_usec,
+			uint64_t p_cpu_usec);
 	void set_draw_list_active(bool p_active);
 	bool is_draw_list_active() const;
 

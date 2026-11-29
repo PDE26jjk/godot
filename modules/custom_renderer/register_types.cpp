@@ -31,14 +31,18 @@
 #include "register_types.h"
 
 #include "base_color_renderer.h"
+#include "custom_renderer_diagnostics.h"
 #include "direct_path_benchmark.h"
 #include "render_base_color.h"
+#include "core/config/engine.h"
 #include "core/object/class_db.h"
 #include "servers/rendering/renderer_rd/renderer_compositor_rd.h"
 
 static RendererSceneRenderRD *create_render_base_color() {
 	return memnew(RenderBaseColor);
 }
+
+static CustomRendererDiagnostics *custom_renderer_diagnostics = nullptr;
 
 void initialize_custom_renderer_module(ModuleInitializationLevel p_level) {
 	if (p_level == MODULE_INITIALIZATION_LEVEL_SERVERS) {
@@ -50,11 +54,25 @@ void initialize_custom_renderer_module(ModuleInitializationLevel p_level) {
 		GDREGISTER_CLASS(BaseColorRenderer);
 		GDREGISTER_CLASS(DirectPathBenchmarkConfig);
 		GDREGISTER_CLASS(DirectPathBenchmark);
+		GDREGISTER_CLASS(CustomRendererDiagnostics);
+		custom_renderer_diagnostics = memnew(CustomRendererDiagnostics);
+		Engine::Singleton singleton;
+		singleton.class_name = "CustomRendererDiagnostics";
+		singleton.name = "CustomRendererDiagnostics";
+		singleton.ptr = custom_renderer_diagnostics;
+		singleton.user_created = true;
+		Engine::get_singleton()->add_singleton(singleton);
 	}
 }
 
 void uninitialize_custom_renderer_module(ModuleInitializationLevel p_level) {
 	if (p_level != MODULE_INITIALIZATION_LEVEL_SCENE) {
 		return;
+	}
+	if (custom_renderer_diagnostics) {
+		Engine::get_singleton()->remove_singleton(
+				"CustomRendererDiagnostics");
+		memdelete(custom_renderer_diagnostics);
+		custom_renderer_diagnostics = nullptr;
 	}
 }

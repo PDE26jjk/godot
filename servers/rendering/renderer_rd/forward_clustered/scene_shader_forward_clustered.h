@@ -74,6 +74,16 @@ public:
 		SHADER_COLOR_PASS_FLAG_COUNT = 1 << 5
 	};
 
+	enum {
+		SCENE_UNIFORM_SET = 0,
+		RENDER_PASS_UNIFORM_SET = 1,
+		TRANSFORMS_UNIFORM_SET = 2,
+		MATERIAL_UNIFORM_SET = 3,
+		MAX_LIGHTMAPS = 8,
+		MAX_VOXEL_GI_INSTANCESS = 8,
+		INSTANCE_DATA_FLAG_NON_UNIFORM_SCALE = 1 << 4,
+	};
+
 	enum PipelineVersion {
 		PIPELINE_VERSION_DEPTH_PASS,
 		PIPELINE_VERSION_DEPTH_PASS_DP,
@@ -350,6 +360,11 @@ public:
 	ShaderCompiler compiler;
 	bool emulate_point_size = false;
 	bool depth_prepass_enabled = false;
+
+	static String build_default_defines(
+			uint32_t p_roughness_layers,
+			bool p_radiance_octmap_array,
+			uint32_t p_sdfgi_oct_size);
 
 	RID default_shader;
 	RID default_material;

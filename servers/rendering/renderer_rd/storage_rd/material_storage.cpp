@@ -2484,6 +2484,29 @@ void MaterialStorage::_update_queued_materials() {
 	}
 }
 
+void MaterialStorage::material_update_now(RID p_material) {
+	Material *material = material_owner.get_or_null(p_material);
+	ERR_FAIL_NULL(material);
+	if (!material->data) {
+		return;
+	}
+	material->data->update_parameters(material->params, true, true);
+	material->uniform_dirty = false;
+	material->texture_dirty = false;
+}
+
+Vector<uint8_t> MaterialStorage::material_get_uniform_buffer_data(
+		RID p_material,
+		bool p_linear_color) const {
+	const Material *material = material_owner.get_or_null(p_material);
+	if (!material || !material->data ||
+			material->data->uniform_buffer[p_linear_color].is_null()) {
+		return Vector<uint8_t>();
+	}
+	return RD::get_singleton()->buffer_get_data(
+			material->data->uniform_buffer[p_linear_color]);
+}
+
 RID MaterialStorage::material_allocate() {
 	return material_owner.allocate_rid();
 }
@@ -2695,6 +2718,16 @@ uint32_t MaterialStorage::material_get_standard_blend_mode(
 	return uint32_t(material->shader->path_hint.get_slice(":", 2).to_int());
 }
 
+int MaterialStorage::material_get_render_priority(RID p_material) const {
+	const Material *material = material_owner.get_or_null(p_material);
+	return material ? material->priority : 0;
+}
+
+String MaterialStorage::material_get_shader_code(RID p_material) const {
+	const Material *material = material_owner.get_or_null(p_material);
+	return material && material->shader ? material->shader->code : String();
+}
+
 void MaterialStorage::material_set_next_pass(RID p_material, RID p_next_material) {
 	Material *material = material_owner.get_or_null(p_material);
 	ERR_FAIL_NULL(material);
@@ -2775,7 +2808,7 @@ RSE::CullMode RendererRD::MaterialStorage::material_get_cull_mode(RID p_material
 
 RendererRD::MaterialStorage::AlphaMode RendererRD::MaterialStorage::material_get_alpha_mode(RID p_material) const {
 	Material *material = material_owner.get_or_null(p_material);
-	ERR_FAIL_NULL_V(material, AlphaMode::OPAQUE);
+	ERR_FAIL_NULL_V(material, AlphaMode::ALPHA_MODE_OPAQUE);
 
 	if (material->shader && material->shader->type == ShaderType::SHADER_TYPE_3D &&
 			material->shader->data) {
@@ -2784,22 +2817,22 @@ RendererRD::MaterialStorage::AlphaMode RendererRD::MaterialStorage::material_get
 		if (sd_clustered) {
 			if (sd_clustered->uses_alpha_clip) {
 				return material->shader->code.contains("ALPHA_HASH_SCALE")
-						? AlphaMode::HASH
-						: AlphaMode::SCISSOR;
+						? AlphaMode::ALPHA_MODE_HASH
+						: AlphaMode::ALPHA_MODE_SCISSOR;
 			}
 			if (sd_clustered->uses_alpha || sd_clustered->uses_blend_alpha ||
 					sd_clustered->uses_screen_texture ||
 					sd_clustered->uses_depth_texture ||
 					sd_clustered->uses_normal_texture) {
-				return AlphaMode::BLEND;
+				return AlphaMode::ALPHA_MODE_BLEND;
 			}
 			if (sd_clustered->uses_depth_prepass_alpha) {
-				return AlphaMode::DEPTH_PREPASS;
+				return AlphaMode::ALPHA_MODE_DEPTH_PREPASS;
 			}
 			if (sd_clustered->uses_discard) {
-				return AlphaMode::DISCARD;
+				return AlphaMode::ALPHA_MODE_DISCARD;
 			}
-			return AlphaMode::OPAQUE;
+			return AlphaMode::ALPHA_MODE_OPAQUE;
 		}
 #endif // FORWARD_RD_ENABLED
 
@@ -2808,22 +2841,22 @@ RendererRD::MaterialStorage::AlphaMode RendererRD::MaterialStorage::material_get
 		if (sd_mobile) {
 			if (sd_mobile->uses_alpha_clip) {
 				return material->shader->code.contains("ALPHA_HASH_SCALE")
-						? AlphaMode::HASH
-						: AlphaMode::SCISSOR;
+						? AlphaMode::ALPHA_MODE_HASH
+						: AlphaMode::ALPHA_MODE_SCISSOR;
 			}
 			if (sd_mobile->uses_alpha || sd_mobile->uses_blend_alpha ||
 					sd_mobile->uses_screen_texture ||
 					sd_mobile->uses_depth_texture ||
 					sd_mobile->uses_normal_texture) {
-				return AlphaMode::BLEND;
+				return AlphaMode::ALPHA_MODE_BLEND;
 			}
 			if (sd_mobile->uses_depth_prepass_alpha) {
-				return AlphaMode::DEPTH_PREPASS;
+				return AlphaMode::ALPHA_MODE_DEPTH_PREPASS;
 			}
 			if (sd_mobile->uses_discard) {
-				return AlphaMode::DISCARD;
+				return AlphaMode::ALPHA_MODE_DISCARD;
 			}
-			return AlphaMode::OPAQUE;
+			return AlphaMode::ALPHA_MODE_OPAQUE;
 		}
 #endif // MOBILE_RD_ENABLED
 	}
@@ -2831,26 +2864,26 @@ RendererRD::MaterialStorage::AlphaMode RendererRD::MaterialStorage::material_get
 	if (material->shader) {
 		const String &code = material->shader->code;
 		if (code.contains("ALPHA_HASH_SCALE")) {
-			return AlphaMode::HASH;
+			return AlphaMode::ALPHA_MODE_HASH;
 		}
 		if (code.contains("ALPHA_SCISSOR_THRESHOLD")) {
-			return AlphaMode::SCISSOR;
+			return AlphaMode::ALPHA_MODE_SCISSOR;
 		}
 		if (code.contains("depth_prepass_alpha")) {
-			return AlphaMode::DEPTH_PREPASS;
+			return AlphaMode::ALPHA_MODE_DEPTH_PREPASS;
 		}
 		if (code.contains("ALPHA *= albedo.a") || code.contains("ALPHA = 1.0")) {
-			return AlphaMode::BLEND;
+			return AlphaMode::ALPHA_MODE_BLEND;
 		}
 		if (code.contains("discard;")) {
-			return AlphaMode::DISCARD;
+			return AlphaMode::ALPHA_MODE_DISCARD;
 		}
 	}
 
 	if (material->next_pass.is_valid()) {
 		return material_get_alpha_mode(material->next_pass);
 	}
-	return AlphaMode::OPAQUE;
+	return AlphaMode::ALPHA_MODE_OPAQUE;
 }
 
 void MaterialStorage::material_get_instance_shader_parameters(RID p_material, List<InstanceShaderParam> *r_parameters) {

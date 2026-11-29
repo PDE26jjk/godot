@@ -63,6 +63,17 @@ public:
 		INDIRECT_MULTIMESH_COMMAND_STRIDE = 5
 	};
 
+	struct MeshInstanceSurfaceVersionInfo {
+		uint64_t input_mask = 0;
+		uint32_t current_buffer = 0;
+		uint32_t previous_buffer = 0;
+		bool point_size_emulated = false;
+		uint64_t deformation_revision = 0;
+		uint64_t last_change = 0;
+		RD::VertexFormatID vertex_format = RD::INVALID_FORMAT_ID;
+		RID vertex_array;
+	};
+
 private:
 	static MeshStorage *singleton;
 
@@ -192,6 +203,7 @@ private:
 			uint32_t current_buffer = 0;
 			uint32_t previous_buffer = 0;
 			uint64_t last_change = 0;
+			uint64_t deformation_revision = 0;
 
 			Mesh::Surface::Version *versions = nullptr; //allocated on demand
 			uint32_t version_count = 0;
@@ -569,7 +581,15 @@ public:
 		s->version_lock.unlock();
 	}
 
-	_FORCE_INLINE_ void mesh_instance_surface_get_vertex_arrays_and_format(RID p_mesh_instance, uint64_t p_surface_index, uint64_t p_input_mask, bool p_input_motion_vectors, bool p_point_size_emulated, RID &r_vertex_array_rd, RD::VertexFormatID &r_vertex_format) {
+	_FORCE_INLINE_ void mesh_instance_surface_get_vertex_arrays_and_format(
+			RID p_mesh_instance,
+			uint64_t p_surface_index,
+			uint64_t p_input_mask,
+			bool p_input_motion_vectors,
+			bool p_point_size_emulated,
+			RID &r_vertex_array_rd,
+			RD::VertexFormatID &r_vertex_format,
+			MeshInstanceSurfaceVersionInfo *r_version_info = nullptr) {
 		MeshInstance *mi = mesh_instance_owner.get_or_null(p_mesh_instance);
 		ERR_FAIL_NULL(mi);
 		Mesh *mesh = mi->mesh;
@@ -600,6 +620,16 @@ public:
 			//we have this version, hooray
 			r_vertex_format = mis->versions[i].vertex_format;
 			r_vertex_array_rd = mis->versions[i].vertex_array;
+			if (r_version_info) {
+				r_version_info->input_mask = mis->versions[i].input_mask;
+				r_version_info->current_buffer = mis->versions[i].current_buffer;
+				r_version_info->previous_buffer = mis->versions[i].previous_buffer;
+				r_version_info->point_size_emulated = mis->versions[i].point_size_emulated;
+				r_version_info->deformation_revision = mis->deformation_revision;
+				r_version_info->last_change = mis->last_change;
+				r_version_info->vertex_format = mis->versions[i].vertex_format;
+				r_version_info->vertex_array = mis->versions[i].vertex_array;
+			}
 			s->version_lock.unlock();
 			return;
 		}
@@ -612,6 +642,16 @@ public:
 
 		r_vertex_format = mis->versions[version].vertex_format;
 		r_vertex_array_rd = mis->versions[version].vertex_array;
+		if (r_version_info) {
+			r_version_info->input_mask = mis->versions[version].input_mask;
+			r_version_info->current_buffer = mis->versions[version].current_buffer;
+			r_version_info->previous_buffer = mis->versions[version].previous_buffer;
+			r_version_info->point_size_emulated = mis->versions[version].point_size_emulated;
+			r_version_info->deformation_revision = mis->deformation_revision;
+			r_version_info->last_change = mis->last_change;
+			r_version_info->vertex_format = mis->versions[version].vertex_format;
+			r_version_info->vertex_array = mis->versions[version].vertex_array;
+		}
 
 		s->version_lock.unlock();
 	}

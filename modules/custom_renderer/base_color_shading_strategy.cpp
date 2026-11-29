@@ -41,6 +41,7 @@
 #include "shaders/page_base_color.glsl.gen.h"
 
 #include "core/os/os.h"
+#include "core/config/engine.h"
 #include "core/templates/hashfuncs.h"
 #include "core/templates/hash_set.h"
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
@@ -80,6 +81,17 @@ struct DirectDrawData {
 struct BatchDrawIndex {
 	uint32_t instance_index = 0;
 };
+
+// All documented editor-reserved overlay layers use the same material contract.
+constexpr uint32_t EDITOR_OVERLAY_LAYER_MASK =
+		(1U << 24) | (1U << 25) | (1U << 26) | (1U << 27) | (1U << 28) |
+		(1U << 29) | (1U << 30);
+
+constexpr uint32_t OVERLAY_FLAG_VERTEX_COLOR = 1U << 0;
+constexpr uint32_t OVERLAY_FLAG_SRGB_VERTEX_COLOR = 1U << 1;
+constexpr uint32_t OVERLAY_FLAG_POINT_SIZE = 1U << 2;
+constexpr uint32_t OVERLAY_FLAG_BILLBOARD = 1U << 3;
+constexpr uint32_t OVERLAY_FLAG_FIXED_SIZE = 1U << 4;
 
 static_assert(sizeof(DirectDrawData) == 88);
 static_assert(sizeof(CameraData) == 208);
@@ -394,7 +406,9 @@ void BaseColorShadingStrategy::_initialize() {
 	}
 }
 
-RID BaseColorShadingStrategy::_get_texture_uniform_set(RID p_texture, uint32_t p_frame_slot) {
+RID BaseColorShadingStrategy::_get_texture_uniform_set(
+		RID p_texture,
+		uint32_t p_frame_slot) {
 	RenderingDevice *rd = RD::get_singleton();
 	ERR_FAIL_NULL_V(rd, RID());
 
@@ -425,7 +439,10 @@ RID BaseColorShadingStrategy::_get_texture_uniform_set(RID p_texture, uint32_t p
 		uniforms.push_back(albedo_uniform);
 	}
 
-	const RID uniform_set = rd->uniform_set_create(uniforms, shader, 0);
+	const RID uniform_set = rd->uniform_set_create(
+			uniforms,
+			shader,
+			0);
 	if (uniform_set.is_valid()) {
 		texture_uniform_sets[key] = uniform_set;
 	}
@@ -758,7 +775,9 @@ CustomPipelineCache::Identity BaseColorShadingStrategy::_build_pipeline_identity
 		RD::DataFormat p_depth_format,
 		bool p_vrs_enabled,
 		uint32_t p_color_attachment_count,
-		uint32_t p_blend_mode) const {
+		uint32_t p_blend_mode,
+		bool p_depth_test,
+		bool p_depth_write) const {
 	CustomPipelineCache::Identity identity;
 	identity.shader = p_shader;
 	identity.framebuffer_format = p_framebuffer_format;
@@ -767,9 +786,11 @@ CustomPipelineCache::Identity BaseColorShadingStrategy::_build_pipeline_identity
 	identity.primitive = get_render_primitive(p_primitive);
 	identity.rasterization.cull_mode = p_cull_mode;
 	identity.multisample.sample_count = p_samples;
-	identity.depth_stencil.enable_depth_test = true;
-	identity.depth_stencil.enable_depth_write = !p_transparent;
-	identity.depth_stencil.depth_compare_operator = RD::COMPARE_OP_GREATER_OR_EQUAL;
+	identity.depth_stencil.enable_depth_test = p_depth_test;
+	identity.depth_stencil.enable_depth_write = p_depth_test && p_depth_write;
+	identity.depth_stencil.depth_compare_operator =
+			p_depth_test ? RD::COMPARE_OP_GREATER_OR_EQUAL
+						 : RD::COMPARE_OP_ALWAYS;
 	if (p_transparent) {
 		identity.color_blend = RD::PipelineColorBlendState::create_blend();
 		if (p_blend_mode == 1) {
@@ -1075,6 +1096,56 @@ BaseColorShadingStrategy::MaterialResolution BaseColorShadingStrategy::_resolve_
 			0.0f, 1.0f);
 	resolution.blend_mode = RendererRD::MaterialStorage::get_singleton()
 			->material_get_standard_blend_mode(p_material);
+	resolution.render_priority =
+			RendererRD::MaterialStorage::get_singleton()
+					->material_get_render_priority(p_material);
+	const String material_shader_code =
+			RendererRD::MaterialStorage::get_singleton()
+					->material_get_shader_code(p_material);
+	const int billboard_mode = int(_get_material_float_param(
+			p_material, SNAME("params_billboard_mode"),
+			_get_material_float_param(
+					p_material, SNAME("billboard_mode"), 0.0f)));
+	resolution.unshaded = material_shader_code.contains("unshaded");
+	resolution.depth_test = !material_shader_code.contains(
+			"depth_test_disabled");
+	resolution.depth_write =
+			resolution.depth_test &&
+			!material_shader_code.contains("depth_draw_never");
+	resolution.use_vertex_color =
+			material_shader_code.contains(
+					"Vertex Color Use as Albedo: Enabled");
+	resolution.vertex_color_srgb =
+			material_shader_code.contains(
+					"Vertex Color is sRGB: Enabled");
+	resolution.use_point_size =
+			material_shader_code.contains("Use Point Size: Enabled");
+	resolution.point_size = MAX(
+			_get_material_float_param(
+					p_material,
+					SNAME("params_point_size"),
+					_get_material_float_param(
+							p_material, SNAME("point_size"), 1.0f)),
+			1.0f);
+	resolution.billboard = billboard_mode != 0;
+	resolution.fixed_size =
+			material_shader_code.contains("Fixed Size: Enabled");
+	resolution.overlay_flags = 0;
+	resolution.overlay_flags |= resolution.use_vertex_color
+			? OVERLAY_FLAG_VERTEX_COLOR
+			: 0;
+	resolution.overlay_flags |= resolution.vertex_color_srgb
+			? OVERLAY_FLAG_SRGB_VERTEX_COLOR
+			: 0;
+	resolution.overlay_flags |= resolution.use_point_size
+			? OVERLAY_FLAG_POINT_SIZE
+			: 0;
+	resolution.overlay_flags |= resolution.billboard
+			? OVERLAY_FLAG_BILLBOARD
+			: 0;
+	resolution.overlay_flags |= resolution.fixed_size
+			? OVERLAY_FLAG_FIXED_SIZE
+			: 0;
 	resolution.specular = CLAMP(
 			_get_material_float_param(
 					p_material, SNAME("specular"), 0.5f),
@@ -1148,6 +1219,24 @@ BaseColorShadingStrategy::MaterialResolution BaseColorShadingStrategy::_resolve_
 	resolution.deferred_compatible =
 			resolution.standard_shader_compatible &&
 			resolution.deferred_parameter_compatible;
+	if (!resolution.standard_shader_compatible) {
+		resolution.use_vertex_color =
+				resolution.use_vertex_color ||
+				material_shader_code.contains("COLOR.");
+		resolution.vertex_color_srgb =
+				resolution.vertex_color_srgb ||
+				material_shader_code.contains("OUTPUT_IS_SRGB");
+		resolution.overlay_flags |= resolution.use_vertex_color
+				? OVERLAY_FLAG_VERTEX_COLOR
+				: 0;
+		resolution.overlay_flags |= resolution.vertex_color_srgb
+				? OVERLAY_FLAG_SRGB_VERTEX_COLOR
+				: 0;
+		if (material_shader_code.contains("ALPHA")) {
+			resolution.transparent = true;
+			resolution.depth_write = false;
+		}
+	}
 	const BatchingMaterialPagePool::Placement fallback =
 			material_page_pool->get_fallback();
 	resolution.page = fallback;
@@ -1159,8 +1248,11 @@ BaseColorShadingStrategy::MaterialResolution BaseColorShadingStrategy::_resolve_
 	if (!p_material.is_null()) {
 		const Variant transparency = RendererRD::MaterialStorage::get_singleton()->material_get_param(
 				p_material, SNAME("transparency"));
-		resolution.transparent = transparency.get_type() == Variant::INT &&
-				(int(transparency) == 1 || int(transparency) >= 3);
+		resolution.transparent =
+				resolution.transparent ||
+				(transparency.get_type() == Variant::INT &&
+						(int(transparency) == 1 ||
+								int(transparency) >= 3));
 		resolution.alpha_scissor_threshold = _get_material_float_param(
 				p_material, SNAME("alpha_scissor_threshold"), 0.5f);
 		const int transparency_mode = transparency.get_type() == Variant::INT
@@ -1172,6 +1264,9 @@ BaseColorShadingStrategy::MaterialResolution BaseColorShadingStrategy::_resolve_
 	}
 	if (!resolution.transparent) {
 		resolution.transparent = resolution.albedo.a < 0.999f;
+	}
+	if (resolution.transparent) {
+		resolution.depth_write = false;
 	}
 	String page_reason;
 	auto ensure_page = [&](RID p_texture, uint64_t p_revision, bool p_render_target,
@@ -2056,7 +2151,7 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 	const uint32_t frame_slot = gpu_storage->get_current_slot();
 	const RD::FramebufferFormatID framebuffer_format = rd->framebuffer_get_format(p_framebuffer);
 	const RD::TextureSamples samples = p_render_data->render_buffers->get_texture_samples();
-	const uint64_t input_mask =
+	const uint64_t scene_input_mask =
 			(1ULL << RSE::ARRAY_VERTEX) |
 			(1ULL << RSE::ARRAY_NORMAL) |
 			(1ULL << RSE::ARRAY_TANGENT) |
@@ -2066,6 +2161,9 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 	const RD::DataFormat depth_format = RenderSceneBuffersRD::get_depth_format(false, samples != RD::TEXTURE_SAMPLES_1, false);
 	const bool vrs_enabled = p_render_data->render_buffers->has_texture(RB_SCOPE_VRS, RB_TEXTURE);
 	const bool batching_spike_enabled = BatchingFeasibilitySpike::is_enabled();
+	const bool dynamic_input_diagnostics =
+			OS::get_singleton()->get_environment(
+					"CUSTOM_RENDERER_DYNAMIC_DIAGNOSTICS") == "1";
 	const bool first_instance_supported = !force_first_instance_unavailable &&
 			rd->has_feature(RD::SUPPORTS_DRAW_INDIRECT_FIRST_INSTANCE);
 	const bool batching_active = batching_enabled && first_instance_supported;
@@ -2092,6 +2190,7 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 	}
 
 	CUSTOM_RENDERER_PROFILE_STAGE("Collect Draw Items");
+	forward_material_items.clear();
 
 	uint32_t transparent_count = 0;
 	uint32_t skinned_count = 0;
@@ -2108,19 +2207,52 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 	for (uint32_t instance_index = 0; instance_index < p_render_data->instances->size(); instance_index++) {
 		RenderGeometryInstance *base_instance = (*p_render_data->instances)[instance_index];
 		CustomGeometryInstance *instance = static_cast<CustomGeometryInstance *>(base_instance);
-		if (!instance || !instance->data || instance->data->base_type != RSE::INSTANCE_MESH) {
+		if (!instance || !instance->data) {
 			continue;
 		}
 
-		const RID mesh = instance->data->base;
-		if (!batching_spike_completed && batching_spike_enabled && !batching_spike_mesh_set.has(mesh)) {
+		const RSE::InstanceType base_type = instance->data->base_type;
+		const bool force_editor_overlay_test =
+				OS::get_singleton()->get_environment(
+						"CUSTOM_RENDERER_TEST_EDITOR_OVERLAYS") == "1";
+		const bool editor_overlay =
+				(Engine::get_singleton()->is_editor_hint() ||
+						force_editor_overlay_test) &&
+				(instance->layer_mask & EDITOR_OVERLAY_LAYER_MASK) != 0;
+		if (base_type != RSE::INSTANCE_MESH &&
+				(base_type != RSE::INSTANCE_MULTIMESH || !editor_overlay)) {
+			continue;
+		}
+
+		const RID multimesh =
+				base_type == RSE::INSTANCE_MULTIMESH ? instance->data->base : RID();
+		const RID mesh = multimesh.is_valid()
+				? mesh_storage->multimesh_get_mesh(multimesh)
+				: instance->data->base;
+		if (mesh.is_null()) {
+			continue;
+		}
+		const uint32_t instance_count = multimesh.is_valid()
+				? mesh_storage->multimesh_get_instances_to_draw(multimesh)
+				: 1;
+		if (instance_count == 0) {
+			continue;
+		}
+
+		if (!multimesh.is_valid() &&
+				!batching_spike_completed && batching_spike_enabled &&
+				!batching_spike_mesh_set.has(mesh)) {
 			batching_spike_mesh_set.insert(mesh);
 			batching_spike_meshes.push_back(mesh);
 		}
 		uint32_t surface_count = 0;
 		const RID *mesh_materials = mesh_storage->mesh_get_surface_count_and_materials(mesh, surface_count);
-		const bool skinned = instance->mesh_instance.is_valid();
-		const bool blend_shape = mesh_storage->mesh_get_blend_shape_count(mesh) > 0;
+		const bool skinned =
+				base_type == RSE::INSTANCE_MESH &&
+				instance->mesh_instance.is_valid();
+		const bool blend_shape =
+				base_type == RSE::INSTANCE_MESH &&
+				mesh_storage->mesh_get_blend_shape_count(mesh) > 0;
 		const uint32_t object_id = _get_object_id(instance);
 		const uint64_t object_identity = uint64_t(reinterpret_cast<uintptr_t>(instance));
 		const float instance_depth = (instance->transform.origin - camera_origin).dot(camera_forward);
@@ -2141,12 +2273,80 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 
 			const RSE::PrimitiveType primitive = mesh_storage->mesh_surface_get_primitive(surface);
 			const uint64_t source_format = mesh_storage->mesh_surface_get_format(surface);
+			if (editor_overlay) {
+				uint32_t instance_flags = instance->base_flags;
+				if (instance->non_uniform_scale) {
+					instance_flags |=
+							SceneShaderForwardClustered::
+									INSTANCE_DATA_FLAG_NON_UNIFORM_SCALE;
+				}
+				float fade_alpha = 1.0f;
+				if (instance->fade_near || instance->fade_far) {
+					const float fade_distance =
+							instance->transformed_aabb.get_center().distance_to(
+									camera_origin);
+					if (instance->fade_far &&
+							fade_distance > instance->fade_far_begin) {
+						fade_alpha = Math::smoothstep(
+								0.0f,
+								1.0f,
+								1.0f -
+										(fade_distance -
+												instance->fade_far_begin) /
+												(instance->fade_far_end -
+														instance->fade_far_begin));
+					} else if (instance->fade_near &&
+							fade_distance < instance->fade_near_end) {
+						fade_alpha = Math::smoothstep(
+								0.0f,
+								1.0f,
+								(fade_distance - instance->fade_near_begin) /
+										(instance->fade_near_end -
+												instance->fade_near_begin));
+					}
+				}
+				fade_alpha *= instance->force_alpha * instance->parent_fade_alpha;
+				constexpr uint32_t fade_shift =
+						ForwardSceneMaterialPass::INSTANCE_DATA_FLAGS_FADE_SHIFT;
+				constexpr uint32_t fade_mask =
+						ForwardSceneMaterialPass::INSTANCE_DATA_FLAGS_FADE_MASK;
+				instance_flags =
+						(instance_flags & ~fade_mask) |
+						(uint32_t(CLAMP(fade_alpha, 0.0f, 1.0f) * 255.0f)
+								<< fade_shift);
+
+				ForwardSceneMaterialPass::DrawItem item;
+				item.mesh = mesh;
+				item.multimesh = multimesh;
+				item.surface_index = surface_index;
+				item.instance_count = instance_count;
+				item.material = material;
+				item.mesh_instance = instance->mesh_instance;
+				item.skeleton = instance->data->skeleton;
+				item.transform = instance->transform;
+				item.layer_mask = instance->layer_mask;
+				item.instance_flags = instance_flags;
+				item.shader_uniforms_offset =
+						instance->shader_uniforms_offset;
+				item.mirror = instance->mirror;
+				item.non_uniform_scale = instance->non_uniform_scale;
+				item.depth = instance_depth;
+				item.render_priority =
+						RendererRD::MaterialStorage::get_singleton()
+								->material_get_render_priority(material);
+				forward_material_items.push_back(item);
+				(void)primitive;
+				(void)source_format;
+				continue;
+			}
 			const bool source_has_normal =
 					(source_format & RSE::ARRAY_FORMAT_NORMAL) != 0;
 			const bool source_has_tangent =
 					(source_format & RSE::ARRAY_FORMAT_TANGENT) != 0;
-			const MaterialResolution material_resolution = _resolve_material(material);
+			MaterialResolution material_resolution = _resolve_material(material);
 			const bool transparent = material_resolution.transparent;
+			const uint64_t input_mask = scene_input_mask;
+			const bool point_size_emulated = false;
 			if (!transparent && !material_resolution.standard_shader_compatible) {
 				deferred_custom_shader_fallbacks++;
 			} else if (!transparent &&
@@ -2156,6 +2356,8 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 
 			RID vertex_array;
 			RD::VertexFormatID vertex_format = RD::INVALID_FORMAT_ID;
+			RendererRD::MeshStorage::MeshInstanceSurfaceVersionInfo
+					version_info;
 			RID index_array;
 			uint32_t draw_vertex_count = 0;
 			bool pooled_geometry = false;
@@ -2185,10 +2387,17 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 				draw_vertex_count = mesh_storage->mesh_surface_get_vertex_count(surface);
 				if (skinned) {
 					mesh_storage->mesh_instance_surface_get_vertex_arrays_and_format(
-							instance->mesh_instance, surface_index, input_mask, false, false, vertex_array, vertex_format);
+							instance->mesh_instance,
+							surface_index,
+							input_mask,
+							false,
+							point_size_emulated,
+							vertex_array,
+							vertex_format,
+							&version_info);
 				} else {
 					mesh_storage->mesh_surface_get_vertex_arrays_and_format(
-							surface, input_mask, false, false, vertex_array, vertex_format);
+							surface, input_mask, false, point_size_emulated, vertex_array, vertex_format);
 				}
 				index_array = mesh_storage->mesh_surface_get_index_array(surface, 0);
 				geometry_range.first_index = 0;
@@ -2198,6 +2407,75 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 			}
 			if (vertex_array.is_null() || vertex_format == RD::INVALID_FORMAT_ID) {
 				continue;
+			}
+			if (dynamic_input_diagnostics &&
+					(skinned || blend_shape)) {
+				const uint64_t diagnostic_key =
+						uint64_t(object_id) << 32 ^
+						uint64_t(surface_index) << 16 ^
+						uint64_t(instance->mesh_instance.get_id());
+				if (!dynamic_input_diagnostic_keys.has(diagnostic_key)) {
+					dynamic_input_diagnostic_keys.insert(diagnostic_key);
+					print_line(vformat(
+							"[CustomRendererDynamicInput] surface=%d skinned=%d "
+							"blend_shape=%d source_format=0x%016x "
+							"active_mask=0x%016x active_format=%d "
+							"buffer=%d previous_buffer=%d revision=%s "
+							"frame=%s source_normal=%d source_tangent=%d",
+							int(surface_index),
+							skinned ? 1 : 0,
+							blend_shape ? 1 : 0,
+							source_format,
+							version_info.input_mask,
+							int(version_info.vertex_format),
+							version_info.current_buffer,
+							version_info.previous_buffer,
+							itos(version_info.deformation_revision),
+							itos(version_info.last_change),
+							source_has_normal ? 1 : 0,
+							source_has_tangent ? 1 : 0));
+				}
+			}
+			const bool active_dynamic_version_valid =
+					(!skinned && !blend_shape) ||
+					(version_info.deformation_revision > 0 &&
+							version_info.input_mask == input_mask &&
+							version_info.vertex_format == vertex_format);
+			const bool dynamic_material_basis_valid =
+					(!skinned && !blend_shape) ||
+					(source_has_normal &&
+							(source_has_tangent ||
+									!material_resolution.normal_texture.is_valid()));
+			bool shadow_revision_matches = true;
+			CustomGeometryInstance::DeformationSnapshot *shadow_snapshot =
+					instance->shadow_deformation_snapshots.getptr(surface_index);
+			if (skinned || blend_shape) {
+				if (shadow_snapshot != nullptr &&
+						shadow_snapshot->frame == version_info.last_change) {
+					shadow_revision_matches =
+							shadow_snapshot->revision ==
+									version_info.deformation_revision &&
+							shadow_snapshot->buffer ==
+									version_info.current_buffer;
+				}
+				if (!shadow_revision_matches) {
+					const uint64_t fallback_key =
+							uint64_t(object_id) << 32 ^
+							uint64_t(surface_index) << 16 ^
+							0x53484457U;
+					if (!dynamic_fallback_diagnostic_keys.has(fallback_key)) {
+						dynamic_fallback_diagnostic_keys.insert(fallback_key);
+						WARN_PRINT(vformat(
+								"[CustomRendererDynamicFallback] surface=%d "
+								"reason=shadow_revision_mismatch visible=%s "
+								"shadow=%s",
+								int(surface_index),
+								itos(version_info.deformation_revision),
+								itos(shadow_snapshot
+												? shadow_snapshot->revision
+												: 0)));
+					}
+				}
 			}
 
 			if (!batching_spike_completed && batching_spike_enabled) {
@@ -2219,7 +2497,11 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 			}
 
 			const float alpha = material_resolution.albedo.a * instance->force_alpha;
-			const bool page_rendering = material_resolution.page_rendering;
+			const bool page_rendering =
+					material_resolution.page_rendering &&
+					active_dynamic_version_valid &&
+					dynamic_material_basis_valid &&
+					shadow_revision_matches;
 
 			GPUBatching::MaterialRecord material_record;
 			material_record.albedo[0] = material_resolution.albedo.r;
@@ -2265,32 +2547,49 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 			material_record.uv1_offset[2] = 0.0f;
 			material_record.uv1_offset[3] = 0.0f;
 
-			BatchingGPUStorage::MaterialKey material_key;
-			material_key.material = material;
-			memcpy(&material_key.alpha_bits, &alpha, sizeof(float));
-			const uint32_t material_index = gpu_storage->write_material(material_key, material_record);
+			uint32_t material_index = BatchingGPUStorage::INVALID_RECORD_INDEX;
+			uint32_t instance_record_index =
+					BatchingGPUStorage::INVALID_RECORD_INDEX;
+			bool storage_records_valid = true;
+			{
+				BatchingGPUStorage::MaterialKey material_key;
+				material_key.material = material;
+				memcpy(&material_key.alpha_bits, &alpha, sizeof(float));
+				material_index = gpu_storage->write_material(
+						material_key, material_record);
 
-			GPUBatching::InstanceRecord instance_record;
-			store_affine_transform(instance->transform, instance_record.transform);
-			instance_record.material_index = material_index;
-			instance_record.object_id = object_id;
-			instance_record.flags = transparent ? 0 : GPUBatching::INSTANCE_FLAG_OPAQUE;
-			instance_record.padding = 0;
+				GPUBatching::InstanceRecord instance_record;
+				store_affine_transform(
+						instance->transform, instance_record.transform);
+				instance_record.material_index = material_index;
+				instance_record.object_id = object_id;
+				instance_record.flags = transparent
+						? 0
+						: GPUBatching::INSTANCE_FLAG_OPAQUE;
+				instance_record.padding = 0;
 
-			BatchingGPUStorage::InstanceKey instance_key;
-			instance_key.object_identity = object_identity;
-			instance_key.surface_index = surface_index;
-			const uint32_t instance_record_index = material_index == BatchingGPUStorage::INVALID_RECORD_INDEX
-					? BatchingGPUStorage::INVALID_RECORD_INDEX
-					: gpu_storage->write_instance(instance_key, instance_record);
-			const bool storage_records_valid = gpu_storage->validate_indices(instance_record_index, material_index);
-			if (!storage_records_valid) {
-				gpu_storage->record_invalid_indices(instance_record_index, material_index);
+				BatchingGPUStorage::InstanceKey instance_key;
+				instance_key.object_identity = object_identity;
+				instance_key.surface_index = surface_index;
+				instance_record_index =
+						material_index ==
+								BatchingGPUStorage::INVALID_RECORD_INDEX
+						? BatchingGPUStorage::INVALID_RECORD_INDEX
+						: gpu_storage->write_instance(
+								  instance_key, instance_record);
+				storage_records_valid = gpu_storage->validate_indices(
+						instance_record_index, material_index);
+				if (!storage_records_valid) {
+					gpu_storage->record_invalid_indices(
+							instance_record_index, material_index);
+				}
 			}
 
 			RID uniform_set;
 			if (!page_rendering || !storage_records_valid) {
-				uniform_set = _get_texture_uniform_set(material_resolution.texture, frame_slot);
+				uniform_set = _get_texture_uniform_set(
+						material_resolution.texture,
+						frame_slot);
 				if (uniform_set.is_null()) {
 					continue;
 				}
@@ -2298,10 +2597,15 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 
 			DrawItem item;
 			item.pipeline_key.vertex_format = vertex_format;
-			item.pipeline_key.primitive = primitive;
+			item.pipeline_key.primitive = point_size_emulated
+					? RSE::PRIMITIVE_TRIANGLES
+					: primitive;
 			item.pipeline_key.transparent = transparent;
 			item.pipeline_key.cull_mode = material_resolution.cull_mode;
 			item.pipeline_key.blend_mode = material_resolution.blend_mode;
+			item.pipeline_key.depth_test = material_resolution.depth_test;
+			item.pipeline_key.depth_write = material_resolution.depth_write;
+			item.pipeline_key.overlay_flags = 0;
 			item.vertex_array = vertex_array;
 			item.material_uniform_set = uniform_set;
 			item.texture = material_resolution.texture;
@@ -2309,9 +2613,18 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 			item.albedo = material_resolution.albedo;
 			item.albedo.a = alpha;
 			item.vertex_count = draw_vertex_count;
+			item.input_mask = input_mask;
+			item.deformation_revision = version_info.deformation_revision;
+			item.deformation_frame = version_info.last_change;
+			item.deformation_buffer = version_info.current_buffer;
+			item.active_vertex_format = vertex_format;
 			item.sampler_class = material_resolution.sampler_class;
 			item.material_flags = material_record.flags;
+			item.overlay_flags = material_resolution.overlay_flags;
 			item.blend_mode = material_resolution.blend_mode;
+			item.point_size = material_resolution.point_size;
+			item.alpha_scissor_threshold =
+					material_resolution.alpha_scissor_threshold;
 			item.uv1_scale = material_resolution.uv1_scale;
 			item.uv1_offset = material_resolution.uv1_offset;
 			item.pass_index = transparent
@@ -2321,6 +2634,7 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 					? 0
 					: get_surface_order_priority(p_render_data, instance, surface_index);
 			item.transparent = transparent;
+			item.point_size_emulated = point_size_emulated;
 			item.index_array = index_array;
 			item.instance_index = instance_record_index;
 			item.material_index = material_index;
@@ -2340,15 +2654,50 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 			item.forward_pbr_eligible =
 					storage_records_valid && page_rendering &&
 					material_resolution.deferred_compatible &&
+					active_dynamic_version_valid &&
+					shadow_revision_matches &&
 					source_has_normal &&
 					(source_has_tangent ||
 							!material_resolution.normal_texture.is_valid()) &&
 					index_array.is_valid() &&
 					(transparent || skinned || blend_shape);
+			if ((skinned || blend_shape) && !item.forward_pbr_eligible) {
+				String fallback_reason;
+				if (!active_dynamic_version_valid) {
+					fallback_reason = "active_version_mismatch";
+				} else if (!source_has_normal) {
+					fallback_reason = "missing_source_normal";
+				} else if (material_resolution.normal_texture.is_valid() &&
+						!source_has_tangent) {
+					fallback_reason = "missing_source_tangent";
+				} else if (!material_resolution.deferred_compatible) {
+					fallback_reason = "unsupported_material";
+				} else if (!index_array.is_valid()) {
+					fallback_reason = "missing_index_array";
+				} else {
+					fallback_reason = "forward_pbr_unavailable";
+				}
+				const uint64_t fallback_key =
+						uint64_t(object_id) << 32 ^
+						uint64_t(surface_index) << 16 ^
+						uint64_t(fallback_reason.hash());
+				if (!dynamic_fallback_diagnostic_keys.has(fallback_key)) {
+					dynamic_fallback_diagnostic_keys.insert(fallback_key);
+					WARN_PRINT(vformat(
+							"[CustomRendererDynamicFallback] surface=%d reason=%s "
+							"revision=%s buffer=%d active_mask=0x%016x",
+							int(surface_index),
+							fallback_reason,
+							itos(version_info.deformation_revision),
+							version_info.current_buffer,
+							version_info.input_mask));
+				}
+			}
 			item.geometry_page = geometry_page;
 			item.geometry_range = geometry_range;
 			const bool batch_eligible = storage_records_valid &&
-					batching_active && page_rendering && pooled_geometry && !transparent;
+					batching_active && page_rendering &&
+					pooled_geometry && !transparent;
 			item.pipeline_key.shader_mode = batch_eligible
 					? SHADER_MODE_BATCH
 					: page_rendering && storage_records_valid ? SHADER_MODE_PAGE
@@ -2633,12 +2982,14 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 				item.pipeline_key.cull_mode,
 				item.pipeline_key.transparent,
 				view_count,
-				uint32_t(input_mask),
+				uint32_t(item.input_mask),
 				color_format,
 				depth_format,
 				vrs_enabled,
 				1,
-				item.pipeline_key.blend_mode);
+				item.pipeline_key.blend_mode,
+				item.pipeline_key.depth_test,
+				item.pipeline_key.depth_write);
 		const RID pipeline = pipeline_cache->get_pipeline(identity, RSE::PIPELINE_SOURCE_DRAW);
 		resolved_pipelines.insert(item.pipeline_key, pipeline);
 		return pipeline;
@@ -3054,6 +3405,14 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 		last_transparent_count = transparent_count;
 		last_skinned_count = skinned_count;
 	}
+	if (forward_material_compatibility_pass) {
+		if (!forward_material_compatibility_pass->prepare(
+					p_render_data, p_framebuffer, forward_material_items) &&
+				!forward_material_items.is_empty()) {
+			WARN_PRINT(
+					"[CustomRendererForwardMaterial] compatibility preparation failed");
+		}
+	}
 	CUSTOM_RENDERER_PROFILE_STAGE("Prepare Complete");
 	return true;
 }
@@ -3063,7 +3422,6 @@ void BaseColorShadingStrategy::render(RenderDataRD *p_render_data, RID p_framebu
 	ERR_FAIL_COND(p_framebuffer.is_null());
 	RenderingDevice *rd = RD::get_singleton();
 	ERR_FAIL_NULL(rd);
-
 	if (deferred_active && deferred_framebuffer.is_valid() &&
 			deferred_lighting_uniform_set.is_valid()) {
 		CUSTOM_RENDERER_PROFILE_STAGE("Upload Deferred Shadows");
@@ -3343,7 +3701,13 @@ void BaseColorShadingStrategy::render(RenderDataRD *p_render_data, RID p_framebu
 								&draw_data,
 								sizeof(draw_data));
 					}
-					if (item.index_array.is_valid()) {
+					if (item.point_size_emulated) {
+						rd->draw_list_draw(
+								fallback_draw_list,
+								false,
+								item.vertex_count,
+								6);
+					} else if (item.index_array.is_valid()) {
 						rd->draw_list_draw(
 								fallback_draw_list, true, 1, 0);
 					} else {
@@ -3364,6 +3728,10 @@ void BaseColorShadingStrategy::render(RenderDataRD *p_render_data, RID p_framebu
 				DirectPathStatistics::get_singleton().set_draw_list_active(false);
 				rd->draw_command_end_label();
 				CUSTOM_RENDERER_PROFILE_STAGE("Composite And Transparent Complete");
+				if (forward_material_compatibility_pass) {
+					forward_material_compatibility_pass->render(
+							p_render_data, p_framebuffer);
+				}
 				pipeline_cache->end_frame();
 				return;
 			}
@@ -3374,6 +3742,7 @@ void BaseColorShadingStrategy::render(RenderDataRD *p_render_data, RID p_framebu
 
 	Vector<Color> clear_colors;
 	clear_colors.push_back(p_clear_color);
+	rd->draw_command_begin_label("CR: Base Color And Editor Overlay");
 	const RD::DrawListID draw_list = rd->draw_list_begin(p_framebuffer, RD::DRAW_CLEAR_ALL, clear_colors, 0.0f, 0);
 	DirectPathStatistics::get_singleton().set_draw_list_active(true);
 
@@ -3436,18 +3805,18 @@ void BaseColorShadingStrategy::render(RenderDataRD *p_render_data, RID p_framebu
 		}
 	};
 
-	auto draw_direct_item = [&](const DrawItem &item) {
+	auto draw_direct_item = [&](const DrawItem &item, RD::DrawListID p_draw_list) {
 		if (item.pipeline.is_null() || item.material_uniform_set.is_null()) {
 			return;
 		}
 		DirectPathStatistics::get_singleton().record_pipeline_bind();
-		rd->draw_list_bind_render_pipeline(draw_list, item.pipeline);
+		rd->draw_list_bind_render_pipeline(p_draw_list, item.pipeline);
 		DirectPathStatistics::get_singleton().record_material_bind();
-		rd->draw_list_bind_uniform_set(draw_list, item.material_uniform_set, 0);
+		rd->draw_list_bind_uniform_set(p_draw_list, item.material_uniform_set, 0);
 		DirectPathStatistics::get_singleton().record_vertex_array_bind();
-		rd->draw_list_bind_vertex_array(draw_list, item.vertex_array);
+		rd->draw_list_bind_vertex_array(p_draw_list, item.vertex_array);
 		if (item.index_array.is_valid()) {
-			rd->draw_list_bind_index_array(draw_list, item.index_array);
+			rd->draw_list_bind_index_array(p_draw_list, item.index_array);
 		}
 		if (item.pipeline_key.shader_mode == SHADER_MODE_PAGE) {
 			if (OS::get_singleton()->get_environment(
@@ -3463,7 +3832,7 @@ void BaseColorShadingStrategy::render(RenderDataRD *p_render_data, RID p_framebu
 				}
 			}
 			const BatchDrawIndex draw_index = { item.instance_index };
-			rd->draw_list_set_push_constant(draw_list, &draw_index, sizeof(BatchDrawIndex));
+			rd->draw_list_set_push_constant(p_draw_list, &draw_index, sizeof(BatchDrawIndex));
 		} else {
 			DirectDrawData draw_data;
 			store_affine_transform(item.transform, draw_data.transform);
@@ -3477,12 +3846,14 @@ void BaseColorShadingStrategy::render(RenderDataRD *p_render_data, RID p_framebu
 			draw_data.uv_transform[1] = item.uv1_scale.y;
 			draw_data.uv_transform[2] = item.uv1_offset.x;
 			draw_data.uv_transform[3] = item.uv1_offset.y;
-			rd->draw_list_set_push_constant(draw_list, &draw_data, sizeof(DirectDrawData));
+			rd->draw_list_set_push_constant(p_draw_list, &draw_data, sizeof(DirectDrawData));
 		}
-		if (item.index_array.is_valid()) {
-			rd->draw_list_draw(draw_list, true, 1, 0);
+		if (item.point_size_emulated) {
+			rd->draw_list_draw(p_draw_list, false, item.vertex_count, 6);
+		} else if (item.index_array.is_valid()) {
+			rd->draw_list_draw(p_draw_list, true, 1, 0);
 		} else {
-			rd->draw_list_draw(draw_list, false, 1, item.vertex_count);
+			rd->draw_list_draw(p_draw_list, false, 1, item.vertex_count);
 		}
 		if (item.transparent) {
 			DirectPathStatistics::get_singleton().record_transparent_draw();
@@ -3503,11 +3874,16 @@ void BaseColorShadingStrategy::render(RenderDataRD *p_render_data, RID p_framebu
 			}
 			continue;
 		}
-		draw_direct_item(item);
+		draw_direct_item(item, draw_list);
 	}
 
 	rd->draw_list_end();
 	DirectPathStatistics::get_singleton().set_draw_list_active(false);
+	rd->draw_command_end_label();
+	if (forward_material_compatibility_pass) {
+		forward_material_compatibility_pass->render(
+				p_render_data, p_framebuffer);
+	}
 	pipeline_cache->end_frame();
 }
 

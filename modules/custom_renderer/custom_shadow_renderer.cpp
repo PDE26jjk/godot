@@ -953,16 +953,16 @@ CustomShadowRenderer::_get_material_shadow_info(RID p_material) {
 		}
 
 		if (info.alpha_mode ==
-				uint32_t(RendererRD::MaterialStorage::AlphaMode::SCISSOR) ||
+				uint32_t(RendererRD::MaterialStorage::AlphaMode::ALPHA_MODE_SCISSOR) ||
 				info.alpha_mode ==
-						uint32_t(RendererRD::MaterialStorage::AlphaMode::DEPTH_PREPASS)) {
+						uint32_t(RendererRD::MaterialStorage::AlphaMode::ALPHA_MODE_DEPTH_PREPASS)) {
 			const Variant threshold_value = material_storage->material_get_param(
 					p_material, SNAME("alpha_scissor_threshold"));
 			if (threshold_value.get_type() == Variant::FLOAT) {
 				info.alpha_threshold = float(threshold_value);
 			}
 		} else if (info.alpha_mode ==
-				uint32_t(RendererRD::MaterialStorage::AlphaMode::HASH)) {
+				uint32_t(RendererRD::MaterialStorage::AlphaMode::ALPHA_MODE_HASH)) {
 			const Variant hash_scale_value = material_storage->material_get_param(
 					p_material, SNAME("alpha_hash_scale"));
 			if (hash_scale_value.get_type() == Variant::FLOAT) {
@@ -971,7 +971,7 @@ CustomShadowRenderer::_get_material_shadow_info(RID p_material) {
 		}
 
 		if (info.alpha_mode !=
-				uint32_t(RendererRD::MaterialStorage::AlphaMode::OPAQUE)) {
+				uint32_t(RendererRD::MaterialStorage::AlphaMode::ALPHA_MODE_OPAQUE)) {
 			Variant albedo_value = material_storage->material_get_param(
 					p_material, SNAME("albedo_color"));
 			if (albedo_value.get_type() != Variant::COLOR) {
@@ -1103,12 +1103,12 @@ bool CustomShadowRenderer::_append_surface_draws(
 					int(alpha_mode)));
 		}
 		const bool alpha_scissor =
-				alpha_mode == RendererRD::MaterialStorage::AlphaMode::SCISSOR;
+				alpha_mode == RendererRD::MaterialStorage::AlphaMode::ALPHA_MODE_SCISSOR;
 		const bool alpha_hash =
-				alpha_mode == RendererRD::MaterialStorage::AlphaMode::HASH;
+				alpha_mode == RendererRD::MaterialStorage::AlphaMode::ALPHA_MODE_HASH;
 		const bool depth_prepass =
-				alpha_mode == RendererRD::MaterialStorage::AlphaMode::DEPTH_PREPASS;
-		if (alpha_mode != RendererRD::MaterialStorage::AlphaMode::OPAQUE &&
+				alpha_mode == RendererRD::MaterialStorage::AlphaMode::ALPHA_MODE_DEPTH_PREPASS;
+		if (alpha_mode != RendererRD::MaterialStorage::AlphaMode::ALPHA_MODE_OPAQUE &&
 				!alpha_scissor && !alpha_hash && !depth_prepass) {
 			stats.skipped_unsupported++;
 			continue;
@@ -1137,6 +1137,7 @@ bool CustomShadowRenderer::_append_surface_draws(
 
 		RID vertex_array;
 		RD::VertexFormatID vertex_format = RD::INVALID_FORMAT_ID;
+		RendererRD::MeshStorage::MeshInstanceSurfaceVersionInfo version_info;
 		if (p_instance->mesh_instance.is_valid()) {
 			mesh_storage->mesh_instance_surface_get_vertex_arrays_and_format(
 					p_instance->mesh_instance,
@@ -1145,7 +1146,8 @@ bool CustomShadowRenderer::_append_surface_draws(
 					false,
 					false,
 					vertex_array,
-					vertex_format);
+					vertex_format,
+					&version_info);
 		} else {
 			mesh_storage->mesh_surface_get_vertex_arrays_and_format(
 					surface, input_mask, false, false, vertex_array, vertex_format);
@@ -1194,6 +1196,34 @@ bool CustomShadowRenderer::_append_surface_draws(
 		draw.index_array = index_array;
 		draw.vertex_count = vertex_count;
 		draw.index_count = index_count;
+		draw.deformation_revision = version_info.deformation_revision;
+		draw.deformation_frame = version_info.last_change;
+		draw.deformation_buffer = version_info.current_buffer;
+		if (version_info.deformation_revision > 0) {
+			CustomGeometryInstance::DeformationSnapshot snapshot;
+			snapshot.revision = version_info.deformation_revision;
+			snapshot.frame = version_info.last_change;
+			snapshot.buffer = version_info.current_buffer;
+			p_instance->shadow_deformation_snapshots[surface_index] = snapshot;
+		}
+		if (version_info.deformation_revision > 0 &&
+				OS::get_singleton()->get_environment(
+						"CUSTOM_RENDERER_DYNAMIC_DIAGNOSTICS") == "1") {
+			const uint64_t diagnostic_key =
+					uint64_t(p_instance->get_instance_id()) << 32 ^
+					uint64_t(surface_index) << 16;
+			if (!dynamic_revision_diagnostic_keys.has(diagnostic_key)) {
+				dynamic_revision_diagnostic_keys.insert(diagnostic_key);
+				print_line(vformat(
+						"[CustomRendererDynamicShadow] surface=%d revision=%s "
+						"frame=%s buffer=%d active_format=%d",
+						int(surface_index),
+						itos(version_info.deformation_revision),
+						itos(version_info.last_change),
+						version_info.current_buffer,
+						int(version_info.vertex_format)));
+			}
+		}
 		store_affine_transform(p_instance->transform, draw.push_constant.transform);
 		store_projection(p_view.shadow_matrix, draw.push_constant.shadow_matrix);
 
@@ -2079,6 +2109,24 @@ void CustomShadowRenderer::render(
 	stats.geometry_pending = p_geometry_pool
 			? p_geometry_pool->get_stats().pending_conversions
 			: 0;
+	if (stats.geometry_pending < last_geometry_pending) {
+		instance_shadow_cache.clear();
+		instance_candidates_valid = false;
+		cached_gpu_caster_indices.clear();
+		cached_gpu_caster_keys.clear();
+		cached_cpu_fallback_instances.clear();
+		if (shadow_diagnostics_enabled &&
+				!reported_gpu_path_reasons.has("geometry_cache_invalidated")) {
+			reported_gpu_path_reasons.insert(
+					"geometry_cache_invalidated");
+			print_line(vformat(
+					"[CustomShadowPath] geometry cache invalidated "
+					"pending=%d->%d",
+					int(last_geometry_pending),
+					int(stats.geometry_pending)));
+		}
+	}
+	last_geometry_pending = stats.geometry_pending;
 
 	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
 	ERR_FAIL_NULL(light_storage);
