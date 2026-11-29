@@ -326,3 +326,40 @@ and stage timings.
   required capability
 - **THEN** the renderer SHALL use the documented base-color or forward fallback
   and issue a one-time diagnostic
+
+### Requirement: Performance evidence comes from the active editor session
+
+Performance measurements for this capability SHALL attach to an editor that the
+user already has open and to its active game debugger session when Visual
+Profiler data is requested. The MCP integration MUST NOT launch a replacement
+editor or game process as an implicit performance-measurement step.
+
+The profiler report SHALL identify the editor session, frame-number range,
+warmup exclusion, hardware, and whether each value came from the Visual
+Profiler or the editor scene viewport.
+
+#### Scenario: Active F5 debugger session
+
+- **WHEN** the user starts the project from an already-open editor and requests
+  Visual Profiler collection through MCP
+- **THEN** MCP SHALL collect frames from that existing debugger session without
+  replacing or relaunching it
+
+#### Scenario: No active debugger session
+
+- **WHEN** no game debugger session is active
+- **THEN** the request SHALL return a typed unavailable result and SHALL NOT
+  launch a game or editor automatically
+
+#### Scenario: Editor scene statistics
+
+- **WHEN** MCP reads counters equivalent to the editor F10 overlay
+- **THEN** the result SHALL be identified as editor-viewport data and SHALL NOT
+  be represented as Visual Profiler frame data
+
+#### Scenario: Aggregated marker report
+
+- **WHEN** a profiler report requests aggregate statistics
+- **THEN** nested marker paths SHALL be reconstructed and each selected marker
+  SHALL report sample count, minimum, mean, median, P95, P99, maximum, and
+  separately labeled CPU and GPU values for the requested frame window

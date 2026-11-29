@@ -5,6 +5,12 @@ no dynamic local-lighting pipeline. Its canonical geometry contains only
 position and UV1, and its material pages contain only albedo data, so the
 existing batching input cannot produce a representative PBR deferred surface.
 
+Performance validation is also fragmented. The initial benchmarks were run by
+agent-launched instances, while the user observes the editor and its debugger
+sessions interactively. That makes it difficult to correlate the exact editor
+scene, frame range, and Visual Profiler stages without repeated manual
+communication.
+
 ## What Changes
 
 - Expand the deferred-compatible geometry contract to include position,
@@ -29,6 +35,9 @@ existing batching input cannot produce a representative PBR deferred surface.
 - Keep transparent surfaces on an ordered, dynamically lit forward path.
 - Use single-sample deferred surfaces with FXAA or SMAA. TAA and hardware MSAA
   deferred support are separate changes.
+- Add an editor-attached MCP profiler bridge for reading the active editor's F5
+  Visual Profiler frames and editor scene statistics. The bridge must not
+  launch a replacement editor or game for performance measurements.
 - Introduce a surface-resolution boundary so a future visibility-buffer
   frontend can replace the G-buffer without changing lighting, shadows, or
   culling.
@@ -66,3 +75,5 @@ contract and the archived `gpu-shadow-caster-culling` contract.
 - GPU shadow-caster culling as the preferred dependency for supported shadow
   views.
 - Fully dynamic lighting and shadow behavior without GI or baked data.
+- Editor debugger profiling capture, bounded profiler-frame storage, and MCP
+  performance report contracts.

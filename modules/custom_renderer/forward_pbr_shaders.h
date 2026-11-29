@@ -36,9 +36,8 @@ static const char clustered_forward_pbr_shader_glsl[] = R"glsl(
 #version 450
 #VERSION_DEFINES
 
-layout(location = 0) in vec3 vertex_position;
-layout(location = 1) in vec3 vertex_normal;
-layout(location = 2) in vec4 vertex_tangent;
+layout(location = 0) in vec4 vertex_angle_attrib;
+layout(location = 1) in vec4 axis_tangent_attrib;
 layout(location = 4) in vec2 vertex_uv;
 layout(location = 0) out vec3 world_position_interp;
 layout(location = 1) out vec3 normal_interp;
@@ -73,6 +72,61 @@ layout(set = 0, binding = 17, std430) readonly buffer Instances {
 	InstanceData records[];
 } instances;
 
+const float VERTEX_PI = 3.14159265359;
+
+vec3 oct_to_vec3(vec2 p_octahedral) {
+	vec3 value = vec3(
+			p_octahedral,
+			1.0 - abs(p_octahedral.x) - abs(p_octahedral.y));
+	float mirror = max(-value.z, 0.0);
+	value.xy += mirror * -sign(value.xy);
+	return normalize(value);
+}
+
+void axis_angle_to_tbn(
+		vec3 p_axis,
+		float p_angle,
+		out vec3 r_tangent,
+		out vec3 r_binormal,
+		out vec3 r_normal) {
+	float cosine = cos(p_angle);
+	float sine = sin(p_angle);
+	vec3 one_minus_cosine_axis = (1.0 - cosine) * p_axis;
+	vec3 sine_axis = sine * p_axis;
+	r_tangent =
+			one_minus_cosine_axis.xxx * p_axis +
+			vec3(cosine, -sine_axis.z, sine_axis.y);
+	r_binormal =
+			one_minus_cosine_axis.yyy * p_axis +
+			vec3(sine_axis.z, cosine, -sine_axis.x);
+	r_normal =
+			one_minus_cosine_axis.zzz * p_axis +
+			vec3(-sine_axis.y, sine_axis.x, cosine);
+}
+
+void unpack_tbn(
+		vec4 p_axis_tangent,
+		float p_position_angle,
+		out vec3 r_normal,
+		out vec3 r_tangent,
+		out float r_binormal_sign) {
+	r_normal = oct_to_vec3(p_axis_tangent.xy * 2.0 - 1.0);
+	if (p_axis_tangent.z > 0.0 || p_axis_tangent.w < 1.0) {
+		vec2 signed_tangent = p_axis_tangent.zw * 2.0 - 1.0;
+		r_tangent = oct_to_vec3(vec2(
+				signed_tangent.x,
+				abs(signed_tangent.y) * 2.0 - 1.0));
+		r_binormal_sign = sign(signed_tangent.y);
+	} else {
+		r_binormal_sign = p_position_angle > 0.5 ? 1.0 : -1.0;
+		float angle =
+				abs(p_position_angle * 2.0 - 1.0) * VERTEX_PI;
+		vec3 binormal;
+		axis_angle_to_tbn(
+				r_normal, angle, r_tangent, binormal, r_normal);
+	}
+}
+
 void main() {
 	InstanceData instance = instances.records[uint(gl_InstanceIndex)];
 	mat4 model = transpose(mat4(
@@ -80,13 +134,22 @@ void main() {
 			instance.transform_1,
 			instance.transform_2,
 			vec4(0.0, 0.0, 0.0, 1.0)));
-	vec4 world_position = model * vec4(vertex_position, 1.0);
+	vec3 unpacked_normal;
+	vec3 unpacked_tangent;
+	float binormal_sign;
+	unpack_tbn(
+			axis_tangent_attrib,
+			vertex_angle_attrib.w,
+			unpacked_normal,
+			unpacked_tangent,
+			binormal_sign);
+	vec4 world_position = model * vec4(vertex_angle_attrib.xyz, 1.0);
 	mat3 normal_matrix = transpose(inverse(mat3(model)));
 	world_position_interp = world_position.xyz;
-	normal_interp = normalize(normal_matrix * vertex_normal);
+	normal_interp = normalize(normal_matrix * unpacked_normal);
 	tangent_interp = vec4(
-			normalize(normal_matrix * vertex_tangent.xyz),
-			vertex_tangent.w);
+			normalize(mat3(model) * unpacked_tangent),
+			binormal_sign);
 	uv_interp = vertex_uv;
 	material_index_interp = instance.material_index;
 	gl_Position = camera_data.view_projection * world_position;
@@ -224,15 +287,16 @@ const uint MATERIAL_FLAG_HAS_ROUGHNESS_TEXTURE = 1U << 3;
 const uint MATERIAL_FLAG_HAS_METALLIC_TEXTURE = 1U << 4;
 const uint MATERIAL_FLAG_HAS_AO_TEXTURE = 1U << 5;
 const uint MATERIAL_FLAG_HAS_EMISSION_TEXTURE = 1U << 6;
+const uint MATERIAL_FLAG_EMISSION_OP_MULTIPLY = 1U << 25;
 const uint MATERIAL_TEXTURE_ALBEDO = 0U;
 const uint MATERIAL_TEXTURE_NORMAL = 1U;
 const uint MATERIAL_TEXTURE_ROUGHNESS = 2U;
 const uint MATERIAL_TEXTURE_METALLIC = 3U;
 const uint MATERIAL_TEXTURE_AO = 4U;
 const uint MATERIAL_TEXTURE_EMISSION = 5U;
-const uint MATERIAL_METALLIC_CHANNEL_SHIFT = 16U;
-const uint MATERIAL_ROUGHNESS_CHANNEL_SHIFT = 19U;
-const uint MATERIAL_AO_CHANNEL_SHIFT = 22U;
+const uint MATERIAL_METALLIC_CHANNEL_SHIFT = 8U;
+const uint MATERIAL_ROUGHNESS_CHANNEL_SHIFT = 11U;
+const uint MATERIAL_AO_CHANNEL_SHIFT = 14U;
 const uint MATERIAL_CHANNEL_MASK = 0x7U;
 
 vec4 sample_material_page(MaterialData p_material, uint p_channel, vec2 p_uv) {
@@ -680,8 +744,13 @@ void main() {
 	}
 	vec3 emission = material.emission.rgb;
 	if ((material.flags & MATERIAL_FLAG_HAS_EMISSION_TEXTURE) != 0U) {
-		emission *= sample_material_page(
+		vec3 emission_texture = sample_material_page(
 				material, MATERIAL_TEXTURE_EMISSION, uv).rgb;
+		if ((material.flags & MATERIAL_FLAG_EMISSION_OP_MULTIPLY) != 0U) {
+			emission *= emission_texture;
+		} else {
+			emission += emission_texture;
+		}
 	}
 	roughness = clamp(roughness, 0.04, 1.0);
 	metallic = clamp(metallic, 0.0, 1.0);

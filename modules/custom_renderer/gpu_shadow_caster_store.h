@@ -92,7 +92,7 @@ private:
 	Vector<uint8_t> frame_dirty;
 	Vector<uint8_t> frame_used;
 	HashMap<CasterKey, StableRecord, CasterKey> stable_indices;
-	HashMap<uint32_t, CasterKey> record_keys;
+	Vector<CasterKey> record_key_slots;
 	Vector<uint32_t> free_indices;
 	uint32_t capacity = 0;
 	uint32_t next_record_index = 0;

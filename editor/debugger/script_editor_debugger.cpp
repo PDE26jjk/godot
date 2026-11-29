@@ -1004,17 +1004,20 @@ void ScriptEditorDebugger::_msg_editor_shortcut_pressed(uint64_t p_thread_id, co
 void ScriptEditorDebugger::_parse_message(const String &p_msg, uint64_t p_thread_id, const Array &p_data) {
 	emit_signal(SNAME("debug_data"), p_msg, p_data);
 
+	bool plugin_captured = false;
+	if (p_msg.find_char(':') > 0) {
+		plugin_captured =
+				EditorDebuggerNode::get_singleton()->plugins_capture(
+						this, p_msg, p_data);
+	}
+
 	ParseMessageFunc *fn_ptr = parse_message_handlers.getptr(p_msg);
 	if (fn_ptr) {
 		(this->**fn_ptr)(p_thread_id, p_data);
-	} else {
-		int colon_index = p_msg.find_char(':');
-		ERR_FAIL_COND_MSG(colon_index < 1, "Invalid message received");
-
-		bool parsed = EditorDebuggerNode::get_singleton()->plugins_capture(this, p_msg, p_data);
-		if (!parsed) {
-			WARN_PRINT("Unknown message: " + p_msg);
-		}
+	} else if (!plugin_captured) {
+		ERR_FAIL_COND_MSG(
+				p_msg.find_char(':') < 1, "Invalid message received");
+		WARN_PRINT("Unknown message: " + p_msg);
 	}
 }
 

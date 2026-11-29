@@ -155,6 +155,7 @@ void BatchingGPUStorage::begin_frame() {
 	invalid_command_ranges = 0;
 	invalid_instance_indices = 0;
 	invalid_material_indices = 0;
+	frame_material_indices.clear();
 }
 
 uint32_t BatchingGPUStorage::write_instance(const InstanceKey &p_key, const GPUBatching::InstanceRecord &p_record) {
@@ -188,6 +189,11 @@ uint32_t BatchingGPUStorage::write_instance(const InstanceKey &p_key, const GPUB
 }
 
 uint32_t BatchingGPUStorage::write_material(const MaterialKey &p_key, const GPUBatching::MaterialRecord &p_record) {
+	HashMap<MaterialKey, uint32_t, MaterialKey>::ConstIterator frame_material =
+			frame_material_indices.find(p_key);
+	if (frame_material != frame_material_indices.end()) {
+		return frame_material->value;
+	}
 	uint32_t index = INVALID_RECORD_INDEX;
 	HashMap<MaterialKey, StableRecord, MaterialKey>::Iterator existing = material_indices.find(p_key);
 	if (existing != material_indices.end()) {
@@ -214,7 +220,16 @@ uint32_t BatchingGPUStorage::write_material(const MaterialKey &p_key, const GPUB
 		max_material_index = MAX(max_material_index, index + 1);
 	}
 	frame_materials.write[index] = p_record;
+	frame_material_indices.insert(p_key, index);
 	return index;
+}
+
+uint32_t BatchingGPUStorage::get_frame_material_index(const MaterialKey &p_key) const {
+	HashMap<MaterialKey, uint32_t, MaterialKey>::ConstIterator material =
+			frame_material_indices.find(p_key);
+	return material != frame_material_indices.end()
+			? material->value
+			: INVALID_RECORD_INDEX;
 }
 
 uint32_t BatchingGPUStorage::write_indirect_command(const GPUBatching::IndirectIndexedCommand &p_command) {

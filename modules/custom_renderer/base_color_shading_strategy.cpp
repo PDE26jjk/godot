@@ -1042,7 +1042,8 @@ BaseColorShadingStrategy::MaterialResolution BaseColorShadingStrategy::_resolve_
 	resolution.last_used_frame = material_resolution_frame;
 	resolution.material_revision = material_revision;
 	resolution.revision_check_serial = material_resolution_check_serial;
-	resolution.albedo = _get_material_color(p_material);
+	resolution.albedo =
+			_get_material_color(p_material).srgb_to_linear();
 	Variant albedo_value = p_material.is_null()
 			? Variant()
 			: RendererRD::MaterialStorage::get_singleton()->material_get_param(
@@ -1050,10 +1051,13 @@ BaseColorShadingStrategy::MaterialResolution BaseColorShadingStrategy::_resolve_
 	if (albedo_value.get_type() != Variant::COLOR) {
 		const Color albedo_color = _get_material_color_param(
 				p_material, SNAME("albedo_color"), resolution.albedo);
-		resolution.albedo = albedo_color;
+		resolution.albedo = albedo_color.srgb_to_linear();
 	}
 	resolution.emission = _get_material_color_param(
-			p_material, SNAME("emission"), Color(0.0f, 0.0f, 0.0f, 1.0f));
+						   p_material,
+						   SNAME("emission"),
+						   Color(0.0f, 0.0f, 0.0f, 1.0f))
+							  .srgb_to_linear();
 	const float emission_energy = _get_material_float_param(
 			p_material, SNAME("emission_energy_multiplier"), 1.0f);
 	resolution.emission.r *= emission_energy;
@@ -1102,6 +1106,20 @@ BaseColorShadingStrategy::MaterialResolution BaseColorShadingStrategy::_resolve_
 	const String material_shader_code =
 			RendererRD::MaterialStorage::get_singleton()
 					->material_get_shader_code(p_material);
+	if (RendererRD::MaterialStorage::get_singleton()
+				->material_is_standard_shader(p_material)) {
+		if (!material_shader_code.contains("Emission: Enabled")) {
+			resolution.emission = Color(0.0f, 0.0f, 0.0f, 1.0f);
+			resolution.emission_texture = RID();
+		}
+		if (!material_shader_code.contains("Normal Map: Enabled")) {
+			resolution.normal_texture = RID();
+		}
+		if (!material_shader_code.contains(
+					"Ambient Occlusion: Enabled")) {
+			resolution.ao_texture = RID();
+		}
+	}
 	const int billboard_mode = int(_get_material_float_param(
 			p_material, SNAME("params_billboard_mode"),
 			_get_material_float_param(
@@ -1178,6 +1196,10 @@ BaseColorShadingStrategy::MaterialResolution BaseColorShadingStrategy::_resolve_
 			: 0;
 	resolution.material_flags |= resolution.emission_texture.is_valid()
 			? GPUBatching::MATERIAL_FLAG_HAS_EMISSION_TEXTURE
+			: 0;
+	resolution.material_flags |=
+			material_shader_code.contains("Emission Operator: Multiply")
+			? GPUBatching::MATERIAL_FLAG_EMISSION_OP_MULTIPLY
 			: 0;
 	resolution.material_flags |=
 			(_get_material_texture_channel(
@@ -1316,14 +1338,31 @@ BaseColorShadingStrategy::MaterialResolution BaseColorShadingStrategy::_resolve_
 					BatchingMaterialPagePool::BUDGET_CLASS_PBR,
 					resolution.ao_page) &&
 			resolution.deferred_textures_paged;
+	const bool emission_page_ready = ensure_page(
+			resolution.emission_texture,
+			resolution.emission_revision,
+			emission_is_render_target,
+			BatchingMaterialPagePool::BUDGET_CLASS_EMISSION,
+			resolution.emission_page);
 	resolution.deferred_textures_paged =
-			ensure_page(
-					resolution.emission_texture,
-					resolution.emission_revision,
-					emission_is_render_target,
-					BatchingMaterialPagePool::BUDGET_CLASS_EMISSION,
-					resolution.emission_page) &&
-			resolution.deferred_textures_paged;
+			emission_page_ready && resolution.deferred_textures_paged;
+	if (OS::get_singleton()->get_environment(
+				"CUSTOM_RENDERER_EMISSION_DIAGNOSTICS") == "1" &&
+			resolution.emission_texture.is_valid()) {
+		print_line(vformat(
+				"[CustomRendererEmission] material=0x%x texture=0x%x "
+				"page=%d layer=%d ready=%d reason=%s flags=0x%x "
+				"color=%s specular=%f",
+				p_material.get_id(),
+				resolution.emission_texture.get_id(),
+				resolution.emission_page.page,
+				resolution.emission_page.layer,
+				emission_page_ready ? 1 : 0,
+				page_reason,
+				resolution.material_flags,
+				resolution.emission,
+				resolution.specular));
+	}
 	material_resolutions.insert(p_material, resolution);
 	return resolution;
 }
@@ -1757,7 +1796,11 @@ void BaseColorShadingStrategy::_collect_deferred_lights(RenderDataRD *p_render_d
 			record.spot_attenuation = light_storage->light_get_param(
 					light, RSE::LIGHT_PARAM_SPOT_ATTENUATION);
 		}
-		record.flags = light_storage->light_has_shadow(light)
+		const bool shadows_disabled =
+				OS::get_singleton()->get_environment(
+						"CUSTOM_RENDERER_DISABLE_SHADOWS") == "1";
+		record.flags = !shadows_disabled &&
+						light_storage->light_has_shadow(light)
 				? ClusteredDeferred::LIGHT_FLAG_SHADOWED
 				: 0;
 		if ((record.flags & ClusteredDeferred::LIGHT_FLAG_SHADOWED) != 0) {
@@ -1832,9 +1875,7 @@ void BaseColorShadingStrategy::_collect_deferred_shadow_views(
 	ERR_FAIL_NULL(rd);
 	ERR_FAIL_NULL(p_render_data);
 	deferred_shadow_record_count = 0;
-	if (!p_render_data->render_shadows ||
-			p_render_data->render_shadow_count <= 0 ||
-			!p_render_data->scene_data) {
+	if (!p_render_data->scene_data) {
 		return;
 	}
 	const uint32_t shadow_slot_capacity = ClusteredDeferred::MAX_LIGHT_RECORDS * 4;
@@ -1846,253 +1887,316 @@ void BaseColorShadingStrategy::_collect_deferred_shadow_views(
 	RendererRD::LightStorage *light_storage =
 			RendererRD::LightStorage::get_singleton();
 	ERR_FAIL_NULL(light_storage);
-	const Transform3D inverse_camera =
-			p_render_data->scene_data->cam_transform.affine_inverse();
-	HashSet<uint32_t> shadow_record_slots;
-
+	// Directional maps depend on the current editor camera and scene. They
+	// cannot be reconstructed from a clean prior frame like positional maps.
+	HashMap<RID, uint32_t> current_directional_shadow_passes;
 	for (int shadow_index = 0;
 			shadow_index < p_render_data->render_shadow_count;
 			shadow_index++) {
 		const RendererSceneRender::RenderShadowData &shadow_data =
 				p_render_data->render_shadows[shadow_index];
-		if (!deferred_shadow_mapping_diagnostic_printed &&
-				OS::get_singleton()->get_environment(
-						"CUSTOM_RENDERER_DEFERRED_LIFECYCLE_DIAGNOSTICS") == "1") {
-			deferred_shadow_mapping_diagnostic_printed = true;
-			const RID diagnostic_light =
-					light_storage->light_instance_get_base_light(
-							shadow_data.light);
-			RID first_record_instance;
-			RID first_record_light;
-			if (!light_record_slots.is_empty()) {
-				first_record_instance = light_record_slots.begin()->key;
-				first_record_light =
-						light_storage->light_instance_get_base_light(
-								first_record_instance);
-			}
-			print_line(vformat(
-					"[ClusteredDeferred] shadow mapping shadow_instance=0x%x shadow_light=0x%x first_instance=0x%x first_light=0x%x",
-					shadow_data.light.get_id(),
-					diagnostic_light.get_id(),
-					first_record_instance.get_id(),
-					first_record_light.get_id()));
+		if (!light_storage->owns_light_instance(shadow_data.light) ||
+				light_storage->light_instance_get_type(shadow_data.light) !=
+						RSE::LIGHT_DIRECTIONAL ||
+				shadow_data.pass < 0 || shadow_data.pass >= 4) {
+			continue;
 		}
-		HashMap<RID, uint32_t>::Iterator light_slot =
-				light_record_slots.find(shadow_data.light);
-		const RID light = light_storage->light_instance_get_base_light(
-				shadow_data.light);
-		uint32_t stable_light_slot = UINT32_MAX;
-		if (light_slot != light_record_slots.end()) {
-			stable_light_slot = light_slot->value;
-		} else if (light.is_valid()) {
-			for (const KeyValue<RID, uint32_t> &entry : light_record_slots) {
-				if (light_storage->light_instance_get_base_light(
-							entry.key) == light) {
-					stable_light_slot = entry.value;
-					break;
+		uint32_t &pass_mask =
+				current_directional_shadow_passes.insert(shadow_data.light, 0)
+						->value;
+		pass_mask |= 1U << uint32_t(shadow_data.pass);
+	}
+	HashSet<uint32_t> shadow_record_slots;
+
+	for (const KeyValue<RID, uint32_t> &light_entry : light_record_slots) {
+		const uint32_t stable_light_slot = light_entry.value;
+		if (light_record_present[stable_light_slot] == 0 ||
+				(light_record_cache[stable_light_slot].flags &
+						ClusteredDeferred::LIGHT_FLAG_SHADOWED) == 0) {
+			continue;
+		}
+		const RSE::LightType light_type =
+				light_storage->light_instance_get_type(light_entry.key);
+		uint32_t pass_count = 1;
+		if (light_type == RSE::LIGHT_DIRECTIONAL) {
+			HashMap<RID, uint32_t>::ConstIterator current_passes =
+					current_directional_shadow_passes.find(light_entry.key);
+			if (current_passes == current_directional_shadow_passes.end()) {
+				continue;
+			}
+			const RID light =
+					light_storage->light_instance_get_base_light(
+							light_entry.key);
+			const RSE::LightDirectionalShadowMode shadow_mode =
+					light_storage->light_directional_get_shadow_mode(
+							light);
+			if (shadow_mode ==
+					RSE::LIGHT_DIRECTIONAL_SHADOW_PARALLEL_2_SPLITS) {
+				pass_count = 2;
+			} else if (shadow_mode ==
+					RSE::LIGHT_DIRECTIONAL_SHADOW_PARALLEL_4_SPLITS) {
+				pass_count = 4;
+			}
+		}
+		for (uint32_t pass = 0; pass < pass_count; pass++) {
+			if (light_type == RSE::LIGHT_DIRECTIONAL) {
+				const uint32_t pass_mask =
+						current_directional_shadow_passes[light_entry.key];
+				if ((pass_mask & (1U << pass)) == 0) {
+					continue;
 				}
 			}
-		}
-		if (stable_light_slot == UINT32_MAX) {
-			continue;
-		}
-		if (light.is_null() ||
-				!light_storage->light_has_shadow(light)) {
-			continue;
-		}
-		const uint32_t base_slot = stable_light_slot * 4;
-		const RSE::LightType type =
-				light_storage->light_instance_get_type(shadow_data.light);
-		ClusteredDeferred::ShadowViewRecord record = {};
-		uint32_t record_slot = base_slot;
-		const float shadow_opacity = light_storage->light_get_param(
-				light, RSE::LIGHT_PARAM_SHADOW_OPACITY);
+			RendererSceneRender::RenderShadowData shadow_data;
+			shadow_data.light = light_entry.key;
+			shadow_data.pass = int(pass);
+			if (!deferred_shadow_mapping_diagnostic_printed &&
+					OS::get_singleton()->get_environment(
+							"CUSTOM_RENDERER_DEFERRED_LIFECYCLE_DIAGNOSTICS") ==
+							"1") {
+				deferred_shadow_mapping_diagnostic_printed = true;
+				const RID diagnostic_light =
+						light_storage->light_instance_get_base_light(
+								shadow_data.light);
+				RID first_record_instance;
+				RID first_record_light;
+				if (!light_record_slots.is_empty()) {
+					first_record_instance = light_record_slots.begin()->key;
+					first_record_light =
+							light_storage->light_instance_get_base_light(
+									first_record_instance);
+				}
+				print_line(vformat(
+						"[ClusteredDeferred] shadow mapping shadow_instance=0x%x shadow_light=0x%x first_instance=0x%x first_light=0x%x",
+						shadow_data.light.get_id(),
+						diagnostic_light.get_id(),
+						first_record_instance.get_id(),
+						first_record_light.get_id()));
+			}
+			HashMap<RID, uint32_t>::Iterator light_slot =
+					light_record_slots.find(shadow_data.light);
+			const RID light = light_storage->light_instance_get_base_light(
+					shadow_data.light);
+			uint32_t stable_light_slot = UINT32_MAX;
+			if (light_slot != light_record_slots.end()) {
+				stable_light_slot = light_slot->value;
+			} else if (light.is_valid()) {
+				for (const KeyValue<RID, uint32_t> &entry :
+						light_record_slots) {
+					if (light_storage->light_instance_get_base_light(
+								entry.key) == light) {
+						stable_light_slot = entry.value;
+						break;
+					}
+				}
+			}
+			if (stable_light_slot == UINT32_MAX) {
+				continue;
+			}
+			if (light.is_null() ||
+					!light_storage->light_has_shadow(light)) {
+				continue;
+			}
+			const uint32_t base_slot = stable_light_slot * 4;
+			const RSE::LightType type =
+					light_storage->light_instance_get_type(shadow_data.light);
+			ClusteredDeferred::ShadowViewRecord record = {};
+			uint32_t record_slot = base_slot;
+			const float shadow_opacity = light_storage->light_get_param(
+					light, RSE::LIGHT_PARAM_SHADOW_OPACITY);
 
-		if (type == RSE::LIGHT_DIRECTIONAL) {
-			if (shadow_data.pass < 0 || shadow_data.pass >= 4) {
-				continue;
-			}
-			record_slot += uint32_t(shadow_data.pass);
-			const Projection light_camera =
-					light_storage->light_instance_get_shadow_camera(
-							shadow_data.light, shadow_data.pass);
-			const Transform3D light_transform =
-					light_storage->light_instance_get_shadow_transform(
-							shadow_data.light, shadow_data.pass);
-			const Rect2 atlas_rect =
-					light_storage->light_instance_get_directional_shadow_atlas_rect(
-							shadow_data.light, shadow_data.pass);
-			Projection correction;
-			correction.set_depth_correction(false, true, false);
-			Projection bias;
-			bias.set_light_bias();
-			Projection atlas;
-			atlas.set_light_atlas_rect(atlas_rect);
-			const Transform3D modelview =
-					(inverse_camera * light_transform).inverse();
-			const Projection shadow_projection =
-					atlas * bias * correction * light_camera * modelview;
-			store_projection(
-					shadow_projection, record.view_projection);
-			record.atlas_rect[0] = atlas_rect.position.x;
-			record.atlas_rect[1] = atlas_rect.position.y;
-			record.atlas_rect[2] = atlas_rect.size.width;
-			record.atlas_rect[3] = atlas_rect.size.height;
-			const float texel_size =
-					light_storage->light_instance_get_directional_shadow_texel_size(
-							shadow_data.light, shadow_data.pass);
-			const int directional_shadow_size =
-					light_storage->directional_shadow_get_size();
-			const float split =
-					light_storage->light_instance_get_directional_shadow_split(
-							shadow_data.light, shadow_data.pass);
-			const float bias_scale =
-					light_storage->light_instance_get_shadow_bias_scale(
-							shadow_data.light, shadow_data.pass);
-			const float blur = light_storage->light_get_param(
-					light, RSE::LIGHT_PARAM_SHADOW_BLUR);
-			record.parameters[0] =
-					light_storage->light_get_param(
-							light, RSE::LIGHT_PARAM_SHADOW_BIAS) /
-					100.0f * bias_scale * MAX(blur, 1.0f);
-			record.parameters[1] =
-					light_storage->light_get_param(
-							light, RSE::LIGHT_PARAM_SHADOW_NORMAL_BIAS) *
-					texel_size;
-			record.parameters[2] =
-					1.0f / MAX(float(directional_shadow_size), 1.0f);
-			record.parameters[3] = split;
-			record.extra[2] = shadow_opacity;
-			record.extra[3] = 1.0f;
-			record.soft[0] = light_storage->light_get_param(
-					light, RSE::LIGHT_PARAM_SIZE);
-			record.soft[1] = blur;
-		} else if (type == RSE::LIGHT_SPOT ||
-				type == RSE::LIGHT_OMNI) {
-			if (type == RSE::LIGHT_OMNI && shadow_data.pass != 0) {
-				continue;
-			}
-			const uint32_t pass = MAX(shadow_data.pass, 0);
-			const Projection light_camera =
-					light_storage->light_instance_get_shadow_camera(
-							shadow_data.light, pass);
-			const Transform3D light_transform =
-					light_storage->light_instance_get_shadow_transform(
-							shadow_data.light, pass);
-			Vector2i omni_offset;
-			const Rect2 atlas_rect =
-					light_storage->light_instance_get_shadow_atlas_rect(
-							shadow_data.light,
-							p_render_data->shadow_atlas,
-							omni_offset);
-			const float shadow_texel_size =
-					light_storage->light_instance_get_shadow_texel_size(
-							shadow_data.light,
-							p_render_data->shadow_atlas);
-			const float shadow_atlas_size = float(
-					light_storage->shadow_atlas_get_size(
-							p_render_data->shadow_atlas));
-			const float atlas_texel_size =
-					1.0f / MAX(shadow_atlas_size, 1.0f);
-			record.atlas_rect[0] = atlas_rect.position.x;
-			record.atlas_rect[1] = atlas_rect.position.y;
-			record.atlas_rect[2] = atlas_rect.size.width;
-			record.atlas_rect[3] = atlas_rect.size.height;
-			record.parameters[1] =
-					light_storage->light_get_param(
-							light, RSE::LIGHT_PARAM_SHADOW_NORMAL_BIAS) *
-					shadow_texel_size * 10.0f;
-			record.parameters[2] = atlas_texel_size;
-			record.extra[2] = shadow_opacity;
-			record.extra[3] = 1.0f;
-			record.soft[0] = light_storage->light_get_param(
-					light, RSE::LIGHT_PARAM_SIZE);
-			record.soft[1] = light_storage->light_get_param(
-					light, RSE::LIGHT_PARAM_SHADOW_BLUR);
-			if (type == RSE::LIGHT_SPOT) {
+			if (type == RSE::LIGHT_DIRECTIONAL) {
+				if (shadow_data.pass < 0 || shadow_data.pass >= 4) {
+					continue;
+				}
+				record_slot += uint32_t(shadow_data.pass);
+				const Projection light_camera =
+						light_storage->light_instance_get_shadow_camera(
+								shadow_data.light, shadow_data.pass);
+				const Transform3D light_transform =
+						light_storage->light_instance_get_shadow_transform(
+								shadow_data.light, shadow_data.pass);
+				const Rect2 atlas_rect =
+						light_storage->light_instance_get_directional_shadow_atlas_rect(
+								shadow_data.light, shadow_data.pass);
 				Projection correction;
 				correction.set_depth_correction(false, true, false);
 				Projection bias;
 				bias.set_light_bias();
-				const Projection corrected =
-						correction * light_camera;
-				const Transform3D modelview =
-						(inverse_camera * light_transform).inverse();
+				Projection atlas;
+				atlas.set_light_atlas_rect(atlas_rect);
+				const Projection projection_prefix =
+						atlas * bias * correction * light_camera *
+						Projection(light_transform.affine_inverse());
 				const Projection shadow_projection =
-						bias * corrected * modelview;
+						projection_prefix *
+						Projection(p_render_data->scene_data->cam_transform);
 				store_projection(
 						shadow_projection, record.view_projection);
+				record.atlas_rect[0] = atlas_rect.position.x;
+				record.atlas_rect[1] = atlas_rect.position.y;
+				record.atlas_rect[2] = atlas_rect.size.width;
+				record.atlas_rect[3] = atlas_rect.size.height;
+				const float texel_size =
+						light_storage->light_instance_get_directional_shadow_texel_size(
+								shadow_data.light, shadow_data.pass);
+				const int directional_shadow_size =
+						light_storage->directional_shadow_get_size();
+				const float split =
+						light_storage->light_instance_get_directional_shadow_split(
+								shadow_data.light, shadow_data.pass);
+				const float bias_scale =
+						light_storage->light_instance_get_shadow_bias_scale(
+								shadow_data.light, shadow_data.pass);
 				const float blur = light_storage->light_get_param(
 						light, RSE::LIGHT_PARAM_SHADOW_BLUR);
 				record.parameters[0] =
 						light_storage->light_get_param(
 								light, RSE::LIGHT_PARAM_SHADOW_BIAS) /
-						100.0f * MAX(blur, 1.0f);
-			} else {
-				const Transform3D local_transform =
-						(inverse_camera *
-								light_storage->light_instance_get_base_transform(
-										shadow_data.light))
-								.inverse();
-				RendererRD::MaterialStorage::store_transform(
-						local_transform, record.view_projection);
-				record.parameters[0] =
+						100.0f * bias_scale * MAX(blur, 1.0f);
+				record.parameters[1] =
 						light_storage->light_get_param(
-								light, RSE::LIGHT_PARAM_SHADOW_BIAS);
-				const bool cube_shadow =
-						light_storage->light_omni_get_shadow_mode(light) ==
-						RSE::LIGHT_OMNI_SHADOW_CUBE;
-				const Vector2 dual_rect_size = cube_shadow
-						? atlas_rect.size
-						: atlas_rect.size - Vector2(
-												   atlas_texel_size * 2.0f,
-												   atlas_texel_size * 2.0f);
-				record.extra[0] =
-						omni_offset.x * dual_rect_size.width;
-				record.extra[1] =
-						omni_offset.y * dual_rect_size.height;
-				if (OS::get_singleton()->get_environment(
-							"CUSTOM_RENDERER_DEBUG_LIGHT_STORAGE") == "1") {
-					static bool custom_omni_printed = false;
-					if (!custom_omni_printed) {
-						custom_omni_printed = true;
-						print_line(vformat(
-								"[CustomLightStorageRecord] atlas=%s dual=(%f,%f) origin=%s",
-								atlas_rect,
-								record.extra[0],
-								record.extra[1],
-								local_transform.origin));
+								light, RSE::LIGHT_PARAM_SHADOW_NORMAL_BIAS) *
+						texel_size;
+				record.parameters[2] =
+						1.0f / MAX(float(directional_shadow_size), 1.0f);
+				record.parameters[3] = split;
+				record.extra[2] = shadow_opacity;
+				record.extra[3] = 1.0f;
+				record.soft[0] = light_storage->light_get_param(
+						light, RSE::LIGHT_PARAM_SIZE);
+				record.soft[1] = blur;
+			} else if (type == RSE::LIGHT_SPOT ||
+					type == RSE::LIGHT_OMNI) {
+				if (type == RSE::LIGHT_OMNI && shadow_data.pass != 0) {
+					continue;
+				}
+				const uint32_t pass = MAX(shadow_data.pass, 0);
+				const Projection light_camera =
+						light_storage->light_instance_get_shadow_camera(
+								shadow_data.light, pass);
+				const Transform3D light_transform =
+						light_storage->light_instance_get_shadow_transform(
+								shadow_data.light, pass);
+				Vector2i omni_offset;
+				const Rect2 atlas_rect =
+						light_storage->light_instance_get_shadow_atlas_rect(
+								shadow_data.light,
+								p_render_data->shadow_atlas,
+								omni_offset);
+				const float shadow_texel_size =
+						light_storage->light_instance_get_shadow_texel_size(
+								shadow_data.light,
+								p_render_data->shadow_atlas);
+				const float shadow_atlas_size = float(
+						light_storage->shadow_atlas_get_size(
+								p_render_data->shadow_atlas));
+				const float atlas_texel_size =
+						1.0f / MAX(shadow_atlas_size, 1.0f);
+				record.atlas_rect[0] = atlas_rect.position.x;
+				record.atlas_rect[1] = atlas_rect.position.y;
+				record.atlas_rect[2] = atlas_rect.size.width;
+				record.atlas_rect[3] = atlas_rect.size.height;
+				record.parameters[1] =
+						light_storage->light_get_param(
+								light, RSE::LIGHT_PARAM_SHADOW_NORMAL_BIAS) *
+						shadow_texel_size * 10.0f;
+				record.parameters[2] = atlas_texel_size;
+				record.extra[2] = shadow_opacity;
+				record.extra[3] = 1.0f;
+				record.soft[0] = light_storage->light_get_param(
+						light, RSE::LIGHT_PARAM_SIZE);
+				record.soft[1] = light_storage->light_get_param(
+						light, RSE::LIGHT_PARAM_SHADOW_BLUR);
+				if (type == RSE::LIGHT_SPOT) {
+					Projection correction;
+					correction.set_depth_correction(false, true, false);
+					Projection bias;
+					bias.set_light_bias();
+					const Projection corrected =
+							correction * light_camera;
+					const Projection projection_prefix =
+							bias * corrected *
+							Projection(light_transform.affine_inverse());
+					const Projection shadow_projection =
+							projection_prefix *
+							Projection(p_render_data->scene_data->cam_transform);
+					store_projection(
+							shadow_projection, record.view_projection);
+					const float blur = light_storage->light_get_param(
+							light, RSE::LIGHT_PARAM_SHADOW_BLUR);
+					record.parameters[0] =
+							light_storage->light_get_param(
+									light, RSE::LIGHT_PARAM_SHADOW_BIAS) /
+							100.0f * MAX(blur, 1.0f);
+				} else {
+					const Projection projection_prefix =
+							Projection(
+									light_storage->light_instance_get_base_transform(
+														 shadow_data.light)
+											.affine_inverse());
+					const Projection shadow_projection =
+							projection_prefix *
+							Projection(p_render_data->scene_data->cam_transform);
+					RendererRD::MaterialStorage::store_transform(
+							shadow_projection, record.view_projection);
+					record.parameters[0] =
+							light_storage->light_get_param(
+									light, RSE::LIGHT_PARAM_SHADOW_BIAS);
+					const bool cube_shadow =
+							light_storage->light_omni_get_shadow_mode(light) ==
+							RSE::LIGHT_OMNI_SHADOW_CUBE;
+					const Vector2 dual_rect_size = cube_shadow
+							? atlas_rect.size
+							: atlas_rect.size - Vector2(atlas_texel_size * 2.0f, atlas_texel_size * 2.0f);
+					record.extra[0] =
+							omni_offset.x * dual_rect_size.width;
+					record.extra[1] =
+							omni_offset.y * dual_rect_size.height;
+					if (OS::get_singleton()->get_environment(
+								"CUSTOM_RENDERER_DEBUG_LIGHT_STORAGE") == "1") {
+						static bool custom_omni_printed = false;
+						if (!custom_omni_printed) {
+							custom_omni_printed = true;
+							print_line(vformat(
+									"[CustomLightStorageRecord] atlas=%s dual=(%f,%f) origin=%s",
+									atlas_rect,
+									record.extra[0],
+									record.extra[1],
+									light_storage->light_instance_get_base_transform(
+														 shadow_data.light)
+											.origin));
+						}
 					}
 				}
+			} else {
+				continue;
 			}
-		} else {
-			continue;
-		}
-		if (OS::get_singleton()->get_environment(
-					"CUSTOM_RENDERER_DEBUG_LIGHT_STORAGE") == "1") {
-			static HashSet<uint32_t> printed_shadow_types;
-			if (!printed_shadow_types.has(uint32_t(type))) {
-				printed_shadow_types.insert(uint32_t(type));
-				print_line(vformat(
-						"[CustomLightStorageRecord] type=%d soft=%s bias=%f "
-						"normal_bias=%f atlas_texel=%f split=%f",
-						int(type),
-						Vector4(record.soft[0], record.soft[1],
-								record.soft[2], record.soft[3]),
-						record.parameters[0],
-						record.parameters[1],
-						record.parameters[2],
-						record.parameters[3]));
+			if (OS::get_singleton()->get_environment(
+						"CUSTOM_RENDERER_DEBUG_LIGHT_STORAGE") == "1") {
+				static HashSet<uint32_t> printed_shadow_types;
+				if (!printed_shadow_types.has(uint32_t(type))) {
+					printed_shadow_types.insert(uint32_t(type));
+					print_line(vformat(
+							"[CustomLightStorageRecord] type=%d soft=%s bias=%f "
+							"normal_bias=%f atlas_texel=%f split=%f",
+							int(type),
+							Vector4(record.soft[0], record.soft[1],
+									record.soft[2], record.soft[3]),
+							record.parameters[0],
+							record.parameters[1],
+							record.parameters[2],
+							record.parameters[3]));
+				}
 			}
+			rd->buffer_update(
+					deferred_shadow_view_buffer,
+					record_slot *
+							sizeof(ClusteredDeferred::ShadowViewRecord),
+					sizeof(ClusteredDeferred::ShadowViewRecord),
+					&record);
+			shadow_record_slots.insert(stable_light_slot);
+			deferred_shadow_record_count++;
 		}
-		rd->buffer_update(
-				deferred_shadow_view_buffer,
-				record_slot *
-						sizeof(ClusteredDeferred::ShadowViewRecord),
-				sizeof(ClusteredDeferred::ShadowViewRecord),
-				&record);
-		shadow_record_slots.insert(stable_light_slot);
-		deferred_shadow_record_count++;
 	}
 	if (shadow_record_slots.size() < deferred_shadowed_light_count &&
 			!deferred_missing_shadow_diagnostic_printed) {
@@ -2191,6 +2295,11 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 
 	CUSTOM_RENDERER_PROFILE_STAGE("Collect Draw Items");
 	forward_material_items.clear();
+	draw_items.reserve(
+			draw_items.size() + p_render_data->instances->size());
+	const bool force_editor_overlay_test =
+			OS::get_singleton()->get_environment(
+					"CUSTOM_RENDERER_TEST_EDITOR_OVERLAYS") == "1";
 
 	uint32_t transparent_count = 0;
 	uint32_t skinned_count = 0;
@@ -2212,9 +2321,6 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 		}
 
 		const RSE::InstanceType base_type = instance->data->base_type;
-		const bool force_editor_overlay_test =
-				OS::get_singleton()->get_environment(
-						"CUSTOM_RENDERER_TEST_EDITOR_OVERLAYS") == "1";
 		const bool editor_overlay =
 				(Engine::get_singleton()->is_editor_hint() ||
 						force_editor_overlay_test) &&
@@ -2503,61 +2609,64 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 					dynamic_material_basis_valid &&
 					shadow_revision_matches;
 
-			GPUBatching::MaterialRecord material_record;
-			material_record.albedo[0] = material_resolution.albedo.r;
-			material_record.albedo[1] = material_resolution.albedo.g;
-			material_record.albedo[2] = material_resolution.albedo.b;
-			material_record.albedo[3] = alpha;
-			material_record.texture_placements_low = 0;
-			material_record.texture_placements_high = 0;
-			_set_material_texture_placement(
-					material_record, GPUBatching::MATERIAL_TEXTURE_ALBEDO,
-					material_resolution.page);
-			_set_material_texture_placement(
-					material_record, GPUBatching::MATERIAL_TEXTURE_NORMAL,
-					material_resolution.normal_page);
-			_set_material_texture_placement(
-					material_record, GPUBatching::MATERIAL_TEXTURE_ROUGHNESS,
-					material_resolution.roughness_page);
-			_set_material_texture_placement(
-					material_record, GPUBatching::MATERIAL_TEXTURE_METALLIC,
-					material_resolution.metallic_page);
-			_set_material_texture_placement(
-					material_record, GPUBatching::MATERIAL_TEXTURE_AO,
-					material_resolution.ao_page);
-			_set_material_texture_placement(
-					material_record, GPUBatching::MATERIAL_TEXTURE_EMISSION,
-					material_resolution.emission_page);
-			material_record.flags = material_resolution.material_flags;
-			material_record.emission[0] = material_resolution.emission.r;
-			material_record.emission[1] = material_resolution.emission.g;
-			material_record.emission[2] = material_resolution.emission.b;
-			material_record.emission[3] = material_resolution.specular;
-			material_record.roughness = material_resolution.roughness;
-			material_record.metallic = material_resolution.metallic;
-			material_record.ao = material_resolution.ao;
-			material_record.alpha_scissor_threshold = material_resolution.alpha_scissor_threshold;
-			material_record.padding = 0;
-			material_record.uv1_scale[0] = material_resolution.uv1_scale.x;
-			material_record.uv1_scale[1] = material_resolution.uv1_scale.y;
-			material_record.uv1_scale[2] = 0.0f;
-			material_record.uv1_scale[3] = 0.0f;
-			material_record.uv1_offset[0] = material_resolution.uv1_offset.x;
-			material_record.uv1_offset[1] = material_resolution.uv1_offset.y;
-			material_record.uv1_offset[2] = 0.0f;
-			material_record.uv1_offset[3] = 0.0f;
+			BatchingGPUStorage::MaterialKey material_key;
+			material_key.material = material;
+			memcpy(&material_key.alpha_bits, &alpha, sizeof(float));
+			uint32_t material_index =
+					gpu_storage->get_frame_material_index(material_key);
+			if (material_index == BatchingGPUStorage::INVALID_RECORD_INDEX) {
+				GPUBatching::MaterialRecord material_record;
+				material_record.albedo[0] = material_resolution.albedo.r;
+				material_record.albedo[1] = material_resolution.albedo.g;
+				material_record.albedo[2] = material_resolution.albedo.b;
+				material_record.albedo[3] = alpha;
+				material_record.texture_placements_low = 0;
+				material_record.texture_placements_high = 0;
+				_set_material_texture_placement(
+						material_record, GPUBatching::MATERIAL_TEXTURE_ALBEDO,
+						material_resolution.page);
+				_set_material_texture_placement(
+						material_record, GPUBatching::MATERIAL_TEXTURE_NORMAL,
+						material_resolution.normal_page);
+				_set_material_texture_placement(
+						material_record, GPUBatching::MATERIAL_TEXTURE_ROUGHNESS,
+						material_resolution.roughness_page);
+				_set_material_texture_placement(
+						material_record, GPUBatching::MATERIAL_TEXTURE_METALLIC,
+						material_resolution.metallic_page);
+				_set_material_texture_placement(
+						material_record, GPUBatching::MATERIAL_TEXTURE_AO,
+						material_resolution.ao_page);
+				_set_material_texture_placement(
+						material_record, GPUBatching::MATERIAL_TEXTURE_EMISSION,
+						material_resolution.emission_page);
+				material_record.flags = material_resolution.material_flags;
+				material_record.emission[0] = material_resolution.emission.r;
+				material_record.emission[1] = material_resolution.emission.g;
+				material_record.emission[2] = material_resolution.emission.b;
+				material_record.emission[3] = material_resolution.specular;
+				material_record.roughness = material_resolution.roughness;
+				material_record.metallic = material_resolution.metallic;
+				material_record.ao = material_resolution.ao;
+				material_record.alpha_scissor_threshold =
+						material_resolution.alpha_scissor_threshold;
+				material_record.padding = 0;
+				material_record.uv1_scale[0] = material_resolution.uv1_scale.x;
+				material_record.uv1_scale[1] = material_resolution.uv1_scale.y;
+				material_record.uv1_scale[2] = 0.0f;
+				material_record.uv1_scale[3] = 0.0f;
+				material_record.uv1_offset[0] = material_resolution.uv1_offset.x;
+				material_record.uv1_offset[1] = material_resolution.uv1_offset.y;
+				material_record.uv1_offset[2] = 0.0f;
+				material_record.uv1_offset[3] = 0.0f;
+				material_index =
+						gpu_storage->write_material(material_key, material_record);
+			}
 
-			uint32_t material_index = BatchingGPUStorage::INVALID_RECORD_INDEX;
 			uint32_t instance_record_index =
 					BatchingGPUStorage::INVALID_RECORD_INDEX;
 			bool storage_records_valid = true;
 			{
-				BatchingGPUStorage::MaterialKey material_key;
-				material_key.material = material;
-				memcpy(&material_key.alpha_bits, &alpha, sizeof(float));
-				material_index = gpu_storage->write_material(
-						material_key, material_record);
-
 				GPUBatching::InstanceRecord instance_record;
 				store_affine_transform(
 						instance->transform, instance_record.transform);
@@ -2619,7 +2728,7 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 			item.deformation_buffer = version_info.current_buffer;
 			item.active_vertex_format = vertex_format;
 			item.sampler_class = material_resolution.sampler_class;
-			item.material_flags = material_record.flags;
+			item.material_flags = material_resolution.material_flags;
 			item.overlay_flags = material_resolution.overlay_flags;
 			item.blend_mode = material_resolution.blend_mode;
 			item.point_size = material_resolution.point_size;
@@ -2860,7 +2969,7 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 	const String deferred_debug = OS::get_singleton()->get_environment(
 			"CUSTOM_RENDERER_DEFERRED_DEBUG");
 	camera_data.padding_0 = deferred_debug.is_valid_int()
-			? uint32_t(CLAMP(deferred_debug.to_int(), 0, 21))
+			? uint32_t(CLAMP(deferred_debug.to_int(), 0, 22))
 			: 0;
 	const uint32_t tile_count_x = Math::division_round_up(
 			uint32_t(deferred_size.x), ClusteredDeferred::TILE_SIZE);
@@ -3350,8 +3459,21 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 				int(batching_snapshot.invalid_material_indices)));
 	}
 
-	if (last_surface_count != draw_items.size() || last_transparent_count != transparent_count ||
-			last_skinned_count != skinned_count || last_deferred_count != deferred_item_count) {
+	const bool statistics_changed =
+			last_surface_count != draw_items.size() ||
+			last_transparent_count != transparent_count ||
+			last_skinned_count != skinned_count ||
+			last_deferred_count != deferred_item_count;
+	const bool statistics_logging_enabled =
+			OS::get_singleton()->get_environment(
+					"CUSTOM_RENDERER_FRAME_STATISTICS") == "1";
+	const uint64_t statistics_now = OS::get_singleton()->get_ticks_msec();
+	const bool initial_statistics =
+			!statistics_log_initialized && !draw_items.is_empty();
+	const bool periodic_statistics =
+			statistics_logging_enabled && statistics_changed &&
+			statistics_now - statistics_log_last_msec >= 1000;
+	if (initial_statistics || periodic_statistics) {
 		const uint32_t first_object_id = draw_items.is_empty() ? 0 : draw_items[0].object_id;
 		const uint32_t first_material_id = draw_items.is_empty() ? 0 : draw_items[0].material_id;
 		const String first_object_id_text = "0x" + String::num_uint64(first_object_id, 16, false);
@@ -3404,6 +3526,8 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 		last_deferred_count = deferred_item_count;
 		last_transparent_count = transparent_count;
 		last_skinned_count = skinned_count;
+		statistics_log_initialized = true;
+		statistics_log_last_msec = statistics_now;
 	}
 	if (forward_material_compatibility_pass) {
 		if (!forward_material_compatibility_pass->prepare(

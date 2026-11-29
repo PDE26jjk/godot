@@ -19,6 +19,11 @@ The shadow prerequisite supplies a shared runtime manager for directional CSM
 and positional depth shadows. The first deferred lighting implementation is
 validated without shadows before CSM and positional sampling are added.
 
+The existing MCP server can launch or attach only to a viewport-capture child
+process. Godot's Visual Profiler data belongs to an active game debugger session
+launched from the editor, so it is unavailable through the current MCP process
+model.
+
 ## Goals / Non-Goals
 
 **Goals:**
@@ -32,6 +37,8 @@ validated without shadows before CSM and positional sampling are added.
 - Sample runtime directional CSM and point/spot shadows.
 - Keep transparent rendering ordered, lit, and independently replaceable.
 - Preserve a surface-description boundary for a future VisBuffer frontend.
+- Observe the user's active editor and debugger session without launching an
+  agent-owned performance instance.
 
 **Non-Goals:**
 
@@ -42,6 +49,8 @@ validated without shadows before CSM and positional sampling are added.
 - Replace the transparent path with order-independent transparency.
 - Support custom shaders or rectangular area lights without a documented
   fallback.
+- Treat editor F10 counters as equivalent to Visual Profiler frame markers.
+- Build a general editor remote-execution or UI-automation service.
 
 ## Decisions
 
@@ -265,6 +274,38 @@ instance/triangle ID buffer without changing:
 Alternative rejected: binding clustered lighting directly to G-buffer texture
 layouts.
 
+### Attach profiling through an editor bridge
+
+Performance acceptance uses a reusable Godot editor plugin plus a loopback MCP
+bridge. The editor plugin registers an `EditorDebuggerPlugin`, enables the
+built-in `visual` profiler on request, captures
+`visual:hardware_info` and `visual:profile_frame`, and stores a bounded frame
+ring buffer. The MCP server reads that buffer without launching another editor
+or game.
+
+Godot currently sends known debugger messages only to their built-in parser.
+The editor-debugger path will offer those messages to registered plugin
+captures as well while preserving the built-in handler. This reuses the exact
+Visual Profiler payload and avoids exposing or scraping internal
+`EditorVisualProfiler` UI state.
+
+Editor F10 counters remain a separate `editor.stats` source. They describe the
+editor scene viewport and custom-renderer counters; they are not Visual Profiler
+frames from the running game.
+
+The detailed bridge contract is maintained in
+`godot-mcp/docs/editor_visual_profiler_bridge.md`. It defines project-local
+discovery, loopback JSON transport, token validation, marker-path
+reconstruction, aggregate statistics, and bounded storage.
+
+Alternative rejected: parsing the Visual Profiler tree controls. The visible
+tree contains only the selected frame, depends on translated labels, and cannot
+provide raw frame history or stable marker paths.
+
+Alternative rejected: requiring projects to write benchmark reports manually.
+That preserves the process mismatch and makes comparisons depend on the active
+scene, warmup, and frame selection being communicated by hand.
+
 ### Use spatial AA only in the first deferred path
 
 The first deferred opaque path uses one surface sample per pixel and SMAA as
@@ -298,6 +339,16 @@ The deferred and transparent paths share:
 - camera and exposure data;
 - GPU timing and diagnostic counters.
 
+Performance observation has a separate control path:
+
+```text
+Existing editor
+  -> active F5 game debugger session
+       -> visual profiler messages
+            -> Godot MCP editor bridge
+                 -> loopback report request from MCP
+```
+
 ## Risks / Trade-offs
 
 - **Scene material coverage** -> complete the actual texture and tangent
@@ -324,6 +375,13 @@ The deferred and transparent paths share:
   gated on `renderer-editor-overlay-skinned-forward`, which covers editor gizmo
   semantics and active-version/deformation-revision correctness for animated
   surfaces.
+- **Profiler data ambiguity** -> label Visual Profiler frames and editor
+  viewport counters separately, record frame ranges and warmup exclusions, and
+  reject stale bridge discovery records.
+- **Profiler overhead during long sessions** -> use explicit start/stop controls
+  and bounded frame/area storage with no sampling while disabled.
+- **Multiple editor windows** -> return separate sessions and require an
+  explicit session identifier when more than one matches the project.
 
 ## Migration Plan
 
@@ -338,7 +396,9 @@ The deferred and transparent paths share:
    add PCSS after correctness.
 8. Implement the ordered transparent forward lighting path.
 9. Validate 10K-light capacity, overflow, memory, and performance.
-10. Select clustered deferred as the default custom strategy only after image,
+10. Add the editor-attached MCP profiler bridge and use it for optimization
+    measurements from the user's active editor session.
+11. Select clustered deferred as the default custom strategy only after image,
     fallback, memory, and performance acceptance pass.
 
 Rollback keeps the existing base-color strategy selectable. No scene asset or

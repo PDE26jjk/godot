@@ -360,6 +360,8 @@ class BaseColorShadingStrategy : public CustomShadingStrategy {
 	uint32_t last_deferred_count = 0;
 	uint32_t last_transparent_count = 0;
 	uint32_t last_skinned_count = 0;
+	bool statistics_log_initialized = false;
+	uint64_t statistics_log_last_msec = 0;
 	uint32_t deferred_light_count = 0;
 	uint32_t deferred_unsupported_light_count = 0;
 	uint32_t deferred_shadowed_light_count = 0;

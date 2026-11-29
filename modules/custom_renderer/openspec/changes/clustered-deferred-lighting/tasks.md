@@ -218,3 +218,41 @@ follow-up change after `clustered-deferred-lighting` is complete.
   validation messages
 - [x] 9.9 Run `openspec validate clustered-deferred-lighting --strict` and
   verify the change remains structurally valid
+
+## 10. Editor Performance Observation
+
+- [x] 10.1 Add debugger-message fan-out so registered `EditorDebuggerPlugin`
+  captures can observe known `visual` messages while the built-in Visual
+  Profiler parser still receives them unchanged
+- [x] 10.2 Add a reusable editor bridge plugin that discovers an already-open
+  editor, reports its active debugger sessions, and starts or stops Visual
+  Profiler collection without requiring the profiler panel to be visible
+- [x] 10.3 Add project-local loopback discovery and JSON transport with request
+  tokens, stale-session rejection, bounded payloads, and deterministic cleanup
+- [x] 10.4 Store profiler frames in a bounded ring buffer, reconstruct nested
+  marker paths, and preserve raw frame numbers plus separately labeled CPU and
+  GPU times
+- [x] 10.5 Add MCP controls for start, stop, clear, and status plus a compact
+  report containing frame range, hardware, sample count, minimum, mean, median,
+  P95, P99, maximum, and total sampled time per marker
+- [x] 10.6 Add an editor statistics source equivalent to the F10 overlay and
+  label it separately from Visual Profiler data
+- [x] 10.7 Verify MCP attaches to an existing editor process, never launches a
+  replacement editor or game for profiling, survives debugger stop and editor
+  shutdown, handles multiple sessions, and produces repeatable reports for
+  `CR: Collect Draw Items`, pipeline resolution, shadow views, deferred
+  lighting, shadow sampling, and composite stages
+
+## 11. Hot-Path CPU Optimization
+
+- [x] 11.1 Remove the geometry pool's full per-frame used-bit reset, track
+  last-use frame per surface, and cache mesh-structure revisions during
+  end-frame invalidation
+- [x] 11.2 Reuse a frame-local material-record index before rebuilding and
+  rewriting duplicate material payloads for repeated surfaces
+- [x] 11.3 Replace per-caster shadow-cache HashMaps with indexed key arrays for
+  current-record validation while retaining stable allocation lookup
+- [x] 11.4 Measure the active editor F5 session through MCP and compare
+  `CR: Collect Draw Items`, `CR: Build Shadow Views`, and shadow filtering
+  against the pre-optimization baseline; record scene-count differences and
+  retain fixed-camera final acceptance as a separate requirement

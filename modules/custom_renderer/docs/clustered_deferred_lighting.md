@@ -53,10 +53,10 @@ uint8x4   PADDING
 ```
 
 Material record version 4 contains base color, emission, roughness, metallic,
-AO, alpha-scissor threshold, UV1 scale and offset, channel-enable flags, and
-packed page/layer placements for albedo, normal, roughness, metallic, AO, and
-emission. A page and its layer together use nine bits; three placements fit in
-each 32-bit word.
+AO, alpha-scissor threshold, UV1 scale and offset, channel-enable flags, the
+emission add/multiply operator, and packed page/layer placements for albedo,
+normal, roughness, metallic, AO, and emission. A page and its layer together
+use nine bits; three placements fit in each 32-bit word.
 
 All six material texture channels use the shared page pool. Compatible 2D,
 single-layer textures with matching sampled format, dimensions, mip count, and
@@ -66,6 +66,11 @@ exhaustion reject the affected material from the deferred page path and retain
 the documented direct fallback. Source textures and allocated page arrays share
 one 1.5 GiB aggregate budget, divided into 512 MiB for albedo, 768 MiB for
 normal, 64 MiB for roughness/metallic/AO, and 192 MiB for emission.
+
+StandardMaterial feature switches are authoritative even when their texture
+slots remain assigned. Disabling emission, normal mapping, or ambient occlusion
+removes that channel from the material record and from subsequent surface
+submission. Clearing the texture is not required.
 
 The complete Bistro scene uses 1,152,105,684 aggregate bytes: 436,238,544 source
 bytes and 715,867,140 page bytes. Class usage is 492,152,052 albedo bytes,
@@ -176,8 +181,14 @@ Directional CSM, point dual-paraboloid/cube data copied into the shared atlas,
 and spot shadows are sampled with a 3 by 3 PCF kernel by default. Set
 `CUSTOM_RENDERER_PCSS=1` for optional blocker-search penumbra filtering;
 disabling the variable returns to the PCF path. Shadow records are
-cleared only when the shared shadow manager supplies a new shadow update, so
-frames without a shadow refresh retain the last valid runtime matrices.
+cleared only when the shared shadow manager removes a shadowed light, so
+positional maps without a redraw remain sampleable. Positional deferred
+records are reconstructed from persisted LightStorage state because
+`render_shadows` lists redraw requests rather than every still-valid atlas
+entry. Directional records require the corresponding cascade to exist in the
+current `render_shadows` request. A directional shadow map cannot be reused
+after its view matrix changes in another editor scene, and its light-instance
+RID may survive the switch.
 The Bistro shadow on/off comparison changes the mean RGB by approximately
 `(11.36, 8.07, 3.23)`.
 
@@ -186,6 +197,13 @@ The ten-thousand-unshadowed-light stress scene reports 10,000 active records,
 cell count of 15, and no global fallback at 640 by 360. Cluster assignment
 visits only each light's affected cells; there is no CPU or GPU all-lights by
 all-cells loop.
+
+Hot-path submission avoids clearing every cached geometry entry each frame.
+Entries retain their last-used frame, and end-frame invalidation caches mesh
+structure revisions per mesh instead of querying them per surface. Material
+records use a frame-local key-to-index cache before payload construction, and
+shadow caster validation compares stable-key arrays at their record indices
+instead of performing two hash-map lookups per caster.
 
 Geometry conversion is asynchronous and continues through the direct fallback
 until each canonical range is ready. Continuous editor redraw therefore warms
@@ -219,6 +237,12 @@ Set `CUSTOM_RENDERER_DEFERRED_DEBUG` to inspect the shared surface description:
 - `3`: roughness, metallic, and AO;
 - `4`: world position.
 - `5`: final `F0`, including metallic albedo tint.
+- `22`: surface emission before direct lighting.
+
+The aggregate backend and cluster summaries are emitted once after the first
+non-empty frame. Set `CUSTOM_RENDERER_FRAME_STATISTICS=1` to opt into change
+updates; updates are rate-limited to at most once per second. Camera culling
+changes do not enable this logging by default.
 
 ## Not Yet Implemented
 
@@ -226,12 +250,22 @@ Set `CUSTOM_RENDERER_DEFERRED_DEBUG` to inspect the shared surface description:
   Editor overlays currently lose unshaded, depth-test-disabled, on-top,
   point-size, billboard, vertex-color, and render-priority semantics. This is
   tracked by `renderer-editor-overlay-skinned-forward`.
-- Skinned and blend-shape forward correctness remains under validation. The
-  implementation uses MeshStorage's deformed mesh-instance buffers, but it has
-  not validated that the active vertex version, tangent basis, and deformation
-  revision match the visible surface and shadow passes.
+- Skinned and blend-shape forward surfaces use MeshStorage's active deformed
+  buffers and decode its packed octahedral axis/tangent vertex attribute. The
+  custom PBR path also converts authored albedo and emission colors to linear
+  before writing material records. The fixed-phase image path and shadow
+  revision checks are covered by the `skinned-deformation-consistency` change.
+  Physical device reset and a renderer-process restart remain outside the
+  current automated lifecycle evidence.
 - Additive and mix blend modes are represented separately, but the additive
   fixture still needs an explicit image-tolerance check.
+- StandardMaterial support remains a defined subset rather than the complete
+  BaseMaterial3D feature set. Emission add/multiply and feature enable states
+  for emission, normal mapping, and AO are supported. Normal-map strength,
+  UV2-based emission/AO, AO light affect, clearcoat, anisotropy, rim,
+  backlight, subsurface scattering/transmittance, height mapping, detail
+  mapping, refraction, bent normals, and multi-pass material chains still need
+  explicit compatibility work.
 - TAA remains unavailable because the custom renderer has no motion-vector and
   history contract. Single-sample deferred result uses the engine-selected
   FXAA or SMAA post process; MSAA viewports use the documented fallback.

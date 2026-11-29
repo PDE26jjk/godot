@@ -120,8 +120,8 @@ private:
 		uint32_t unused_frames = 0;
 		uint64_t source_bytes = 0;
 		uint64_t destination_bytes = 0;
+		uint64_t last_used_frame = UINT64_MAX;
 		bool generated_lod = false;
-		bool used_this_frame = false;
 	};
 
 	struct ConversionJob {

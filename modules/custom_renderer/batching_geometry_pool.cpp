@@ -98,9 +98,6 @@ void BatchingGeometryPool::begin_frame() {
 	current_frame = frame_serial++;
 	stats.range_reuses = 0;
 	stats.shared_instance_reuses = 0;
-	for (KeyValue<SurfaceKey, Entry> &entry : entries) {
-		entry.value.used_this_frame = false;
-	}
 	_poll_completed_conversions();
 	_free_ready_retired_arrays();
 }
@@ -108,17 +105,28 @@ void BatchingGeometryPool::begin_frame() {
 void BatchingGeometryPool::end_frame() {
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	Vector<SurfaceKey> expired;
-	for (const KeyValue<SurfaceKey, Entry> &entry : entries) {
-		const uint64_t mesh_revision = mesh_storage
-				? mesh_storage->mesh_get_structure_revision(RID::from_uint64(entry.key.mesh_id))
-				: 0;
-		if (mesh_revision == 0 || mesh_revision != entry.key.mesh_revision) {
-			expired.push_back(entry.key);
-		} else if (retention_frames != UINT32_MAX && !entry.value.used_this_frame) {
-			Entry &mutable_entry = entries[entry.key];
-			mutable_entry.unused_frames++;
-			if (mutable_entry.unused_frames > retention_frames) {
-				expired.push_back(entry.key);
+	HashMap<uint64_t, uint64_t> mesh_revisions;
+	for (HashMap<SurfaceKey, Entry, SurfaceKey>::Iterator entry = entries.begin();
+			entry != entries.end(); ++entry) {
+		uint64_t mesh_revision = 0;
+		HashMap<uint64_t, uint64_t>::Iterator cached_revision =
+				mesh_revisions.find(entry->key.mesh_id);
+		if (cached_revision != mesh_revisions.end()) {
+			mesh_revision = cached_revision->value;
+		} else {
+			mesh_revision = mesh_storage
+					? mesh_storage->mesh_get_structure_revision(
+							  RID::from_uint64(entry->key.mesh_id))
+					: 0;
+			mesh_revisions.insert(entry->key.mesh_id, mesh_revision);
+		}
+		if (mesh_revision == 0 || mesh_revision != entry->key.mesh_revision) {
+			expired.push_back(entry->key);
+		} else if (retention_frames != UINT32_MAX &&
+				entry->value.last_used_frame != current_frame) {
+			entry->value.unused_frames++;
+			if (entry->value.unused_frames > retention_frames) {
+				expired.push_back(entry->key);
 			}
 		}
 	}
@@ -485,7 +493,7 @@ bool BatchingGeometryPool::_finalize_conversion(ConversionJob *p_job) {
 
 	Entry entry;
 	entry.generation = p_job->generation;
-	entry.used_this_frame = true;
+	entry.last_used_frame = current_frame;
 	entry.allocation = allocation;
 	entry.allocation.index_array = index_array;
 	entry.index_array = index_array;
@@ -562,10 +570,10 @@ bool BatchingGeometryPool::ensure_surface(
 	const uint64_t generation = mesh_storage->mesh_surface_get_generation(surface);
 	HashMap<SurfaceKey, Entry, SurfaceKey>::Iterator existing = entries.find(key);
 	if (existing != entries.end() && existing->value.generation == generation) {
-		if (existing->value.used_this_frame) {
+		if (existing->value.last_used_frame == current_frame) {
 			stats.shared_instance_reuses++;
 		}
-		existing->value.used_this_frame = true;
+		existing->value.last_used_frame = current_frame;
 		existing->value.unused_frames = 0;
 		r_allocation = existing->value.allocation;
 		stats.range_reuses++;

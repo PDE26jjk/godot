@@ -130,6 +130,7 @@ const uint MATERIAL_FLAG_HAS_ROUGHNESS_TEXTURE = 1U << 3;
 const uint MATERIAL_FLAG_HAS_METALLIC_TEXTURE = 1U << 4;
 const uint MATERIAL_FLAG_HAS_AO_TEXTURE = 1U << 5;
 const uint MATERIAL_FLAG_HAS_EMISSION_TEXTURE = 1U << 6;
+const uint MATERIAL_FLAG_EMISSION_OP_MULTIPLY = 1U << 25;
 const uint MATERIAL_METALLIC_CHANNEL_SHIFT = 8U;
 const uint MATERIAL_ROUGHNESS_CHANNEL_SHIFT = 11U;
 const uint MATERIAL_AO_CHANNEL_SHIFT = 14U;
@@ -311,8 +312,13 @@ void main() {
 	}
 	vec3 emission = material.emission.rgb;
 	if ((material.flags & MATERIAL_FLAG_HAS_EMISSION_TEXTURE) != 0U) {
-		emission *= sample_material_page(
+		vec3 emission_texture = sample_material_page(
 				material, MATERIAL_TEXTURE_EMISSION, uv).rgb;
+		if ((material.flags & MATERIAL_FLAG_EMISSION_OP_MULTIPLY) != 0U) {
+			emission *= emission_texture;
+		} else {
+			emission += emission_texture;
+		}
 	}
 
 	world_position_out = vec4(world_position_interp, 1.0);
@@ -1133,6 +1139,10 @@ void main() {
 	if (camera_data.padding_0 == 21U) {
 		frag_color = vec4(
 				vec3(1.0 - debug_shadow_blocker_depth), 1.0);
+		return;
+	}
+	if (camera_data.padding_0 == 22U) {
+		frag_color = vec4(emission, 1.0);
 		return;
 	}
 	frag_color = vec4(emission + diffuse_light + specular_light, 1.0);

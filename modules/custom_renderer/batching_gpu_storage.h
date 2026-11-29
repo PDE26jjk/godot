@@ -122,6 +122,7 @@ private:
 	Vector<uint8_t> frame_material_present;
 	HashMap<InstanceKey, StableRecord, InstanceKey> instance_indices;
 	HashMap<MaterialKey, StableRecord, MaterialKey> material_indices;
+	HashMap<MaterialKey, uint32_t, MaterialKey> frame_material_indices;
 	Vector<uint32_t> free_instance_indices;
 	Vector<uint32_t> free_material_indices;
 	uint32_t frame_serial = 0;
@@ -158,6 +159,7 @@ public:
 	void begin_frame();
 	uint32_t write_instance(const InstanceKey &p_key, const GPUBatching::InstanceRecord &p_record);
 	uint32_t write_material(const MaterialKey &p_key, const GPUBatching::MaterialRecord &p_record);
+	uint32_t get_frame_material_index(const MaterialKey &p_key) const;
 	uint32_t write_indirect_command(const GPUBatching::IndirectIndexedCommand &p_command);
 	bool validate_indices(uint32_t p_instance_index, uint32_t p_material_index) const;
 	bool validate_command_range(uint32_t p_offset, uint32_t p_count, uint32_t p_stride);

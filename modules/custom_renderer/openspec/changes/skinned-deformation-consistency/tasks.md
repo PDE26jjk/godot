@@ -19,6 +19,12 @@
   changes do not produce black-white color or normal jumps
 - [x] 2.4 Apply active-version validation to blend shapes; verify changing
   weights update positions and normals continuously
+- [x] 2.5 Decode MeshStorage's packed axis/tangent vertex attribute and
+  octahedral normal basis in the lit forward path; verify compressed skinned
+  surfaces shade like Forward+ under a fixed directional light
+- [x] 2.6 Convert authored material albedo and emission colors to linear before
+  writing custom PBR records; verify direct-light Player front, side, and back
+  captures no longer split into white and yellow exposures
 
 ## 3. Visible and Shadow Consistency
 
@@ -33,7 +39,7 @@
 
 ## 4. Acceptance
 
-- [ ] 4.1 Run animated mesh reload and renderer recreation; verify no stale
+- [x] 4.1 Run animated mesh reload and renderer recreation; verify no stale
   skeleton, tangent, or deformation revision state remains
 - [x] 4.2 Run `git diff --check` and
   `openspec validate skinned-deformation-consistency --strict`; verify the

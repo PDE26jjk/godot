@@ -49,8 +49,10 @@ void GPUShadowCasterStore::_resize_cpu_storage() {
 		records.resize(capacity);
 		frame_dirty.resize(capacity);
 		frame_used.resize(capacity);
+		record_key_slots.resize(capacity);
 		frame_dirty.fill(0);
 		frame_used.fill(0);
+		record_key_slots.fill(CasterKey());
 	}
 }
 
@@ -99,7 +101,7 @@ void GPUShadowCasterStore::_expire_unused_records() {
 			continue;
 		}
 		free_indices.push_back(entry->value.index);
-		record_keys.erase(entry->value.index);
+		record_key_slots.write[entry->value.index] = CasterKey();
 		stable_indices.remove(entry);
 		recycled_records++;
 	}
@@ -147,7 +149,7 @@ uint32_t GPUShadowCasterStore::write_caster(
 		stable.generation = frame_serial == 0 ? 1 : uint32_t(frame_serial);
 		stable.last_used_frame = frame_serial;
 		stable_indices.insert(p_key, stable);
-		record_keys.insert(index, p_key);
+		record_key_slots.write[index] = p_key;
 	}
 
 	GPUShadow::CasterRecord record = p_record;
@@ -164,12 +166,12 @@ void GPUShadowCasterStore::touch_caster(uint32_t p_index) {
 	if (p_index < next_record_index) {
 		frame_used.write[p_index] = 1;
 	}
-	const CasterKey *key = record_keys.getptr(p_index);
-	if (!key) {
+	if (p_index >= uint32_t(record_key_slots.size())) {
 		return;
 	}
+	const CasterKey &key = record_key_slots[p_index];
 	HashMap<CasterKey, StableRecord, CasterKey>::Iterator existing =
-			stable_indices.find(*key);
+			stable_indices.find(key);
 	if (existing != stable_indices.end()) {
 		existing->value.last_used_frame = frame_serial;
 	}
@@ -246,7 +248,7 @@ void GPUShadowCasterStore::release() {
 	frame_dirty.clear();
 	frame_used.clear();
 	stable_indices.clear();
-	record_keys.clear();
+	record_key_slots.clear();
 	free_indices.clear();
 	capacity = DEFAULT_RECORD_CAPACITY;
 	next_record_index = 0;
@@ -276,16 +278,9 @@ const GPUShadow::CasterRecord *GPUShadowCasterStore::get_record(uint32_t p_index
 bool GPUShadowCasterStore::is_record_current(
 		uint32_t p_index,
 		const CasterKey &p_key) const {
-	HashMap<uint32_t, CasterKey>::ConstIterator key_at_index =
-			record_keys.find(p_index);
-	if (key_at_index == record_keys.end() ||
-			!(key_at_index->value == p_key)) {
-		return false;
-	}
-	HashMap<CasterKey, StableRecord, CasterKey>::ConstIterator stable =
-			stable_indices.find(p_key);
-	return stable != stable_indices.end() &&
-			stable->value.index == p_index;
+	return p_index < next_record_index &&
+			p_index < uint32_t(record_key_slots.size()) &&
+			record_key_slots[p_index] == p_key;
 }
 
 GPUShadowCasterStore::Snapshot GPUShadowCasterStore::get_snapshot() const {
