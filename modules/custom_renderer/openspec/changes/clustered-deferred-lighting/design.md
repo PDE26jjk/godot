@@ -176,9 +176,13 @@ the deferred path when a normal texture is enabled.
 Alternative rejected: four full-resolution RGBA16F attachments. It wastes
 bandwidth and would make the current deferred baseline unrepresentative.
 
-### Use 16 by 16 tiles with 32 view-depth slices
+### Use 32 by 32 tiles with 32 view-depth slices
 
-The cluster grid uses 16 by 16 pixel screen tiles and 32 view-depth slices.
+The cluster grid uses 32 by 32 pixel screen tiles and 32 view-depth slices.
+Larger tiles reduce count, prefix, prepare, and scatter work while the lighting
+shader still resolves only the lights overlapping the current tile and slice.
+Editor-main-scene profiling accepts the added lighting overdraw because the
+complete cluster build path remains faster than the 16 by 16 variant.
 Orthographic cameras divide the valid near-to-far range linearly. Perspective
 cameras use a logarithmic distribution and the engine's depth convention.
 
@@ -191,9 +195,9 @@ The initial budgets are:
 The grid dimensions are derived from the render size. Offset, count, and index
 buffers are resized with the viewport.
 
-Alternative rejected: smaller tiles with more depth slices in the first
-version. They increase prefix and lighting overhead before profiling proves the
-extra accuracy is needed.
+Alternative rejected: 16 by 16 tiles in the first version. They were replaced
+after profiling showed that cluster construction cost dominated the reduced
+lighting overdraw.
 
 ### Assign lights from their affected cell bounds
 
@@ -323,7 +327,7 @@ and has no history implementation behind it.
 Versioned geometry + PBR material inputs
   -> opaque surface pass
   -> compact G-buffer
-  -> 16x16x32 light clusters
+  -> 32x32x32 light clusters
   -> deferred direct lighting
        -> global large/overflow light list
        -> default directional CSM and positional shadow sampling
@@ -390,7 +394,7 @@ Existing editor
 3. Capture a dynamic-light reference from a controlled forward path.
 4. Implement opaque surface capture and validate decoded attributes without
    lighting.
-5. Implement the 16x16x32 cluster builder and validate against a CPU oracle.
+5. Implement the 32x32x32 cluster builder and validate against a CPU oracle.
 6. Add deferred direct lighting without shadows.
 7. Integrate directional CSM and positional PCF from the shared shadow manager;
    add PCSS after correctness.

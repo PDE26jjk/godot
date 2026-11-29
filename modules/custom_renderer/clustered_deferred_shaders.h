@@ -367,7 +367,7 @@ layout(set = 0, binding = 0) uniform CameraData {
 	vec4 camera_position;
 	uint light_count;
 	uint padding_0;
-	uint padding_1;
+	uint cluster_tile_size;
 	uint padding_2;
 	mat4 view_matrix;
 	vec4 cluster_params;
@@ -892,8 +892,32 @@ float sample_light_shadow(
 	return 1.0;
 }
 
+bool light_affects_surface(
+		LightData p_light,
+		vec3 p_world_position,
+		vec3 p_normal) {
+	if (p_light.type == 1U) {
+		return dot(p_normal, normalize(p_light.direction.xyz)) > 0.0;
+	}
+	vec3 light_delta = p_light.position.xyz - p_world_position;
+	float distance_to_light = length(light_delta);
+	if (distance_to_light <= 0.0001 ||
+			distance_to_light >= p_light.range) {
+		return false;
+	}
+	vec3 light_direction = light_delta / distance_to_light;
+	if (p_light.type == 3U) {
+		float spot_cos = dot(
+				normalize(p_light.direction.xyz), -light_direction);
+		if (spot_cos <= p_light.cos_outer) {
+			return false;
+		}
+	}
+	return dot(p_normal, light_direction) > 0.0;
+}
+
 )glsl"
-R"glsl(
+														 R"glsl(
 uint cluster_depth_slice(vec3 p_world_position) {
 	float depth = max(
 			-(camera_data.view_matrix *
@@ -1004,8 +1028,9 @@ void main() {
 
 	uint tile_count_x = max(uint(camera_data.cluster_params.x), 1U);
 	uint tile_count_y = max(uint(camera_data.cluster_params.y), 1U);
-	uint tile_x = min(uint(gl_FragCoord.x) / 16U, tile_count_x - 1U);
-	uint tile_y = min(uint(gl_FragCoord.y) / 16U, tile_count_y - 1U);
+	uint tile_size = max(camera_data.cluster_tile_size, 1U);
+	uint tile_x = min(uint(gl_FragCoord.x) / tile_size, tile_count_x - 1U);
+	uint tile_y = min(uint(gl_FragCoord.y) / tile_size, tile_count_y - 1U);
 	uint depth_slice = min(
 			cluster_depth_slice(world_position),
 			uint(camera_data.cluster_params.z) - 1U);
@@ -1038,12 +1063,17 @@ void main() {
 		if (slot == 0xFFFFFFFFU) {
 			continue;
 		}
+		LightData light = lights.records[slot];
+		if (!light_affects_surface(
+					light, world_position, normal)) {
+			continue;
+		}
 		float shadow_visibility = sample_light_shadow(
-				lights.records[slot],
+				light,
 				world_position,
 				normal);
 		LightContribution contribution = evaluate_light(
-				lights.records[slot],
+				light,
 				world_position,
 				normal,
 				view_direction,

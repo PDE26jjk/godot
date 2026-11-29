@@ -57,6 +57,12 @@ BatchingGPUStorage::BatchingGPUStorage() {
 	frame_commands.resize(MAX_INDIRECT_COMMANDS);
 	frame_instance_present.resize(MAX_INSTANCE_RECORDS);
 	frame_material_present.resize(MAX_MATERIAL_RECORDS);
+	frame_instance_dirty_serial.resize(MAX_INSTANCE_RECORDS);
+	frame_material_dirty_serial.resize(MAX_MATERIAL_RECORDS);
+	frame_command_dirty_serial.resize(MAX_INDIRECT_COMMANDS);
+	frame_instance_dirty_serial.fill(0);
+	frame_material_dirty_serial.fill(0);
+	frame_command_dirty_serial.fill(0);
 }
 
 BatchingGPUStorage::~BatchingGPUStorage() {
@@ -185,6 +191,12 @@ uint32_t BatchingGPUStorage::write_instance(const InstanceKey &p_key, const GPUB
 		max_instance_index = MAX(max_instance_index, index + 1);
 	}
 	frame_instances.write[index] = p_record;
+	const FrameSlot &slot = slots[current_slot];
+	if (!slot.cached_instance_valid[index] ||
+			memcmp(&slot.cached_instances[index], &p_record,
+					sizeof(GPUBatching::InstanceRecord)) != 0) {
+		frame_instance_dirty_serial.write[index] = frame_serial;
+	}
 	return index;
 }
 
@@ -220,6 +232,12 @@ uint32_t BatchingGPUStorage::write_material(const MaterialKey &p_key, const GPUB
 		max_material_index = MAX(max_material_index, index + 1);
 	}
 	frame_materials.write[index] = p_record;
+	const FrameSlot &slot = slots[current_slot];
+	if (!slot.cached_material_valid[index] ||
+			memcmp(&slot.cached_materials[index], &p_record,
+					sizeof(GPUBatching::MaterialRecord)) != 0) {
+		frame_material_dirty_serial.write[index] = frame_serial;
+	}
 	frame_material_indices.insert(p_key, index);
 	return index;
 }
@@ -239,6 +257,12 @@ uint32_t BatchingGPUStorage::write_indirect_command(const GPUBatching::IndirectI
 	}
 	const uint32_t index = command_count++;
 	frame_commands.write[index] = p_command;
+	const FrameSlot &slot = slots[current_slot];
+	if (!slot.cached_command_valid[index] ||
+			memcmp(&slot.cached_commands[index], &p_command,
+					sizeof(GPUBatching::IndirectIndexedCommand)) != 0) {
+		frame_command_dirty_serial.write[index] = frame_serial;
+	}
 	return index;
 }
 
@@ -318,10 +342,8 @@ void BatchingGPUStorage::commit() {
 	uint32_t range_start = 0;
 	uint32_t range_count = 0;
 	for (uint32_t index = 0; index < max_instance_index; index++) {
-		const bool present = frame_instance_present[index] != 0;
-		const bool changed = present &&
-				(!slot.cached_instance_valid[index] ||
-						memcmp(&slot.cached_instances[index], &frame_instances[index], sizeof(GPUBatching::InstanceRecord)) != 0);
+		const bool changed =
+				frame_instance_dirty_serial[index] == frame_serial;
 		if (changed) {
 			if (range_count == 0) {
 				range_start = index;
@@ -339,10 +361,8 @@ void BatchingGPUStorage::commit() {
 	range_start = 0;
 	range_count = 0;
 	for (uint32_t index = 0; index < max_material_index; index++) {
-		const bool present = frame_material_present[index] != 0;
-		const bool changed = present &&
-				(!slot.cached_material_valid[index] ||
-						memcmp(&slot.cached_materials[index], &frame_materials[index], sizeof(GPUBatching::MaterialRecord)) != 0);
+		const bool changed =
+				frame_material_dirty_serial[index] == frame_serial;
 		if (changed) {
 			if (range_count == 0) {
 				range_start = index;
@@ -360,8 +380,8 @@ void BatchingGPUStorage::commit() {
 	range_start = 0;
 	range_count = 0;
 	for (uint32_t index = 0; index < command_count; index++) {
-		const bool changed = !slot.cached_command_valid[index] ||
-				memcmp(&slot.cached_commands[index], &frame_commands[index], sizeof(GPUBatching::IndirectIndexedCommand)) != 0;
+		const bool changed =
+				frame_command_dirty_serial[index] == frame_serial;
 		if (changed) {
 			if (range_count == 0) {
 				range_start = index;
@@ -377,20 +397,22 @@ void BatchingGPUStorage::commit() {
 	}
 
 	for (uint32_t index = 0; index < max_instance_index; index++) {
-		if (frame_instance_present[index]) {
+		if (frame_instance_dirty_serial[index] == frame_serial) {
 			slot.cached_instances.write[index] = frame_instances[index];
 			slot.cached_instance_valid.write[index] = 1;
 		}
 	}
 	for (uint32_t index = 0; index < max_material_index; index++) {
-		if (frame_material_present[index]) {
+		if (frame_material_dirty_serial[index] == frame_serial) {
 			slot.cached_materials.write[index] = frame_materials[index];
 			slot.cached_material_valid.write[index] = 1;
 		}
 	}
 	for (uint32_t index = 0; index < command_count; index++) {
-		slot.cached_commands.write[index] = frame_commands[index];
-		slot.cached_command_valid.write[index] = 1;
+		if (frame_command_dirty_serial[index] == frame_serial) {
+			slot.cached_commands.write[index] = frame_commands[index];
+			slot.cached_command_valid.write[index] = 1;
+		}
 	}
 }
 
@@ -417,6 +439,10 @@ void BatchingGPUStorage::release() {
 	slots.clear();
 	instance_indices.clear();
 	material_indices.clear();
+	frame_material_indices.clear();
+	frame_instance_dirty_serial.clear();
+	frame_material_dirty_serial.clear();
+	frame_command_dirty_serial.clear();
 	free_instance_indices.clear();
 	free_material_indices.clear();
 	next_instance_index = 0;

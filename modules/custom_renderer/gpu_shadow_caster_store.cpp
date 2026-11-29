@@ -31,6 +31,7 @@
 #include "gpu_shadow_caster_store.h"
 
 #include "gpu_shadow_culling.h"
+
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_device_binds.h"
 
@@ -50,9 +51,11 @@ void GPUShadowCasterStore::_resize_cpu_storage() {
 		frame_dirty.resize(capacity);
 		frame_used.resize(capacity);
 		record_key_slots.resize(capacity);
+		record_last_used_frames.resize(capacity);
 		frame_dirty.fill(0);
 		frame_used.fill(0);
 		record_key_slots.fill(CasterKey());
+		record_last_used_frames.fill(0);
 	}
 }
 
@@ -89,19 +92,22 @@ bool GPUShadowCasterStore::_ensure_resources() {
 }
 
 void GPUShadowCasterStore::_expire_unused_records() {
-	Vector<CasterKey> expired;
-	for (const KeyValue<CasterKey, StableRecord> &entry : stable_indices) {
-		if (entry.value.last_used_frame + frame_delay < frame_serial) {
-			expired.push_back(entry.key);
+	Vector<uint32_t> expired_indices;
+	for (uint32_t index = 0; index < next_record_index; index++) {
+		if (record_last_used_frames[index] + frame_delay < frame_serial) {
+			expired_indices.push_back(index);
 		}
 	}
-	for (const CasterKey &key : expired) {
-		HashMap<CasterKey, StableRecord, CasterKey>::Iterator entry = stable_indices.find(key);
+	for (uint32_t index : expired_indices) {
+		const CasterKey key = record_key_slots[index];
+		HashMap<CasterKey, StableRecord, CasterKey>::Iterator entry =
+				stable_indices.find(key);
 		if (entry == stable_indices.end()) {
 			continue;
 		}
-		free_indices.push_back(entry->value.index);
-		record_key_slots.write[entry->value.index] = CasterKey();
+		free_indices.push_back(index);
+		record_key_slots.write[index] = CasterKey();
+		record_last_used_frames.write[index] = 0;
 		stable_indices.remove(entry);
 		recycled_records++;
 	}
@@ -133,7 +139,6 @@ uint32_t GPUShadowCasterStore::write_caster(
 			stable_indices.find(p_key);
 	if (existing != stable_indices.end()) {
 		index = existing->value.index;
-		existing->value.last_used_frame = frame_serial;
 	} else {
 		if (!free_indices.is_empty()) {
 			index = free_indices[free_indices.size() - 1];
@@ -147,10 +152,10 @@ uint32_t GPUShadowCasterStore::write_caster(
 		StableRecord stable;
 		stable.index = index;
 		stable.generation = frame_serial == 0 ? 1 : uint32_t(frame_serial);
-		stable.last_used_frame = frame_serial;
 		stable_indices.insert(p_key, stable);
 		record_key_slots.write[index] = p_key;
 	}
+	record_last_used_frames.write[index] = frame_serial;
 
 	GPUShadow::CasterRecord record = p_record;
 	record.record_index = index;
@@ -169,12 +174,7 @@ void GPUShadowCasterStore::touch_caster(uint32_t p_index) {
 	if (p_index >= uint32_t(record_key_slots.size())) {
 		return;
 	}
-	const CasterKey &key = record_key_slots[p_index];
-	HashMap<CasterKey, StableRecord, CasterKey>::Iterator existing =
-			stable_indices.find(key);
-	if (existing != stable_indices.end()) {
-		existing->value.last_used_frame = frame_serial;
-	}
+	record_last_used_frames.write[p_index] = frame_serial;
 }
 
 void GPUShadowCasterStore::_upload_dirty_ranges() {
@@ -249,6 +249,7 @@ void GPUShadowCasterStore::release() {
 	frame_used.clear();
 	stable_indices.clear();
 	record_key_slots.clear();
+	record_last_used_frames.clear();
 	free_indices.clear();
 	capacity = DEFAULT_RECORD_CAPACITY;
 	next_record_index = 0;

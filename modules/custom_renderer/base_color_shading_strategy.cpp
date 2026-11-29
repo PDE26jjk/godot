@@ -40,16 +40,17 @@
 #include "shaders/batch_base_color.glsl.gen.h"
 #include "shaders/page_base_color.glsl.gen.h"
 
-#include "core/os/os.h"
 #include "core/config/engine.h"
-#include "core/templates/hashfuncs.h"
+#include "core/object/callable_mp.h"
+#include "core/os/os.h"
 #include "core/templates/hash_set.h"
+#include "core/templates/hashfuncs.h"
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
+#include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
+#include "servers/rendering/renderer_rd/storage_rd/light_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
-#include "servers/rendering/renderer_rd/storage_rd/light_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
-#include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
 #include "servers/rendering/rendering_device_binds.h"
 #include "servers/rendering/rendering_server_globals.h"
 
@@ -63,7 +64,7 @@ struct alignas(16) CameraData {
 	float camera_position[4];
 	uint32_t light_count = 0;
 	uint32_t padding_0 = 0;
-	uint32_t padding_1 = 0;
+	uint32_t cluster_tile_size = 0;
 	uint32_t padding_2 = 0;
 	float view_matrix[16];
 	float cluster_params[4];
@@ -138,6 +139,26 @@ RD::RenderPrimitive get_render_primitive(RSE::PrimitiveType p_primitive) {
 
 } // namespace
 
+class ClusterStatisticsReceiver : public RefCounted {
+	GDCLASS(ClusterStatisticsReceiver, RefCounted)
+
+	BaseColorShadingStrategy *owner = nullptr;
+
+protected:
+	static void _bind_methods() {}
+
+public:
+	void set_owner(BaseColorShadingStrategy *p_owner) {
+		owner = p_owner;
+	}
+
+	void receive_statistics(const PackedByteArray &p_data) {
+		if (owner) {
+			owner->_on_cluster_statistics_readback(p_data);
+		}
+	}
+};
+
 BaseColorShadingStrategy::BaseColorShadingStrategy() {
 	batching_enabled = OS::get_singleton()->get_environment("CUSTOM_RENDERER_BATCHING") != "0";
 	deferred_enabled = OS::get_singleton()->get_environment("CUSTOM_RENDERER_DEFERRED") != "0";
@@ -145,11 +166,11 @@ BaseColorShadingStrategy::BaseColorShadingStrategy() {
 	force_first_instance_unavailable = OS::get_singleton()->get_environment("CUSTOM_RENDERER_FORCE_NO_FIRST_INSTANCE") == "1";
 	force_order_split = OS::get_singleton()->get_environment("CUSTOM_RENDERER_FORCE_ORDER_SPLIT") == "1";
 	force_unclustered_lighting = OS::get_singleton()->get_environment(
-			"CUSTOM_RENDERER_UNCLUSTERED_LIGHTING") == "1";
+										 "CUSTOM_RENDERER_UNCLUSTERED_LIGHTING") == "1";
 	forward_pbr_enabled = OS::get_singleton()->get_environment(
-			"CUSTOM_RENDERER_FORWARD_PBR") != "0";
+								  "CUSTOM_RENDERER_FORWARD_PBR") != "0";
 	pcss_enabled = OS::get_singleton()->get_environment(
-			"CUSTOM_RENDERER_PCSS") == "1";
+						   "CUSTOM_RENDERER_PCSS") == "1";
 	force_batch_pipeline_failure = OS::get_singleton()->get_environment("CUSTOM_RENDERER_FORCE_BATCH_PIPELINE_FAILURE") == "1";
 }
 
@@ -160,6 +181,10 @@ BaseColorShadingStrategy::~BaseColorShadingStrategy() {
 void BaseColorShadingStrategy::_initialize() {
 	if (initialized) {
 		return;
+	}
+	if (!cluster_statistics_receiver.is_valid()) {
+		cluster_statistics_receiver.instantiate();
+		cluster_statistics_receiver->set_owner(this);
 	}
 
 	RenderingDevice *rd = RD::get_singleton();
@@ -352,8 +377,7 @@ void BaseColorShadingStrategy::_initialize() {
 				pcss_enabled ? "pcss" : "pcf",
 				pcss_enabled ? 9 : 0));
 	}
-	if (initialized && OS::get_singleton()->get_environment(
-							   "CUSTOM_RENDERER_CLUSTER_SELFTEST") == "1") {
+	if (initialized && OS::get_singleton()->get_environment("CUSTOM_RENDERER_CLUSTER_SELFTEST") == "1") {
 		String error;
 		if (!ClusteredLightBuilder::run_self_test(error)) {
 			ERR_PRINT(vformat(
@@ -611,8 +635,7 @@ RID BaseColorShadingStrategy::_get_forward_pbr_uniform_set(
 		page_uniform.uniform_type = RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE;
 		page_uniform.binding = 1 + page;
 		if (page < page_count) {
-			page_uniform.append_id(samplers[
-					material_page_pool->get_page_sampler_class(page)]);
+			page_uniform.append_id(samplers[material_page_pool->get_page_sampler_class(page)]);
 			page_uniform.append_id(
 					material_page_pool->get_page_texture(page));
 		} else {
@@ -995,7 +1018,7 @@ bool BaseColorShadingStrategy::_material_textures_changed(
 	revision = 0;
 	return _get_material_texture(
 				   p_material, SNAME("texture_ambient_occlusion"), false, &revision) !=
-					p_resolution.ao_texture ||
+			p_resolution.ao_texture ||
 			revision != p_resolution.ao_revision;
 }
 
@@ -1018,20 +1041,30 @@ void BaseColorShadingStrategy::_set_material_texture_placement(
 			((packed & GPUBatching::MATERIAL_TEXTURE_PLACEMENT_MASK) << shift);
 }
 
-BaseColorShadingStrategy::MaterialResolution BaseColorShadingStrategy::_resolve_material(RID p_material) {
-	const uint64_t material_revision =
-			RendererRD::MaterialStorage::get_singleton()->material_get_version(p_material);
+const BaseColorShadingStrategy::MaterialResolution &BaseColorShadingStrategy::_resolve_material(RID p_material) {
 	HashMap<RID, MaterialResolution>::Iterator existing = material_resolutions.find(p_material);
 	if (existing != material_resolutions.end()) {
 		existing->value.last_used_frame = material_resolution_frame;
+		if (existing->value.last_resolved_frame ==
+				material_resolution_frame) {
+			return existing->value;
+		}
+	}
+	const uint64_t material_revision =
+			RendererRD::MaterialStorage::get_singleton()->material_get_version(p_material);
+	if (existing != material_resolutions.end()) {
 		if (existing->value.material_revision == material_revision) {
 			if (existing->value.revision_check_serial ==
 					material_resolution_check_serial) {
+				existing->value.last_resolved_frame =
+						material_resolution_frame;
 				return existing->value;
 			}
 			if (!_material_textures_changed(p_material, existing->value)) {
 				existing->value.revision_check_serial =
 						material_resolution_check_serial;
+				existing->value.last_resolved_frame =
+						material_resolution_frame;
 				return existing->value;
 			}
 		}
@@ -1040,6 +1073,7 @@ BaseColorShadingStrategy::MaterialResolution BaseColorShadingStrategy::_resolve_
 
 	MaterialResolution resolution;
 	resolution.last_used_frame = material_resolution_frame;
+	resolution.last_resolved_frame = material_resolution_frame;
 	resolution.material_revision = material_revision;
 	resolution.revision_check_serial = material_resolution_check_serial;
 	resolution.albedo =
@@ -1047,17 +1081,17 @@ BaseColorShadingStrategy::MaterialResolution BaseColorShadingStrategy::_resolve_
 	Variant albedo_value = p_material.is_null()
 			? Variant()
 			: RendererRD::MaterialStorage::get_singleton()->material_get_param(
-					p_material, SNAME("albedo"));
+					  p_material, SNAME("albedo"));
 	if (albedo_value.get_type() != Variant::COLOR) {
 		const Color albedo_color = _get_material_color_param(
 				p_material, SNAME("albedo_color"), resolution.albedo);
 		resolution.albedo = albedo_color.srgb_to_linear();
 	}
 	resolution.emission = _get_material_color_param(
-						   p_material,
-						   SNAME("emission"),
-						   Color(0.0f, 0.0f, 0.0f, 1.0f))
-							  .srgb_to_linear();
+			p_material,
+			SNAME("emission"),
+			Color(0.0f, 0.0f, 0.0f, 1.0f))
+								  .srgb_to_linear();
 	const float emission_energy = _get_material_float_param(
 			p_material, SNAME("emission_energy_multiplier"), 1.0f);
 	resolution.emission.r *= emission_energy;
@@ -1099,7 +1133,7 @@ BaseColorShadingStrategy::MaterialResolution BaseColorShadingStrategy::_resolve_
 			_get_material_float_param(p_material, SNAME("metallic"), 0.0f),
 			0.0f, 1.0f);
 	resolution.blend_mode = RendererRD::MaterialStorage::get_singleton()
-			->material_get_standard_blend_mode(p_material);
+									->material_get_standard_blend_mode(p_material);
 	resolution.render_priority =
 			RendererRD::MaterialStorage::get_singleton()
 					->material_get_render_priority(p_material);
@@ -1107,7 +1141,7 @@ BaseColorShadingStrategy::MaterialResolution BaseColorShadingStrategy::_resolve_
 			RendererRD::MaterialStorage::get_singleton()
 					->material_get_shader_code(p_material);
 	if (RendererRD::MaterialStorage::get_singleton()
-				->material_is_standard_shader(p_material)) {
+					->material_is_standard_shader(p_material)) {
 		if (!material_shader_code.contains("Emission: Enabled")) {
 			resolution.emission = Color(0.0f, 0.0f, 0.0f, 1.0f);
 			resolution.emission_texture = RID();
@@ -1175,7 +1209,7 @@ BaseColorShadingStrategy::MaterialResolution BaseColorShadingStrategy::_resolve_
 	resolution.cull_mode = int(cull_mode) == 2
 			? RD::POLYGON_CULL_DISABLED
 			: int(cull_mode) == 1 ? RD::POLYGON_CULL_FRONT
-								   : RD::POLYGON_CULL_BACK;
+								  : RD::POLYGON_CULL_BACK;
 	resolution.material_flags = resolution.texture.is_valid()
 			? GPUBatching::MATERIAL_FLAG_HAS_ALBEDO_TEXTURE
 			: 0;
@@ -1292,8 +1326,8 @@ BaseColorShadingStrategy::MaterialResolution BaseColorShadingStrategy::_resolve_
 	}
 	String page_reason;
 	auto ensure_page = [&](RID p_texture, uint64_t p_revision, bool p_render_target,
-						   BatchingMaterialPagePool::BudgetClass p_budget_class,
-						   BatchingMaterialPagePool::Placement &r_page) {
+							   BatchingMaterialPagePool::BudgetClass p_budget_class,
+							   BatchingMaterialPagePool::Placement &r_page) {
 		if (p_texture.is_null()) {
 			return true;
 		}
@@ -1363,8 +1397,7 @@ BaseColorShadingStrategy::MaterialResolution BaseColorShadingStrategy::_resolve_
 				resolution.emission,
 				resolution.specular));
 	}
-	material_resolutions.insert(p_material, resolution);
-	return resolution;
+	return material_resolutions.insert(p_material, resolution)->value;
 }
 
 uint32_t BaseColorShadingStrategy::_get_material_id(RID p_material) const {
@@ -1709,8 +1742,8 @@ void BaseColorShadingStrategy::_collect_deferred_lights(RenderDataRD *p_render_d
 	light_records_recycled = 0;
 	deferred_visible_light_indices.clear();
 	light_frame_serial++;
-	for (uint32_t slot = 0; slot < ClusteredDeferred::MAX_LIGHT_RECORDS; slot++) {
-		light_record_present.write[slot] = 0;
+	for (const KeyValue<RID, uint32_t> &entry : light_record_slots) {
+		light_record_present.write[entry.value] = 0;
 	}
 	if (!p_render_data || !p_render_data->lights) {
 		return;
@@ -1823,7 +1856,7 @@ void BaseColorShadingStrategy::_collect_deferred_lights(RenderDataRD *p_render_d
 			continue;
 		}
 		record.shadow_index = (record.flags &
-				ClusteredDeferred::LIGHT_FLAG_SHADOWED) != 0
+									  ClusteredDeferred::LIGHT_FLAG_SHADOWED) != 0
 				? slot * 4
 				: UINT32_MAX;
 		light_record_present.write[slot] = 1;
@@ -2232,21 +2265,19 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 	deferred_enabled = deferred_capable &&
 			OS::get_singleton()->get_environment(
 					"CUSTOM_RENDERER_DEFERRED") != "0";
-	if (cluster_statistics_read_pending && clustered_light_builder) {
-		const Vector<uint8_t> runtime_data = rd->buffer_get_data(
+	if (cluster_statistics_read_pending &&
+			!cluster_statistics_read_in_flight &&
+			clustered_light_builder &&
+			cluster_statistics_receiver.is_valid()) {
+		cluster_statistics_read_pending = false;
+		const Error error = rd->buffer_get_data_async(
 				clustered_light_builder->get_runtime_state_buffer(),
+				callable_mp(
+						cluster_statistics_receiver.ptr(),
+						&ClusterStatisticsReceiver::receive_statistics),
 				0,
 				4 * sizeof(uint32_t));
-		if (runtime_data.size() >= int(4 * sizeof(uint32_t))) {
-			const uint32_t *runtime =
-					reinterpret_cast<const uint32_t *>(
-							runtime_data.ptr());
-			cluster_global_light_count = runtime[0];
-			cluster_overflow = runtime[1];
-			cluster_reference_count = runtime[2];
-			cluster_maximum_cell = runtime[3];
-		}
-		cluster_statistics_read_pending = false;
+		cluster_statistics_read_in_flight = error == OK;
 	}
 
 	draw_items.clear();
@@ -2352,7 +2383,11 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 			batching_spike_meshes.push_back(mesh);
 		}
 		uint32_t surface_count = 0;
-		const RID *mesh_materials = mesh_storage->mesh_get_surface_count_and_materials(mesh, surface_count);
+		const RID *mesh_materials =
+				mesh_storage->mesh_get_surface_count_and_materials(
+						mesh, surface_count);
+		const uint64_t mesh_structure_revision =
+				mesh_storage->mesh_get_structure_revision(mesh);
 		const bool skinned =
 				base_type == RSE::INSTANCE_MESH &&
 				instance->mesh_instance.is_valid();
@@ -2377,8 +2412,10 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 				material = mesh_materials[surface_index];
 			}
 
-			const RSE::PrimitiveType primitive = mesh_storage->mesh_surface_get_primitive(surface);
-			const uint64_t source_format = mesh_storage->mesh_surface_get_format(surface);
+			const RSE::PrimitiveType primitive =
+					mesh_storage->mesh_surface_get_primitive(surface);
+			const uint64_t source_format =
+					mesh_storage->mesh_surface_get_format(surface);
 			if (editor_overlay) {
 				uint32_t instance_flags = instance->base_flags;
 				if (instance->non_uniform_scale) {
@@ -2449,7 +2486,8 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 					(source_format & RSE::ARRAY_FORMAT_NORMAL) != 0;
 			const bool source_has_tangent =
 					(source_format & RSE::ARRAY_FORMAT_TANGENT) != 0;
-			MaterialResolution material_resolution = _resolve_material(material);
+			const MaterialResolution &material_resolution =
+					_resolve_material(material);
 			const bool transparent = material_resolution.transparent;
 			const uint64_t input_mask = scene_input_mask;
 			const bool point_size_emulated = false;
@@ -2469,47 +2507,104 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 			bool pooled_geometry = false;
 			uint32_t geometry_page = UINT32_MAX;
 			GPUBatching::GeometryRange geometry_range;
-			if (!skinned && !blend_shape) {
-				BatchingGeometryPool::Allocation allocation;
-				String reason;
-				if (geometry_pool->ensure_surface(mesh, surface_index, allocation, reason)) {
-					vertex_array = geometry_pool->get_page_vertex_array(allocation.page);
-					vertex_format = RD::VertexFormatID(geometry_pool->get_canonical_vertex_format());
-					index_array = allocation.index_array;
-					draw_vertex_count = allocation.range.vertex_count;
-					pooled_geometry = true;
-					geometry_page = allocation.page;
-					geometry_range = allocation.range;
+			const bool cacheable_surface = !skinned && !blend_shape;
+			const uint64_t surface_cache_key =
+					object_identity ^
+					(uint64_t(surface_index + 1) *
+							0x9E3779B97F4A7C15ULL);
+			HashMap<uint64_t, CachedSurfaceInputs>::Iterator cached_surface =
+					cacheable_surface
+					? cached_surface_inputs.find(surface_cache_key)
+					: HashMap<uint64_t, CachedSurfaceInputs>::Iterator();
+			bool surface_cache_hit = cacheable_surface &&
+					cached_surface != cached_surface_inputs.end() &&
+					cached_surface->value.mesh == mesh &&
+					cached_surface->value.material == material &&
+					cached_surface->value.structure_revision ==
+							mesh_structure_revision &&
+					cached_surface->value.surface_generation ==
+							mesh_storage->mesh_surface_get_generation(
+									surface);
+			if (surface_cache_hit) {
+				CachedSurfaceInputs &cached = cached_surface->value;
+				cached.last_used_frame = material_resolution_frame;
+				vertex_array = cached.vertex_array;
+				vertex_format = cached.vertex_format;
+				index_array = cached.index_array;
+				draw_vertex_count = cached.vertex_count;
+				pooled_geometry = cached.pooled_geometry;
+				geometry_page = cached.geometry_page;
+				geometry_range = cached.geometry_range;
+				if (pooled_geometry) {
 					pooled_surface_count++;
 				} else {
-					unsupported_layout_count += reason == "unsupported_geometry_layout" ? 1 : 0;
+					geometry_direct_fallback_count++;
 				}
 			} else {
-				skinned_surface_count += skinned ? 1 : 0;
-				blend_shape_surface_count += blend_shape ? 1 : 0;
-			}
-
-			if (!pooled_geometry) {
-				draw_vertex_count = mesh_storage->mesh_surface_get_vertex_count(surface);
-				if (skinned) {
-					mesh_storage->mesh_instance_surface_get_vertex_arrays_and_format(
-							instance->mesh_instance,
-							surface_index,
-							input_mask,
-							false,
-							point_size_emulated,
-							vertex_array,
-							vertex_format,
-							&version_info);
+				if (!skinned && !blend_shape) {
+					BatchingGeometryPool::Allocation allocation;
+					String reason;
+					if (geometry_pool->ensure_surface(mesh, surface_index, allocation, reason)) {
+						vertex_array = geometry_pool->get_page_vertex_array(allocation.page);
+						vertex_format = RD::VertexFormatID(geometry_pool->get_canonical_vertex_format());
+						index_array = allocation.index_array;
+						draw_vertex_count = allocation.range.vertex_count;
+						pooled_geometry = true;
+						geometry_page = allocation.page;
+						geometry_range = allocation.range;
+						pooled_surface_count++;
+					} else {
+						unsupported_layout_count += reason == "unsupported_geometry_layout" ? 1 : 0;
+					}
 				} else {
-					mesh_storage->mesh_surface_get_vertex_arrays_and_format(
-							surface, input_mask, false, point_size_emulated, vertex_array, vertex_format);
+					skinned_surface_count += skinned ? 1 : 0;
+					blend_shape_surface_count += blend_shape ? 1 : 0;
 				}
-				index_array = mesh_storage->mesh_surface_get_index_array(surface, 0);
-				geometry_range.first_index = 0;
-				geometry_range.index_count =
-						mesh_storage->mesh_surface_get_index_count(surface);
-				geometry_direct_fallback_count++;
+
+				if (!pooled_geometry) {
+					draw_vertex_count = mesh_storage->mesh_surface_get_vertex_count(surface);
+					if (skinned) {
+						mesh_storage->mesh_instance_surface_get_vertex_arrays_and_format(
+								instance->mesh_instance,
+								surface_index,
+								input_mask,
+								false,
+								point_size_emulated,
+								vertex_array,
+								vertex_format,
+								&version_info);
+					} else {
+						mesh_storage->mesh_surface_get_vertex_arrays_and_format(
+								surface, input_mask, false, point_size_emulated, vertex_array, vertex_format);
+					}
+					index_array = mesh_storage->mesh_surface_get_index_array(surface, 0);
+					geometry_range.first_index = 0;
+					geometry_range.index_count =
+							mesh_storage->mesh_surface_get_index_count(surface);
+					geometry_direct_fallback_count++;
+				}
+				if (cacheable_surface && pooled_geometry &&
+						!vertex_array.is_null() &&
+						vertex_format != RD::INVALID_FORMAT_ID) {
+					CachedSurfaceInputs cached;
+					cached.mesh = mesh;
+					cached.material = material;
+					cached.vertex_array = vertex_array;
+					cached.index_array = index_array;
+					cached.vertex_format = vertex_format;
+					cached.geometry_range = geometry_range;
+					cached.structure_revision =
+							mesh_structure_revision;
+					cached.surface_generation =
+							mesh_storage->mesh_surface_get_generation(
+									surface);
+					cached.vertex_count = draw_vertex_count;
+					cached.geometry_page = geometry_page;
+					cached.last_used_frame = material_resolution_frame;
+					cached.pooled_geometry = pooled_geometry;
+					cached_surface_inputs.insert(
+							surface_cache_key, cached);
+				}
 			}
 			if (vertex_array.is_null() || vertex_format == RD::INVALID_FORMAT_ID) {
 				continue;
@@ -2716,16 +2811,9 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 			item.pipeline_key.depth_write = material_resolution.depth_write;
 			item.pipeline_key.overlay_flags = 0;
 			item.vertex_array = vertex_array;
-			item.material_uniform_set = uniform_set;
 			item.texture = material_resolution.texture;
-			item.transform = instance->transform;
-			item.albedo = material_resolution.albedo;
-			item.albedo.a = alpha;
 			item.vertex_count = draw_vertex_count;
 			item.input_mask = input_mask;
-			item.deformation_revision = version_info.deformation_revision;
-			item.deformation_frame = version_info.last_change;
-			item.deformation_buffer = version_info.current_buffer;
 			item.active_vertex_format = vertex_format;
 			item.sampler_class = material_resolution.sampler_class;
 			item.material_flags = material_resolution.material_flags;
@@ -2736,6 +2824,20 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 					material_resolution.alpha_scissor_threshold;
 			item.uv1_scale = material_resolution.uv1_scale;
 			item.uv1_offset = material_resolution.uv1_offset;
+			item.transparent = transparent;
+			item.point_size_emulated = point_size_emulated;
+			item.index_array = index_array;
+			item.object_id = object_id;
+			item.pooled_geometry = pooled_geometry;
+			item.geometry_page = geometry_page;
+			item.geometry_range = geometry_range;
+			item.material_uniform_set = uniform_set;
+			item.transform = instance->transform;
+			item.albedo = material_resolution.albedo;
+			item.albedo.a = alpha;
+			item.deformation_revision = version_info.deformation_revision;
+			item.deformation_frame = version_info.last_change;
+			item.deformation_buffer = version_info.current_buffer;
 			item.pass_index = transparent
 					? (force_order_split ? 2 : 0)
 					: get_surface_pass_index(p_render_data, instance, surface_index);
@@ -2743,13 +2845,10 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 					? 0
 					: get_surface_order_priority(p_render_data, instance, surface_index);
 			item.transparent = transparent;
-			item.point_size_emulated = point_size_emulated;
-			item.index_array = index_array;
 			item.instance_index = instance_record_index;
 			item.material_index = material_index;
 			item.object_id = object_id;
 			item.material_id = material_resolution.material_id;
-			item.pooled_geometry = pooled_geometry;
 			item.page_rendering = page_rendering;
 			const bool tangent_space_compatible =
 					source_has_normal &&
@@ -2802,23 +2901,21 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 							version_info.input_mask));
 				}
 			}
-			item.geometry_page = geometry_page;
-			item.geometry_range = geometry_range;
 			const bool batch_eligible = storage_records_valid &&
 					batching_active && page_rendering &&
 					pooled_geometry && !transparent;
 			item.pipeline_key.shader_mode = batch_eligible
 					? SHADER_MODE_BATCH
 					: page_rendering && storage_records_valid ? SHADER_MODE_PAGE
-															 : SHADER_MODE_DIRECT;
+															  : SHADER_MODE_DIRECT;
 			item.shader = batch_eligible
 					? batch_shader
 					: page_rendering && storage_records_valid ? page_shader
-															 : shader;
+															  : shader;
 			item.shader_semantic_hash = batch_eligible
 					? batch_shader_semantic_hash
 					: page_rendering && storage_records_valid ? page_shader_semantic_hash
-															 : shader_semantic_hash;
+															  : shader_semantic_hash;
 			skinned_count += skinned ? 1 : 0;
 
 			item.depth = instance_depth;
@@ -2831,6 +2928,19 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 			!batching_spike_meshes.is_empty() && !batching_spike_observations.is_empty()) {
 		batching_spike_completed = true;
 		BatchingFeasibilitySpike::run(batching_spike_meshes, batching_spike_observations);
+	}
+	if (material_resolution_frame % 120 == 0) {
+		Vector<uint64_t> expired_surface_inputs;
+		for (const KeyValue<uint64_t, CachedSurfaceInputs> &entry :
+				cached_surface_inputs) {
+			if (material_resolution_frame - entry.value.last_used_frame >
+					120) {
+				expired_surface_inputs.push_back(entry.key);
+			}
+		}
+		for (uint64_t key : expired_surface_inputs) {
+			cached_surface_inputs.erase(key);
+		}
 	}
 
 	geometry_pool->end_frame();
@@ -2966,6 +3076,7 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 	camera_data.camera_position[2] = camera_origin.z;
 	camera_data.camera_position[3] = 1.0f;
 	camera_data.light_count = deferred_light_count;
+	camera_data.cluster_tile_size = ClusteredDeferred::TILE_SIZE;
 	const String deferred_debug = OS::get_singleton()->get_environment(
 			"CUSTOM_RENDERER_DEFERRED_DEBUG");
 	camera_data.padding_0 = deferred_debug.is_valid_int()
@@ -3059,8 +3170,10 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 
 	CUSTOM_RENDERER_PROFILE_STAGE("Sort Draw Items");
 	draw_items.sort_custom<DrawItemComparator>();
-	DirectPathStatistics::get_singleton().set_visible_surfaces(draw_items.size());
-	DirectPathStatistics::get_singleton().set_skinned_draws(skinned_count);
+	DirectPathStatistics::get_singleton().set_visible_surfaces(
+			draw_items.size());
+	DirectPathStatistics::get_singleton().set_skinned_draws(
+			skinned_count);
 
 	CUSTOM_RENDERER_PROFILE_STAGE("Resolve Pipelines");
 	HashMap<PipelineBucketKey, RID, PipelineBucketKey> resolved_pipelines;
@@ -3109,15 +3222,15 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 		item.page_rendering = p_mode != SHADER_MODE_DIRECT;
 		item.shader = p_mode == SHADER_MODE_BATCH
 				? batch_shader
-				: p_mode == SHADER_MODE_PAGE ? page_shader
+				: p_mode == SHADER_MODE_PAGE		? page_shader
 				: p_mode == SHADER_MODE_FORWARD_PBR ? forward_pbr_shader
-											 : shader;
+													: shader;
 		item.shader_semantic_hash = p_mode == SHADER_MODE_BATCH
 				? batch_shader_semantic_hash
 				: p_mode == SHADER_MODE_PAGE ? page_shader_semantic_hash
 				: p_mode == SHADER_MODE_FORWARD_PBR
-						? forward_pbr_shader_semantic_hash
-											 : shader_semantic_hash;
+				? forward_pbr_shader_semantic_hash
+				: shader_semantic_hash;
 	};
 
 	for (DrawItem &item : draw_items) {
@@ -3222,7 +3335,8 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 		if (!item.pipeline.is_valid()) {
 			continue;
 		}
-		if (item.pipeline_key.shader_mode == SHADER_MODE_DIRECT && item.material_uniform_set.is_null()) {
+		if (item.pipeline_key.shader_mode == SHADER_MODE_DIRECT &&
+				item.material_uniform_set.is_null()) {
 			continue;
 		}
 		resolved_draw_items.push_back(item);
@@ -3275,7 +3389,6 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 				"[CustomRenderer] indirect command capacity exceeded; using per-surface fallback for %d surfaces",
 				int(capacity_fallbacks)));
 	}
-
 	CUSTOM_RENDERER_PROFILE_STAGE("Build Indirect Groups");
 	batch_groups.clear();
 	HashMap<BatchGroupKey, uint32_t, BatchGroupKey> batch_group_indices;
@@ -3314,8 +3427,9 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 					last_group.pass_index == key.pass_index &&
 					last_group.order_priority == key.order_priority &&
 					!last_group.item_indices.is_empty() &&
-					last_group.item_indices[last_group.item_indices.size() - 1] +
-							1 ==
+					last_group.item_indices[
+							last_group.item_indices.size() - 1] +
+									1 ==
 							item_index) {
 				group_index = batch_groups.size() - 1;
 				reuse_group = true;
@@ -3329,8 +3443,8 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 			group.uniform_set = forward_pbr_group
 					? item.material_uniform_set
 					: item.pipeline_key.shader_mode == SHADER_MODE_PAGE
-							? page_uniform_set
-							: batch_uniform_set;
+					? page_uniform_set
+					: batch_uniform_set;
 			group.vertex_array = item.pooled_geometry
 					? geometry_pool->get_page_vertex_array(item.geometry_page)
 					: item.vertex_array;
@@ -3346,13 +3460,16 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 				batch_group_indices.insert(key, group_index);
 			}
 		}
-		batch_groups.write[group_index].item_indices.push_back(item_index);
+		batch_groups.write[group_index].item_indices.push_back(
+				item_index);
 	}
 
 	uint32_t batch_command_count = 0;
 	for (BatchGroup &group : batch_groups) {
 		group.command_offset = gpu_storage->get_command_count();
-		for (uint32_t position = 0; position < uint32_t(group.item_indices.size()); position++) {
+		for (uint32_t position = 0;
+				position < uint32_t(group.item_indices.size());
+				position++) {
 			const uint32_t item_index = group.item_indices[position];
 			const DrawItem &item = draw_items[item_index];
 			GPUBatching::IndirectIndexedCommand command;
@@ -3363,9 +3480,14 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 			command.first_instance = item.instance_index;
 			const uint32_t command_index = gpu_storage->write_indirect_command(command);
 			if (command_index == BatchingGPUStorage::INVALID_RECORD_INDEX) {
-				batch_eligible_surfaces -= group.item_indices.size() - position;
-				for (uint32_t remaining = position; remaining < uint32_t(group.item_indices.size()); remaining++) {
-					fallback_item_to_surface(group.item_indices[remaining]);
+				batch_eligible_surfaces -=
+						group.item_indices.size() - position;
+				for (uint32_t remaining = position;
+						remaining < uint32_t(
+								group.item_indices.size());
+						remaining++) {
+					fallback_item_to_surface(
+							group.item_indices[remaining]);
 				}
 				break;
 			}
@@ -3690,7 +3812,8 @@ void BaseColorShadingStrategy::render(RenderDataRD *p_render_data, RID p_framebu
 					}
 					forward_group_at_item.write[group.first_item_index] =
 							int32_t(group_index);
-					for (const uint32_t item_index : group.item_indices) {
+					for (const uint32_t item_index :
+							group.item_indices) {
 						grouped_forward_items.write[item_index] = 1;
 					}
 				}
@@ -4012,6 +4135,12 @@ void BaseColorShadingStrategy::render(RenderDataRD *p_render_data, RID p_framebu
 }
 
 void BaseColorShadingStrategy::release() {
+	if (cluster_statistics_receiver.is_valid()) {
+		cluster_statistics_receiver->set_owner(nullptr);
+	}
+	cluster_statistics_read_in_flight = false;
+	cluster_statistics_read_pending = false;
+	cluster_statistics_receiver.unref();
 	RenderingDevice *rd = RD::get_singleton();
 	if (!rd) {
 		return;
@@ -4181,6 +4310,22 @@ void BaseColorShadingStrategy::release() {
 
 	draw_items.clear();
 	batch_groups.clear();
+	cached_surface_inputs.clear();
+	material_resolutions.clear();
 	deferred_active = false;
 	initialized = false;
+}
+
+void BaseColorShadingStrategy::_on_cluster_statistics_readback(
+		const PackedByteArray &p_data) {
+	cluster_statistics_read_in_flight = false;
+	if (p_data.size() < int(4 * sizeof(uint32_t))) {
+		return;
+	}
+	const uint32_t *runtime =
+			reinterpret_cast<const uint32_t *>(p_data.ptr());
+	cluster_global_light_count = runtime[0];
+	cluster_overflow = runtime[1];
+	cluster_reference_count = runtime[2];
+	cluster_maximum_cell = runtime[3];
 }

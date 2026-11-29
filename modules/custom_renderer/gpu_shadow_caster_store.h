@@ -31,11 +31,12 @@
 #ifndef GPU_SHADOW_CASTER_STORE_H
 #define GPU_SHADOW_CASTER_STORE_H
 
+#include "gpu_shadow_abi.h"
+
+#include "core/string/ustring.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/rid.h"
 #include "core/templates/vector.h"
-#include "core/string/ustring.h"
-#include "gpu_shadow_abi.h"
 
 class GPUShadowCasterStore {
 public:
@@ -78,7 +79,6 @@ private:
 	struct StableRecord {
 		uint32_t index = INVALID_RECORD_INDEX;
 		uint32_t generation = 0;
-		uint64_t last_used_frame = 0;
 	};
 
 	struct FrameSlot {
@@ -93,6 +93,7 @@ private:
 	Vector<uint8_t> frame_used;
 	HashMap<CasterKey, StableRecord, CasterKey> stable_indices;
 	Vector<CasterKey> record_key_slots;
+	Vector<uint64_t> record_last_used_frames;
 	Vector<uint32_t> free_indices;
 	uint32_t capacity = 0;
 	uint32_t next_record_index = 0;

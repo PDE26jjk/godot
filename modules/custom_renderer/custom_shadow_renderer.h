@@ -31,15 +31,16 @@
 #ifndef CUSTOM_SHADOW_RENDERER_H
 #define CUSTOM_SHADOW_RENDERER_H
 
+#include "gpu_shadow_abi.h"
+#include "gpu_shadow_caster_store.h"
+#include "gpu_shadow_culling.h"
+
+#include "core/object/ref_counted.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/hash_set.h"
 #include "core/templates/rid.h"
 #include "core/templates/vector.h"
-#include "core/object/ref_counted.h"
 #include "core/variant/variant.h"
-#include "gpu_shadow_abi.h"
-#include "gpu_shadow_caster_store.h"
-#include "gpu_shadow_culling.h"
 #include "servers/rendering/renderer_rd/storage_rd/render_data_rd.h"
 #include "servers/rendering/rendering_device.h"
 
@@ -332,9 +333,19 @@ private:
 	bool shadow_geometry_ready = false;
 	bool allow_gpu_candidates = false;
 	bool instance_candidates_valid = false;
+	bool shadow_verbose_diagnostics_enabled = false;
+	bool dynamic_input_diagnostics_enabled = false;
 	uint64_t cached_instance_revision = 0;
 	uint32_t cached_candidate_count = 0;
 	uint32_t last_geometry_pending = 0;
+	uint64_t cached_shadow_culling_budget_bytes =
+			GPUShadow::Budgets::CULLING_WORKING_SET_BYTES;
+	uint64_t cached_directional_target_budget_bytes =
+			GPUShadow::Budgets::DIRECTIONAL_TARGET_BUDGET_BYTES;
+	uint64_t cached_positional_target_budget_bytes =
+			GPUShadow::Budgets::POSITIONAL_TARGET_BUDGET_BYTES;
+	uint32_t cached_max_shadowed_positional_lights =
+			GPUShadow::Budgets::MAX_SHADOWED_POSITIONAL_LIGHTS;
 	uint64_t cached_gpu_input_signature = 0;
 	uint64_t cached_gpu_result_signature = 0;
 	uint64_t cached_candidate_signature = 0;
@@ -367,7 +378,8 @@ private:
 			const ShadowView &p_view,
 			BatchingGeometryPool *p_geometry_pool,
 			Vector<ShadowDraw> &r_draws,
-			bool p_gpu_fallback_filter = false);
+			bool p_gpu_fallback_filter = false,
+			Vector<GPUShadowCasterStore::CasterKey> *r_new_caster_keys = nullptr);
 	void _render_view(
 			const ShadowView &p_view,
 			Vector<ShadowDraw> &p_draws,

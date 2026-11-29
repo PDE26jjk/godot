@@ -110,7 +110,7 @@ follow-up change after `clustered-deferred-lighting` is complete.
   revision; verify all 16,384 record slots are addressable
 - [x] 5.2 Upload only changed light records and reclaim removed IDs after the
   device frame-delay window; verify repeated add/remove does not grow storage
-- [x] 5.3 Build 16 by 16 screen tiles and 32 depth slices; verify orthographic
+- [x] 5.3 Build 32 by 32 screen tiles and 32 depth slices; verify orthographic
   views use linear slicing and perspective views use logarithmic slicing
   consistent with the engine depth convention
 - [x] 5.4 Project each point and spot light footprint into conservative tile
@@ -256,3 +256,40 @@ follow-up change after `clustered-deferred-lighting` is complete.
   `CR: Collect Draw Items`, `CR: Build Shadow Views`, and shadow filtering
   against the pre-optimization baseline; record scene-count differences and
   retain fixed-camera final acceptance as a separate requirement
+- [x] 11.5 Reduce cluster scatter's per-cell global maximum update to one local
+  maximum update per light invocation and cache the count-path footprint size;
+  verify the orthographic, perspective, resize, and overflow cluster self-tests
+- [x] 11.6 Cache shadow diagnostic switches and culling, target, and
+  shadowed-light budget values outside per-surface and per-view hot paths;
+  verify each setting still takes effect after renderer recreation
+- [x] 11.7 Retain the validated frame GPU-candidate table on unchanged
+  instance-candidate frames instead of clearing and reseeding it; verify the
+  cache is invalidated when the GPU path is unavailable or candidates change
+- [x] 11.8 Replace caster-touch HashMap lookups with direct last-use slots and
+  collect new caster keys during cache-miss construction instead of scanning
+  the frame candidate table per miss; verify caster reclamation and camera
+  movement cache misses
+- [ ] 11.9 Re-measure the active editor session at a fixed camera after the
+  hot-path changes; record CPU and GPU medians, P95, visible surfaces, views,
+  casters, and cluster cells. Add a 10 ms simulated gameplay workload and
+  verify the 60 FPS frame budget retains enough headroom for that logic work
+- [x] 11.10 Reuse per-material frame resolution and static surface input caches
+  keyed by mesh and surface revisions; verify transform-only changes do not
+  invalidate the cache and dynamic or updated geometry keeps using current
+  active inputs
+- [x] 11.11 Parallelize each light's unchanged footprint across worker lanes
+  for cluster count and scatter; verify orthographic, perspective, resize, and
+  overflow self-tests, then measure fullscreen cluster count and scatter cost
+- [x] 11.12 Drive deferred and transparent-PBR cluster tile lookup from the
+  shared camera uniform instead of a hard-coded pixel divisor; verify shader
+  compilation and cluster self-tests
+- [x] 11.13 Evaluate keyless frame-local mesh and instance caches; remove
+  caches with zero reuse in the editor main scene while retaining the
+  cross-frame static-surface cache, then measure collection CPU cost
+- [x] 11.14 Evaluate 32 by 32 screen tiles; compare cluster and deferred-lighting
+  GPU cost in the same editor F5 path and update the cluster contract when the
+  complete path is cheaper
+- [x] 11.15 Remove fixed per-frame upload overhead by clearing only used light
+  slots, marking batching records dirty at write time, making cluster
+  diagnostics asynchronous, and rejecting invisible deferred lights before
+  shadow sampling; verify the combined path in one editor-main-scene run

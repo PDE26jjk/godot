@@ -22,7 +22,7 @@ The surface framebuffer shares the engine scene depth attachment. This lets
 the opaque surface pass establish depth for deferred lighting, transparent
 forward fallback, and direct fallback without a depth copy.
 
-Opaque lighting consumes a 16 by 16 pixel by 32 slice cluster grid. A compute
+Opaque lighting consumes a 32 by 32 pixel by 32 slice cluster grid. A compute
 builder emits conservative light footprints, counts affected cells, performs a
 hierarchical device-side prefix sum, and scatters compact stable light slots.
 Directional and screen-filling local lights use a bounded global list. Cell
@@ -204,6 +204,46 @@ structure revisions per mesh instead of querying them per surface. Material
 records use a frame-local key-to-index cache before payload construction, and
 shadow caster validation compares stable-key arrays at their record indices
 instead of performing two hash-map lookups per caster.
+
+Material resolution is reused for the rest of the frame after its first
+surface, avoiding repeated material-version queries and large value copies.
+Static mesh-instance surface inputs are cached per instance and validated with
+mesh revision, material, and surface generation, so transform-only changes
+reuse the existing vertex array, index range, and pooled page. The scene
+inventory contains one unique mesh per mesh instance, so frame-local mesh
+descriptors were removed rather than persistently caching data without reuse.
+The redundant frame-local instance-index table was also removed. Skinned and
+blend-shape surfaces continue to query their active deformed version every
+frame.
+
+Cluster scatter accumulates its maximum reference count per light invocation
+and publishes one global maximum update after the affected-cell loop. The count
+path also reuses its footprint cell count instead of evaluating it twice.
+Count and scatter split each light's unchanged footprint into 16 parallel
+worker lanes before touching cells, preserving the original tile and
+global-routing semantics while increasing GPU occupancy. The tile extent was
+subsequently raised from 16 to 32 pixels after editor-main-scene profiling
+showed a net reduction in cluster construction and lighting cost.
+The tile size is uploaded through the shared camera uniform buffer and used by
+the deferred and transparent-PBR cluster lookups; no lighting shader contains a
+hard-coded pixel divisor.
+Shadow diagnostics and memory budgets are resolved when the shadow renderer is
+constructed rather than inside surface and view loops.
+
+When the complete shadow instance-candidate signature and caster-record keys
+remain valid, the frame-local GPU candidate table is retained without clearing
+and reseeding it. Cache misses collect their new caster keys while constructing
+surface draws instead of scanning the complete candidate table for each missed
+instance. Caster last-use tracking uses direct stable-index slots and no longer
+performs a hash-map lookup for each touched caster.
+
+Light presence clearing now touches only allocated light-record slots instead
+of clearing all 16,384 entries every frame. Batching instance, material, and
+command records are marked with a per-frame dirty serial when written, so
+commit no longer compares every present record and uploads only changed ranges.
+Cluster diagnostics are read asynchronously instead of synchronously stalling
+the preparation frame. In deferred lighting, range, spot-cone, and normal
+visibility tests reject a light before shadow-map sampling.
 
 Geometry conversion is asynchronous and continues through the direct fallback
 until each canonical range is ready. Continuous editor redraw therefore warms

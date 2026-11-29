@@ -163,6 +163,54 @@ directional improvement but is not a fixed-camera acceptance comparison. Final
 performance acceptance must use the same editor scene, camera, frame window,
 warmup count, and surface count for before and after runs.
 
+A second hot-path pass removes repeated cluster-scatter maximum atomics, hoists
+shadow configuration and budget reads, retains a validated GPU-candidate table
+on unchanged frames, removes caster-touch hash-map lookups, and avoids a
+full-table scan for each shadow cache miss. The implementation passes the
+cluster and shadow runtime self-tests. Fixed-camera editor-session performance
+evidence remains pending until the editor reloads the updated binary.
+
+Material and static-surface input caches reduce repeated collection work while
+the 10 ms gameplay-logic budget remains an open acceptance item.
+
+The editor main scene reports 1,136 mesh instances and 1,136 unique meshes.
+Consequently, the frame-local mesh-descriptor cache had no reuse and was
+removed together with the redundant frame-local instance-index table. In the
+active editor F5 session, `CR: Collect Draw Items` changed from a 4.513 ms
+median and 4.771 ms P95 to a 3.387 ms median and 4.224 ms P95.
+`CR: Build Shadow Views` and `CR: Filter Shadow Draws` remained effectively
+unchanged at 1.429 ms and 0.596 ms medians. These remain preliminary
+editor-session observations with four sampled frames after warmup.
+
+The first low-risk hot-path batch was then measured over 240 full editor frames
+after a 60-frame warmup. `CR: Upload Light Records` decreased from a 0.241 ms
+median to 0.031 ms, and `CR: Upload Batching Data` decreased from 0.256 ms to
+0.058 ms. Their combined fixed CPU cost therefore fell from approximately
+0.50 ms to 0.09 ms. `CR: Deferred Shadow Sampling` decreased from a 0.741 ms
+median to 0.655 ms after visibility rejection moved ahead of shadow sampling.
+`CR: Collect Draw Items` measured 3.346 ms and
+`CR: Build Shadow Views` measured 1.414 ms, which is unchanged within normal
+run-to-run variation.
+
+A subsequent combined attempt at instance-level DrawItem caching, frame-cached
+pipeline RIDs, index sorting, and flattened batch groups produced incorrect
+static-scene rendering while the dynamic Player path remained visible. The
+combined change was reverted in full. Those optimizations must be reintroduced
+independently with an image check after each step; they are not accepted as a
+single batch.
+
+The screen tile extent was evaluated independently at 16 and 32 pixels with 32
+depth slices. In the same editor-main-scene F5 path, the 16 by 16 baseline
+reported medians of 1.293 ms for `CR: Cluster Count` and 1.977 ms for
+`CR: Cluster Scatter`. The 32 by 32 stage reported medians of 0.483 ms and
+0.669 ms respectively. `CR: Deferred Shadow Sampling` increased from 0.636 ms
+to 1.210 ms because the larger tiles retain more light overlap, leaving an
+approximate net GPU reduction of 1.5 ms. The measurements use four sampled
+frames after warmup and remain preliminary editor evidence rather than a
+full acceptance benchmark. Count and scatter divide each light's footprint
+across 16 worker lanes in the GPU shader. The orthographic, perspective,
+resize, and overflow self-tests were updated for 32 by 32 tiles.
+
 ## Skinned Deformation Lifecycle
 
 The fixed-phase skinned fixture was rendered before and after an animated-mesh

@@ -120,6 +120,9 @@ private:
 	Vector<GPUBatching::IndirectIndexedCommand> frame_commands;
 	Vector<uint8_t> frame_instance_present;
 	Vector<uint8_t> frame_material_present;
+	Vector<uint32_t> frame_instance_dirty_serial;
+	Vector<uint32_t> frame_material_dirty_serial;
+	Vector<uint32_t> frame_command_dirty_serial;
 	HashMap<InstanceKey, StableRecord, InstanceKey> instance_indices;
 	HashMap<MaterialKey, StableRecord, MaterialKey> material_indices;
 	HashMap<MaterialKey, uint32_t, MaterialKey> frame_material_indices;

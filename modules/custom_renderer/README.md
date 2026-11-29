@@ -172,6 +172,10 @@ Rider and command-line incremental builds must use the existing Ninja wrapper:
 & R:\Tools\godot-ninja-rider-build.bat -j 16
 ```
 
+On systems with localized MSVC output, set `VSLANG=1033` for the build process.
+Ninja recognizes English MSVC dependency lines; localized `Note: including
+file` output can otherwise be omitted from `.ninja_deps` and produce `#deps 0`.
+
 Rider intentionally runs this command through `Before launch -> Build`. That
 step is an incremental Ninja check, not a request for a full rebuild. With no
 changed sources or build graph it should complete in about 1-2 seconds without

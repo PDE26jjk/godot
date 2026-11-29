@@ -22,7 +22,7 @@ communication.
 - Add versioned geometry, material, pipeline, and surface contracts with
   explicit fallback for unsupported or over-budget inputs.
 - Add compact single-sample deferred surface attachments.
-- Add a clustered light-index builder with 16 by 16 pixel screen tiles and 32
+- Add a clustered light-index builder with 32 by 32 pixel screen tiles and 32
   view-depth slices; orthographic views use linear depth slicing and
   perspective views use logarithmic slicing.
 - Assign each light only to cells covered by its screen-space and depth bounds;

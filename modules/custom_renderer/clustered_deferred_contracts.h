@@ -37,7 +37,7 @@
 namespace ClusteredDeferred {
 
 constexpr uint32_t CONTRACT_VERSION = 1;
-constexpr uint32_t TILE_SIZE = 16;
+constexpr uint32_t TILE_SIZE = 32;
 constexpr uint32_t DEPTH_SLICES = 32;
 constexpr uint32_t MAX_LIGHT_RECORDS = 16384;
 constexpr uint32_t MAX_LIGHT_INDICES_PER_CELL = 256;

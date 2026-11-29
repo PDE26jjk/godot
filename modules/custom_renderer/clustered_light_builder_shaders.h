@@ -44,11 +44,15 @@ layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 #define PASS_ADJUST 3U
 #define PASS_PREPARE 4U
 #define PASS_SCATTER 5U
+#define PASS_COUNT_CELLS 6U
+#define PASS_COUNT_FINALIZE 7U
 #define MAX_SCAN_LEVELS 4U
+#define LIGHT_PARALLEL_LANES 16U
 #define INVALID_LIGHT 0xFFFFFFFFU
 #define LIGHT_STATE_GLOBAL 1U
 #define LIGHT_STATE_SHADOWED 2U
 #define LIGHT_STATE_VALID 4U
+#define LIGHT_STATE_OVERFLOW 8U
 
 struct LightData {
 	vec4 position;
@@ -105,7 +109,7 @@ layout(set = 0, binding = 8) uniform CameraData {
 	vec4 camera_position;
 	uint light_count;
 	uint debug_mode;
-	uint padding_1;
+	uint cluster_tile_size;
 	uint padding_2;
 	mat4 view_matrix;
 	vec4 cluster_params;
@@ -276,13 +280,25 @@ void append_global(uint p_slot) {
 	}
 }
 
-void count_light(uint p_light_index) {
+uint footprint_cell_index(Footprint p_footprint, uint p_ordinal) {
+	uint width = uint(p_footprint.tile_max.x - p_footprint.tile_min.x + 1);
+	uint height = uint(p_footprint.tile_max.y - p_footprint.tile_min.y + 1);
+	uint cells_per_slice = width * height;
+	uint slice = p_footprint.slice_min + p_ordinal / cells_per_slice;
+	uint within_slice = p_ordinal % cells_per_slice;
+	ivec2 tile = p_footprint.tile_min +
+			ivec2(within_slice % width, within_slice / width);
+	return cell_index(tile, slice);
+}
+
+void count_light_footprint(uint p_light_index) {
 	if (p_light_index >= params.active_light_count) {
 		return;
 	}
 	uint slot = light_slot(p_light_index);
 	LightData light = lights.records[slot];
 	Footprint footprint = light_footprint(light);
+	uint footprint_cells = footprint_cell_count(footprint);
 	uint shadow_state = (light.flags & 1U) != 0U
 			? LIGHT_STATE_SHADOWED
 			: 0U;
@@ -291,8 +307,8 @@ void count_light(uint p_light_index) {
 		return;
 	}
 	if (footprint.global ||
-			footprint_cell_count(footprint) * 4U > params.total_cells * 3U ||
-			footprint_cell_count(footprint) > 65536U) {
+			footprint_cells * 4U > params.total_cells * 3U ||
+			footprint_cells > 65536U) {
 		light_states.states[p_light_index] =
 				LIGHT_STATE_VALID |
 				LIGHT_STATE_GLOBAL |
@@ -301,30 +317,51 @@ void count_light(uint p_light_index) {
 		return;
 	}
 
-	bool overflowed = false;
-	for (int tile_y = footprint.tile_min.y;
-			tile_y <= footprint.tile_max.y; tile_y++) {
-		for (int tile_x = footprint.tile_min.x;
-				tile_x <= footprint.tile_max.x; tile_x++) {
-			for (uint slice = footprint.slice_min;
-					slice <= footprint.slice_max; slice++) {
-				uint cell = cell_index(ivec2(tile_x, tile_y), slice);
-				uint previous = atomicAdd(cell_counts.counts[cell], 1U);
-				overflowed = overflowed ||
-						previous >= params.max_cell_references;
-			}
+	light_states.states[p_light_index] =
+			LIGHT_STATE_VALID |
+			shadow_state;
+}
+
+void count_light_cells(uint p_worker_index) {
+	uint light_index = p_worker_index / LIGHT_PARALLEL_LANES;
+	uint lane = p_worker_index % LIGHT_PARALLEL_LANES;
+	if (light_index >= params.active_light_count ||
+			(light_states.states[light_index] & LIGHT_STATE_VALID) == 0U ||
+			(light_states.states[light_index] & LIGHT_STATE_GLOBAL) != 0U) {
+		return;
+	}
+	uint slot = light_slot(light_index);
+	LightData light = lights.records[slot];
+	Footprint footprint = light_footprint(light);
+	uint cells = footprint_cell_count(footprint);
+	for (uint ordinal = lane; ordinal < cells;
+			ordinal += LIGHT_PARALLEL_LANES) {
+		uint cell = footprint_cell_index(footprint, ordinal);
+		uint previous = atomicAdd(cell_counts.counts[cell], 1U);
+		if (previous >= params.max_cell_references) {
+			atomicOr(
+					light_states.states[light_index],
+					LIGHT_STATE_OVERFLOW);
 		}
 	}
-	if (overflowed) {
-		light_states.states[p_light_index] =
-				LIGHT_STATE_VALID |
+}
+
+void finalize_light(uint p_light_index) {
+	if (p_light_index >= params.active_light_count) {
+		return;
+	}
+	uint state = light_states.states[p_light_index];
+	if ((state & LIGHT_STATE_VALID) != 0U &&
+			(state & LIGHT_STATE_GLOBAL) == 0U &&
+			(state & LIGHT_STATE_OVERFLOW) != 0U) {
+		state = LIGHT_STATE_VALID |
 				LIGHT_STATE_GLOBAL |
-				shadow_state;
-		append_global(slot);
+				(state & LIGHT_STATE_SHADOWED);
+		light_states.states[p_light_index] = state;
+		append_global(light_slot(p_light_index));
 	} else {
 		light_states.states[p_light_index] =
-				LIGHT_STATE_VALID |
-				shadow_state;
+				state & ~LIGHT_STATE_OVERFLOW;
 	}
 }
 
@@ -408,44 +445,48 @@ void prepare_indices() {
 	cell_counts.counts[cell] = 0U;
 }
 
-void scatter_light(uint p_light_index) {
-	if (p_light_index >= params.active_light_count ||
-			(light_states.states[p_light_index] & LIGHT_STATE_VALID) == 0U ||
-			(light_states.states[p_light_index] & LIGHT_STATE_GLOBAL) != 0U) {
+void scatter_light(uint p_worker_index) {
+	uint light_index = p_worker_index / LIGHT_PARALLEL_LANES;
+	uint lane = p_worker_index % LIGHT_PARALLEL_LANES;
+	if (light_index >= params.active_light_count ||
+			(light_states.states[light_index] & LIGHT_STATE_VALID) == 0U ||
+			(light_states.states[light_index] & LIGHT_STATE_GLOBAL) != 0U) {
 		return;
 	}
-	uint slot = light_slot(p_light_index);
+	uint slot = light_slot(light_index);
 	LightData light = lights.records[slot];
 	Footprint footprint = light_footprint(light);
 	if (!footprint.valid || footprint.global) {
 		return;
 	}
-	for (int tile_y = footprint.tile_min.y;
-			tile_y <= footprint.tile_max.y; tile_y++) {
-		for (int tile_x = footprint.tile_min.x;
-				tile_x <= footprint.tile_max.x; tile_x++) {
-			for (uint slice = footprint.slice_min;
-					slice <= footprint.slice_max; slice++) {
-				uint cell = cell_index(ivec2(tile_x, tile_y), slice);
-				uint slot_in_cell = atomicAdd(cell_counts.counts[cell], 1U);
-				if (slot_in_cell < params.max_cell_references) {
-					atomicMax(
-							runtime_state.maximum_cell_count,
-							slot_in_cell + 1U);
-					uint destination = scan_offsets.offsets[cell] +
-							slot_in_cell;
-					if (destination < params.local_capacity) {
-						local_indices.indices[destination] = slot;
-					}
-				}
+	uint invocation_maximum = 0U;
+	uint cells = footprint_cell_count(footprint);
+	for (uint ordinal = lane; ordinal < cells;
+			ordinal += LIGHT_PARALLEL_LANES) {
+		uint cell = footprint_cell_index(footprint, ordinal);
+		uint slot_in_cell = atomicAdd(cell_counts.counts[cell], 1U);
+		if (slot_in_cell < params.max_cell_references) {
+			invocation_maximum = max(
+					invocation_maximum, slot_in_cell + 1U);
+			uint destination = scan_offsets.offsets[cell] +
+					slot_in_cell;
+			if (destination < params.local_capacity) {
+				local_indices.indices[destination] = slot;
 			}
 		}
+	}
+	if (invocation_maximum > 0U) {
+		atomicMax(runtime_state.maximum_cell_count, invocation_maximum);
 	}
 }
 
 void main() {
 	if (params.pass_mode == PASS_COUNT) {
-		count_light(gl_GlobalInvocationID.x);
+		count_light_footprint(gl_GlobalInvocationID.x);
+	} else if (params.pass_mode == PASS_COUNT_CELLS) {
+		count_light_cells(gl_GlobalInvocationID.x);
+	} else if (params.pass_mode == PASS_COUNT_FINALIZE) {
+		finalize_light(gl_GlobalInvocationID.x);
 	} else if (params.pass_mode == PASS_SCAN) {
 		scan_level();
 	} else if (params.pass_mode == PASS_ADJUST) {

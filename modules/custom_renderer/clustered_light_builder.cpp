@@ -31,9 +31,9 @@
 #include "clustered_light_builder.h"
 
 #include "clustered_light_builder_shaders.h"
+#include "custom_renderer_profiling.h"
 
 #include "core/os/os.h"
-#include "custom_renderer_profiling.h"
 #include "servers/rendering/rendering_device_binds.h"
 
 namespace {
@@ -44,9 +44,12 @@ enum BuilderPass : uint32_t {
 	BUILDER_PASS_ADJUST = 3,
 	BUILDER_PASS_PREPARE = 4,
 	BUILDER_PASS_SCATTER = 5,
+	BUILDER_PASS_COUNT_CELLS = 6,
+	BUILDER_PASS_COUNT_FINALIZE = 7,
 };
 
 constexpr uint32_t WORKGROUP_SIZE = 256;
+constexpr uint32_t LIGHT_PARALLEL_LANES = 16;
 
 uint32_t dispatch_groups(uint32_t p_count) {
 	return Math::division_round_up(p_count, WORKGROUP_SIZE);
@@ -58,7 +61,7 @@ struct alignas(16) SelfTestCameraData {
 	float camera_position[4];
 	uint32_t light_count = 0;
 	uint32_t debug_mode = 0;
-	uint32_t padding_1 = 0;
+	uint32_t cluster_tile_size = 0;
 	uint32_t padding_2 = 0;
 	float view_matrix[16];
 	float cluster_params[4];
@@ -358,6 +361,13 @@ bool ClusteredLightBuilder::build(
 	push.pass_mode = BUILDER_PASS_COUNT;
 	CUSTOM_RENDERER_PROFILE_STAGE("Cluster Count");
 	_dispatch(compute_list, push, dispatch_groups(p_light_count));
+	push.pass_mode = BUILDER_PASS_COUNT_CELLS;
+	_dispatch(
+			compute_list,
+			push,
+			dispatch_groups(p_light_count * LIGHT_PARALLEL_LANES));
+	push.pass_mode = BUILDER_PASS_COUNT_FINALIZE;
+	_dispatch(compute_list, push, dispatch_groups(p_light_count));
 
 	for (uint32_t level = 0; level < uint32_t(level_input_counts.size());
 			level++) {
@@ -387,7 +397,10 @@ bool ClusteredLightBuilder::build(
 	push.pass_mode = BUILDER_PASS_SCATTER;
 	push.output_offset = level_offsets[0];
 	CUSTOM_RENDERER_PROFILE_STAGE("Cluster Scatter");
-	_dispatch(compute_list, push, dispatch_groups(p_light_count));
+	_dispatch(
+			compute_list,
+			push,
+			dispatch_groups(p_light_count * LIGHT_PARALLEL_LANES));
 	rd->compute_list_end();
 	rd->draw_command_end_label();
 	return true;
@@ -475,13 +488,18 @@ bool ClusteredLightBuilder::run_self_test(String &r_error) {
 
 	const Projection view_projection =
 			Projection::create_orthogonal(-2.0f, 2.0f, -2.0f, 2.0f, 0.1f, 32.0f);
+	const uint32_t large_tile_extent = Math::division_round_up(
+			64U, ClusteredDeferred::TILE_SIZE);
+	const uint32_t small_tile_extent = Math::division_round_up(
+			32U, ClusteredDeferred::TILE_SIZE);
 	SelfTestCameraData camera;
 	store_projection(view_projection, camera.view_projection);
 	store_projection(Projection(), camera.view_matrix);
-	camera.cluster_params[0] = 4.0f;
-	camera.cluster_params[1] = 4.0f;
+	camera.cluster_params[0] = float(large_tile_extent);
+	camera.cluster_params[1] = float(large_tile_extent);
 	camera.cluster_params[2] = ClusteredDeferred::DEPTH_SLICES;
 	camera.cluster_params[3] = 1.0f;
+	camera.cluster_tile_size = ClusteredDeferred::TILE_SIZE;
 	camera.cluster_depth[0] = 0.1f;
 	camera.cluster_depth[1] = 32.0f;
 	camera.camera_position[2] = 0.0f;
@@ -502,8 +520,9 @@ bool ClusteredLightBuilder::run_self_test(String &r_error) {
 		const uint32_t depth_slice = uint32_t(floor(
 				(10.0f - 0.1f) / (32.0f - 0.1f) *
 				ClusteredDeferred::DEPTH_SLICES));
-		const uint32_t cell =
-				(depth_slice * 4U + 2U) * 4U + 2U;
+		const uint32_t center_tile = large_tile_extent / 2U;
+		const uint32_t cell = (depth_slice * large_tile_extent +
+				center_tile) * large_tile_extent + center_tile;
 		uint32_t count = 0;
 		if (!read_u32(
 					builder.get_counts_buffer(),
@@ -517,7 +536,10 @@ bool ClusteredLightBuilder::run_self_test(String &r_error) {
 		passed = builder.build(
 				Vector2i(32, 32), 1, view_projection,
 				true, 0.1f, 32.0f);
-		if (!passed || builder.get_cell_count() != 128) {
+		if (!passed ||
+				builder.get_cell_count() !=
+						small_tile_extent * small_tile_extent *
+								ClusteredDeferred::DEPTH_SLICES) {
 			r_error = "Cluster storage did not resize for a smaller viewport.";
 			passed = false;
 		}
@@ -526,8 +548,8 @@ bool ClusteredLightBuilder::run_self_test(String &r_error) {
 	Projection perspective = Projection::create_perspective(
 			60.0f, 1.0f, 0.1f, 32.0f);
 	store_projection(perspective, camera.view_projection);
-	camera.cluster_params[0] = 2.0f;
-	camera.cluster_params[1] = 2.0f;
+	camera.cluster_params[0] = float(small_tile_extent);
+	camera.cluster_params[1] = float(small_tile_extent);
 	camera.cluster_params[3] = 0.0f;
 	rd->buffer_update(
 			camera_buffer, 0, sizeof(camera), &camera);
@@ -544,8 +566,9 @@ bool ClusteredLightBuilder::run_self_test(String &r_error) {
 				Math::log(32.0f / 0.1f);
 		const uint32_t depth_slice = uint32_t(floor(
 				normalized * ClusteredDeferred::DEPTH_SLICES));
-		const uint32_t cell =
-				(depth_slice * 2U + 1U) * 2U + 1U;
+		const uint32_t center_tile = small_tile_extent / 2U;
+		const uint32_t cell = (depth_slice * small_tile_extent +
+				center_tile) * small_tile_extent + center_tile;
 		uint32_t count = 0;
 		if (!read_u32(
 					builder.get_counts_buffer(),
@@ -562,7 +585,7 @@ bool ClusteredLightBuilder::run_self_test(String &r_error) {
 				ClusteredDeferred::MAX_LIGHT_INDICES_PER_CELL + 1;
 		const RID overflow_light_buffer = rd->storage_buffer_create(
 				overflow_light_count *
-						sizeof(ClusteredDeferred::LightRecord));
+				sizeof(ClusteredDeferred::LightRecord));
 		const RID overflow_visible_buffer = rd->storage_buffer_create(
 				overflow_light_count * sizeof(uint32_t));
 		Vector<ClusteredDeferred::LightRecord> overflow_lights;
@@ -598,8 +621,8 @@ bool ClusteredLightBuilder::run_self_test(String &r_error) {
 		uint32_t global_count = 0;
 		if (overflow_passed) {
 			overflow_passed = read_u32(
-					overflow_builder.get_runtime_state_buffer(),
-					0, global_count) &&
+									  overflow_builder.get_runtime_state_buffer(),
+									  0, global_count) &&
 					global_count > 0;
 		}
 		if (!overflow_passed) {

@@ -234,6 +234,21 @@ public:
 };
 
 CustomShadowRenderer::CustomShadowRenderer() {
+	shadow_verbose_diagnostics_enabled =
+			OS::get_singleton()->get_environment(
+					"CUSTOM_RENDERER_SHADOW_VERBOSE") == "1";
+	dynamic_input_diagnostics_enabled =
+			OS::get_singleton()->get_environment(
+					"CUSTOM_RENDERER_DYNAMIC_DIAGNOSTICS") == "1";
+	cached_shadow_culling_budget_bytes = read_shadow_culling_budget_bytes();
+	cached_directional_target_budget_bytes = read_shadow_target_budget_bytes(
+			"CUSTOM_RENDERER_SHADOW_DIRECTIONAL_TARGET_BUDGET_MIB",
+			GPUShadow::Budgets::DIRECTIONAL_TARGET_BUDGET_BYTES);
+	cached_positional_target_budget_bytes = read_shadow_target_budget_bytes(
+			"CUSTOM_RENDERER_SHADOW_POSITIONAL_TARGET_BUDGET_MIB",
+			GPUShadow::Budgets::POSITIONAL_TARGET_BUDGET_BYTES);
+	cached_max_shadowed_positional_lights =
+			read_max_shadowed_positional_lights();
 }
 
 CustomShadowRenderer::~CustomShadowRenderer() {
@@ -1039,7 +1054,8 @@ bool CustomShadowRenderer::_append_surface_draws(
 		const ShadowView &p_view,
 		BatchingGeometryPool *p_geometry_pool,
 		Vector<ShadowDraw> &r_draws,
-		bool p_gpu_fallback_filter) {
+		bool p_gpu_fallback_filter,
+		Vector<GPUShadowCasterStore::CasterKey> *r_new_caster_keys) {
 	if (!p_instance || !p_instance->data || p_instance->data->base_type != RSE::INSTANCE_MESH) {
 		return false;
 	}
@@ -1095,7 +1111,7 @@ bool CustomShadowRenderer::_append_surface_draws(
 		const RendererRD::MaterialStorage::AlphaMode alpha_mode =
 				RendererRD::MaterialStorage::AlphaMode(
 						material_shadow_info.alpha_mode);
-		if (OS::get_singleton()->get_environment("CUSTOM_RENDERER_SHADOW_VERBOSE") == "1") {
+		if (shadow_verbose_diagnostics_enabled) {
 			print_line(vformat(
 					"[CustomShadowSurface] surface=%d material=%s alpha_mode=%d",
 					int(surface_index),
@@ -1207,8 +1223,7 @@ bool CustomShadowRenderer::_append_surface_draws(
 			p_instance->shadow_deformation_snapshots[surface_index] = snapshot;
 		}
 		if (version_info.deformation_revision > 0 &&
-				OS::get_singleton()->get_environment(
-						"CUSTOM_RENDERER_DYNAMIC_DIAGNOSTICS") == "1") {
+				dynamic_input_diagnostics_enabled) {
 			const uint64_t diagnostic_key =
 					uint64_t(p_instance->get_instance_id()) << 32 ^
 					uint64_t(surface_index) << 16;
@@ -1376,6 +1391,8 @@ bool CustomShadowRenderer::_append_surface_draws(
 		draw.geometry_page = candidate_entry->value.geometry_page;
 		if (!draw.gpu_eligible) {
 			requires_cpu = true;
+		} else if (r_new_caster_keys) {
+			r_new_caster_keys->push_back(caster_key);
 		}
 		r_draws.push_back(draw);
 	}
@@ -1609,7 +1626,7 @@ void CustomShadowRenderer::_render_view(
 	const Rect2 region = p_view.handoff.target_rect.size.width > 0
 			? Rect2(p_view.handoff.target_rect.position, p_view.handoff.target_rect.size)
 			: Rect2();
-	if (OS::get_singleton()->get_environment("CUSTOM_RENDERER_SHADOW_VERBOSE") == "1") {
+	if (shadow_verbose_diagnostics_enabled) {
 		print_line(vformat(
 				"[CustomShadowView] framebuffer_size=%s region=%s cube_copy=%s",
 				rd->framebuffer_get_size(p_view.handoff.framebuffer),
@@ -1695,7 +1712,7 @@ void CustomShadowRenderer::_render_view(
 	if (p_view.copy_cube_to_dp && p_copy_effects && p_view.copy_source.is_valid() &&
 			p_view.copy_destination.is_valid()) {
 		const Rect2 atlas_bounds(0.0f, 0.0f, 1.0f, 1.0f);
-		if (OS::get_singleton()->get_environment("CUSTOM_RENDERER_SHADOW_VERBOSE") == "1") {
+		if (shadow_verbose_diagnostics_enabled) {
 			print_line(vformat(
 					"[CustomShadowCopy] destination_size=%s first=%s second=%s copy_size=%s",
 					rd->framebuffer_get_size(p_view.copy_destination),
@@ -2025,38 +2042,40 @@ void CustomShadowRenderer::render(
 	const bool shadow_diagnostics_enabled =
 			OS::get_singleton()->get_environment(
 					"CUSTOM_RENDERER_SHADOW_DIAGNOSTICS") == "1";
-	const uint32_t captured_timestamp_count =
-			rd->get_captured_timestamps_count();
-	int64_t gpu_cull_begin_nsec = -1;
-	int64_t gpu_shadow_begin_nsec = -1;
-	for (uint32_t index = 0;
-			index < captured_timestamp_count; index++) {
-		const String name =
-				rd->get_captured_timestamp_name(index);
-		if (name == "CR: Shadow GPU Cull Begin") {
-			gpu_cull_begin_nsec =
-					rd->get_captured_timestamp_gpu_time(index);
-		} else if (name == "CR: Shadow GPU Cull End" &&
-				gpu_cull_begin_nsec >= 0) {
-			const int64_t end_nsec =
-					rd->get_captured_timestamp_gpu_time(index);
-			if (end_nsec >= gpu_cull_begin_nsec) {
-				diagnostic_gpu_cull_usec =
-						(end_nsec - gpu_cull_begin_nsec) / 1000;
+	if (shadow_diagnostics_enabled) {
+		const uint32_t captured_timestamp_count =
+				rd->get_captured_timestamps_count();
+		int64_t gpu_cull_begin_nsec = -1;
+		int64_t gpu_shadow_begin_nsec = -1;
+		for (uint32_t index = 0;
+				index < captured_timestamp_count; index++) {
+			const String name =
+					rd->get_captured_timestamp_name(index);
+			if (name == "CR: Shadow GPU Cull Begin") {
+				gpu_cull_begin_nsec =
+						rd->get_captured_timestamp_gpu_time(index);
+			} else if (name == "CR: Shadow GPU Cull End" &&
+					gpu_cull_begin_nsec >= 0) {
+				const int64_t end_nsec =
+						rd->get_captured_timestamp_gpu_time(index);
+				if (end_nsec >= gpu_cull_begin_nsec) {
+					diagnostic_gpu_cull_usec =
+							(end_nsec - gpu_cull_begin_nsec) / 1000;
+				}
+				gpu_cull_begin_nsec = -1;
+			} else if (name == "CR: Shadow GPU Frame Begin") {
+				gpu_shadow_begin_nsec =
+						rd->get_captured_timestamp_gpu_time(index);
+			} else if (name == "CR: Shadow GPU Frame End" &&
+					gpu_shadow_begin_nsec >= 0) {
+				const int64_t end_nsec =
+						rd->get_captured_timestamp_gpu_time(index);
+				if (end_nsec >= gpu_shadow_begin_nsec) {
+					diagnostic_gpu_shadow_usec =
+							(end_nsec - gpu_shadow_begin_nsec) / 1000;
+				}
+				gpu_shadow_begin_nsec = -1;
 			}
-			gpu_cull_begin_nsec = -1;
-		} else if (name == "CR: Shadow GPU Frame Begin") {
-			gpu_shadow_begin_nsec =
-					rd->get_captured_timestamp_gpu_time(index);
-		} else if (name == "CR: Shadow GPU Frame End" &&
-				gpu_shadow_begin_nsec >= 0) {
-			const int64_t end_nsec =
-					rd->get_captured_timestamp_gpu_time(index);
-			if (end_nsec >= gpu_shadow_begin_nsec) {
-				diagnostic_gpu_shadow_usec =
-						(end_nsec - gpu_shadow_begin_nsec) / 1000;
-			}
-			gpu_shadow_begin_nsec = -1;
 		}
 	}
 	stats.gpu_diagnostic_pending = gpu_count_read_pending ? 1 : 0;
@@ -2142,7 +2161,6 @@ void CustomShadowRenderer::render(
 	frame.scene_pass = p_scene_pass;
 	frame.revision = p_scene_pass;
 	frame.views.reserve(p_render_data->render_shadow_count);
-	frame_gpu_candidates.clear();
 	frame_instance_candidates.clear();
 	frame_cpu_fallback_instances.clear();
 	frame_mesh_signature_cache.clear();
@@ -2247,18 +2265,14 @@ void CustomShadowRenderer::render(
 	}
 	stats.positional_lights = positional_lights.size();
 	stats.directional_target_budget_bytes =
-			read_shadow_target_budget_bytes(
-					"CUSTOM_RENDERER_SHADOW_DIRECTIONAL_TARGET_BUDGET_MIB",
-					GPUShadow::Budgets::DIRECTIONAL_TARGET_BUDGET_BYTES);
+			cached_directional_target_budget_bytes;
 	stats.positional_target_budget_bytes =
-			read_shadow_target_budget_bytes(
-					"CUSTOM_RENDERER_SHADOW_POSITIONAL_TARGET_BUDGET_MIB",
-					GPUShadow::Budgets::POSITIONAL_TARGET_BUDGET_BYTES);
+			cached_positional_target_budget_bytes;
 	stats.shadow_target_bytes =
 			stats.directional_target_bytes +
 			stats.positional_target_bytes;
 	const uint32_t max_shadowed_positional_lights =
-			read_max_shadowed_positional_lights();
+			cached_max_shadowed_positional_lights;
 	Vector<uint8_t> view_budget_allowed;
 	view_budget_allowed.resize(views.size());
 	view_budget_allowed.fill(1);
@@ -2430,7 +2444,7 @@ void CustomShadowRenderer::render(
 			} else {
 				for (uint32_t caster_slot = 0;
 						caster_slot < uint32_t(
-											cached_gpu_caster_indices.size());
+											  cached_gpu_caster_indices.size());
 						caster_slot++) {
 					if (!caster_store->is_record_current(
 								cached_gpu_caster_indices[caster_slot],
@@ -2448,53 +2462,169 @@ void CustomShadowRenderer::render(
 					cached_gpu_caster_indices) {
 				caster_store->touch_caster(caster_index);
 			}
-			for (const RenderGeometryInstance *geometry_instance :
-					*active_scene_candidates) {
-				const CustomGeometryInstance *instance =
-						static_cast<const CustomGeometryInstance *>(
-								geometry_instance);
-				HashMap<uint64_t, InstanceShadowCache>::ConstIterator cached =
-						instance_shadow_cache.find(
-								instance->get_instance_id());
-				if (cached != instance_shadow_cache.end()) {
-					seed_frame_candidates(cached->value);
-				}
-			}
 			stats.cache_state = "instances=reused";
 		} else {
+			frame_gpu_candidates.clear();
 
-		for (RenderGeometryInstance *geometry_instance :
-				*active_scene_candidates) {
-			CustomGeometryInstance *instance =
-					static_cast<CustomGeometryInstance *>(geometry_instance);
-			const uint64_t instance_identity = instance->get_instance_id();
-			HashMap<uint64_t, InstanceShadowCache>::Iterator cached =
-					instance_shadow_cache.find(instance_identity);
-			if (cached != instance_shadow_cache.end() &&
-					cached->value.resolved &&
-					!instance->is_dirty()) {
-				bool records_valid =
-						cached->value.caster_indices.size() ==
-						cached->value.caster_keys.size();
-				for (uint32_t caster_slot = 0;
-						records_valid &&
-						caster_slot < uint32_t(
-											 cached->value.caster_indices.size());
-						caster_slot++) {
-					if (!caster_store->is_record_current(
-								cached->value.caster_indices[caster_slot],
-								cached->value.caster_keys[caster_slot])) {
-						records_valid = false;
-						break;
+			for (RenderGeometryInstance *geometry_instance :
+					*active_scene_candidates) {
+				CustomGeometryInstance *instance =
+						static_cast<CustomGeometryInstance *>(geometry_instance);
+				const uint64_t instance_identity = instance->get_instance_id();
+				HashMap<uint64_t, InstanceShadowCache>::Iterator cached =
+						instance_shadow_cache.find(instance_identity);
+				if (cached != instance_shadow_cache.end() &&
+						cached->value.resolved &&
+						!instance->is_dirty()) {
+					bool records_valid =
+							cached->value.caster_indices.size() ==
+							cached->value.caster_keys.size();
+					for (uint32_t caster_slot = 0;
+							records_valid &&
+							caster_slot < uint32_t(
+												  cached->value.caster_indices.size());
+							caster_slot++) {
+						if (!caster_store->is_record_current(
+									cached->value.caster_indices[caster_slot],
+									cached->value.caster_keys[caster_slot])) {
+							records_valid = false;
+							break;
+						}
+					}
+					if (records_valid) {
+						cache_hits++;
+						cached->value.last_used_frame = p_scene_pass;
+						seed_frame_candidates(cached->value);
+						for (uint32_t caster_slot = 0;
+								caster_slot < uint32_t(
+													  cached->value.caster_indices.size());
+								caster_slot++) {
+							const uint32_t caster_index =
+									cached->value.caster_indices[caster_slot];
+							caster_store->touch_caster(caster_index);
+							rebuilt_caster_indices.push_back(caster_index);
+							rebuilt_caster_keys.push_back(
+									cached->value.caster_keys[caster_slot]);
+						}
+						if (cached->value.requires_cpu) {
+							frame_cpu_fallback_instances.push_back(instance);
+						}
+						continue;
 					}
 				}
-				if (records_valid) {
+
+				uint64_t instance_signature = 0xA0761D6478BD642FULL;
+				instance_signature = mix_cache_value(
+						instance_signature, instance->get_dirty_serial());
+				instance_signature = mix_cache_value(
+						instance_signature, instance->layer_mask);
+				instance_signature = mix_cache_value(
+						instance_signature, instance->data->base.get_id());
+				instance_signature = mix_cache_value(
+						instance_signature,
+						instance->data->material_override.get_id());
+				instance_signature = mix_cache_value(
+						instance_signature, instance->mesh_instance.get_id());
+				instance_signature = mix_cache_value(
+						instance_signature,
+						instance->data->cast_double_sided_shadows ? 1 : 0);
+				HashMap<RID, uint64_t>::Iterator mesh_signature_entry =
+						frame_mesh_signature_cache.find(instance->data->base);
+				uint64_t mesh_signature = 0;
+				if (mesh_signature_entry != frame_mesh_signature_cache.end()) {
+					mesh_signature = mesh_signature_entry->value;
+				} else {
+					mesh_signature = mix_cache_value(
+							mesh_signature,
+							mesh_storage->mesh_get_structure_revision(
+									instance->data->base));
+					uint32_t surface_count = 0;
+					mesh_storage->mesh_get_surface_count_and_materials(
+							instance->data->base, surface_count);
+					mesh_signature = mix_cache_value(
+							mesh_signature, surface_count);
+					for (uint32_t surface_index = 0;
+							surface_index < surface_count; surface_index++) {
+						void *surface = mesh_storage->mesh_get_surface(
+								instance->data->base, surface_index);
+						if (!surface) {
+							mesh_signature = mix_cache_value(
+									mesh_signature, UINT64_MAX);
+							continue;
+						}
+						mesh_signature = mix_cache_value(
+								mesh_signature,
+								mesh_storage->mesh_surface_get_generation(surface));
+						mesh_signature = mix_cache_value(
+								mesh_signature,
+								mesh_storage->mesh_surface_get_index_count(surface));
+						mesh_signature = mix_cache_value(
+								mesh_signature,
+								mesh_storage->mesh_surface_get_vertex_count(surface));
+					}
+					frame_mesh_signature_cache.insert(
+							instance->data->base, mesh_signature);
+				}
+				instance_signature = mix_cache_value(
+						instance_signature, mesh_signature);
+				for (int row = 0; row < 3; row++) {
+					for (int column = 0; column < 3; column++) {
+						instance_signature = mix_cache_value(
+								instance_signature,
+								float_bits(instance->transform.basis.rows[row][column]));
+					}
+					instance_signature = mix_cache_value(
+							instance_signature,
+							float_bits(instance->transform.origin[row]));
+				}
+				instance_signature = mix_cache_value(
+						instance_signature,
+						float_bits(instance->transformed_aabb.position.x));
+				instance_signature = mix_cache_value(
+						instance_signature,
+						float_bits(instance->transformed_aabb.position.y));
+				instance_signature = mix_cache_value(
+						instance_signature,
+						float_bits(instance->transformed_aabb.position.z));
+				instance_signature = mix_cache_value(
+						instance_signature,
+						float_bits(instance->transformed_aabb.size.x));
+				instance_signature = mix_cache_value(
+						instance_signature,
+						float_bits(instance->transformed_aabb.size.y));
+				instance_signature = mix_cache_value(
+						instance_signature,
+						float_bits(instance->transformed_aabb.size.z));
+
+				bool cache_hit = cached != instance_shadow_cache.end() &&
+						cached->value.resolved &&
+						cached->value.signature == instance_signature;
+				if (cache_hit) {
+					if (cached->value.caster_indices.size() !=
+							cached->value.caster_keys.size()) {
+						cache_hit = false;
+					}
+					for (uint32_t caster_slot = 0;
+							cache_hit &&
+							caster_slot < uint32_t(
+												  cached->value.caster_indices.size());
+							caster_slot++) {
+						if (!caster_store->is_record_current(
+									cached->value.caster_indices[caster_slot],
+									cached->value.caster_keys[caster_slot])) {
+							cache_hit = false;
+							break;
+						}
+					}
+				}
+
+				if (cache_hit) {
 					cache_hits++;
 					cached->value.last_used_frame = p_scene_pass;
 					seed_frame_candidates(cached->value);
 					for (uint32_t caster_slot = 0;
 							caster_slot < uint32_t(
-												 cached->value.caster_indices.size());
+												  cached->value.caster_indices.size());
 							caster_slot++) {
 						const uint32_t caster_index =
 								cached->value.caster_indices[caster_slot];
@@ -2506,197 +2636,82 @@ void CustomShadowRenderer::render(
 					if (cached->value.requires_cpu) {
 						frame_cpu_fallback_instances.push_back(instance);
 					}
-					continue;
-				}
-			}
-
-			uint64_t instance_signature = 0xA0761D6478BD642FULL;
-			instance_signature = mix_cache_value(
-					instance_signature, instance->get_dirty_serial());
-			instance_signature = mix_cache_value(
-					instance_signature, instance->layer_mask);
-			instance_signature = mix_cache_value(
-					instance_signature, instance->data->base.get_id());
-			instance_signature = mix_cache_value(
-					instance_signature,
-					instance->data->material_override.get_id());
-			instance_signature = mix_cache_value(
-					instance_signature, instance->mesh_instance.get_id());
-			instance_signature = mix_cache_value(
-					instance_signature,
-					instance->data->cast_double_sided_shadows ? 1 : 0);
-			HashMap<RID, uint64_t>::Iterator mesh_signature_entry =
-					frame_mesh_signature_cache.find(instance->data->base);
-			uint64_t mesh_signature = 0;
-			if (mesh_signature_entry != frame_mesh_signature_cache.end()) {
-				mesh_signature = mesh_signature_entry->value;
-			} else {
-				mesh_signature = mix_cache_value(
-						mesh_signature,
-						mesh_storage->mesh_get_structure_revision(
-								instance->data->base));
-				uint32_t surface_count = 0;
-				mesh_storage->mesh_get_surface_count_and_materials(
-						instance->data->base, surface_count);
-				mesh_signature = mix_cache_value(
-						mesh_signature, surface_count);
-				for (uint32_t surface_index = 0;
-						surface_index < surface_count; surface_index++) {
-					void *surface = mesh_storage->mesh_get_surface(
-							instance->data->base, surface_index);
-					if (!surface) {
-						mesh_signature = mix_cache_value(
-								mesh_signature, UINT64_MAX);
-						continue;
-					}
-					mesh_signature = mix_cache_value(
-							mesh_signature,
-							mesh_storage->mesh_surface_get_generation(surface));
-					mesh_signature = mix_cache_value(
-							mesh_signature,
-							mesh_storage->mesh_surface_get_index_count(surface));
-					mesh_signature = mix_cache_value(
-							mesh_signature,
-							mesh_storage->mesh_surface_get_vertex_count(surface));
-				}
-				frame_mesh_signature_cache.insert(
-						instance->data->base, mesh_signature);
-			}
-			instance_signature = mix_cache_value(
-					instance_signature, mesh_signature);
-			for (int row = 0; row < 3; row++) {
-				for (int column = 0; column < 3; column++) {
-					instance_signature = mix_cache_value(
-							instance_signature,
-							float_bits(instance->transform.basis.rows[row][column]));
-				}
-				instance_signature = mix_cache_value(
-						instance_signature,
-						float_bits(instance->transform.origin[row]));
-			}
-			instance_signature = mix_cache_value(
-					instance_signature,
-					float_bits(instance->transformed_aabb.position.x));
-			instance_signature = mix_cache_value(
-					instance_signature,
-					float_bits(instance->transformed_aabb.position.y));
-			instance_signature = mix_cache_value(
-					instance_signature,
-					float_bits(instance->transformed_aabb.position.z));
-			instance_signature = mix_cache_value(
-					instance_signature,
-					float_bits(instance->transformed_aabb.size.x));
-			instance_signature = mix_cache_value(
-					instance_signature,
-					float_bits(instance->transformed_aabb.size.y));
-			instance_signature = mix_cache_value(
-					instance_signature,
-					float_bits(instance->transformed_aabb.size.z));
-
-			bool cache_hit = cached != instance_shadow_cache.end() &&
-					cached->value.resolved &&
-					cached->value.signature == instance_signature;
-			if (cache_hit) {
-				if (cached->value.caster_indices.size() !=
-						cached->value.caster_keys.size()) {
-					cache_hit = false;
-				}
-				for (uint32_t caster_slot = 0;
-						cache_hit &&
-						caster_slot < uint32_t(
-											 cached->value.caster_indices.size());
-						caster_slot++) {
-					if (!caster_store->is_record_current(
-								cached->value.caster_indices[caster_slot],
-								cached->value.caster_keys[caster_slot])) {
-						cache_hit = false;
-						break;
-					}
-				}
-			}
-
-			if (cache_hit) {
-				cache_hits++;
-				cached->value.last_used_frame = p_scene_pass;
-				seed_frame_candidates(cached->value);
-				for (uint32_t caster_slot = 0;
-						caster_slot < uint32_t(
-											 cached->value.caster_indices.size());
-						caster_slot++) {
-					const uint32_t caster_index =
-							cached->value.caster_indices[caster_slot];
-					caster_store->touch_caster(caster_index);
-					rebuilt_caster_indices.push_back(caster_index);
-					rebuilt_caster_keys.push_back(
-							cached->value.caster_keys[caster_slot]);
-				}
-				if (cached->value.requires_cpu) {
-					frame_cpu_fallback_instances.push_back(instance);
-				}
-				instance->clear_dirty();
-			} else {
-				cache_misses++;
-				frame_instance_candidates.clear();
-				Vector<ShadowDraw> scratch_draws;
-				_append_surface_draws(
-						instance, primary_view, p_geometry_pool, scratch_draws);
-
-				InstanceShadowCache cache;
-				cache.signature = instance_signature;
-				cache.last_used_frame = p_scene_pass;
-				cache.resolved = true;
-				HashMap<uint64_t, InstanceCandidateSummary>::Iterator summary =
-						frame_instance_candidates.find(instance_identity);
-				cache.requires_cpu = summary == frame_instance_candidates.end() ||
-						summary->value.requires_cpu;
-				for (const KeyValue<GPUShadowCasterStore::CasterKey,
-							 GPUCandidateCache> &candidate : frame_gpu_candidates) {
-					if (candidate.key.object_identity == instance_identity &&
-							candidate.value.eligible &&
-							candidate.value.caster_index !=
-									GPUShadowCasterStore::INVALID_RECORD_INDEX) {
-						cache.caster_indices.push_back(
-								candidate.value.caster_index);
-						cache.caster_keys.push_back(candidate.key);
-						cache.candidate_values.push_back(candidate.value);
-					}
-				}
-				sort_instance_candidates(cache);
-				if (cache.requires_cpu) {
-					frame_cpu_fallback_instances.push_back(instance);
-				}
-				if (cached == instance_shadow_cache.end()) {
-					instance_shadow_cache.insert(instance_identity, cache);
+					instance->clear_dirty();
 				} else {
-					cached->value = cache;
-				}
-				instance->clear_dirty();
-				for (uint32_t caster_slot = 0;
-						caster_slot < uint32_t(cache.caster_indices.size());
-						caster_slot++) {
-					rebuilt_caster_indices.push_back(
-							cache.caster_indices[caster_slot]);
-					rebuilt_caster_keys.push_back(
-							cache.caster_keys[caster_slot]);
+					cache_misses++;
+					frame_instance_candidates.clear();
+					Vector<ShadowDraw> scratch_draws;
+					Vector<GPUShadowCasterStore::CasterKey> new_caster_keys;
+					_append_surface_draws(
+							instance,
+							primary_view,
+							p_geometry_pool,
+							scratch_draws,
+							false,
+							&new_caster_keys);
+
+					InstanceShadowCache cache;
+					cache.signature = instance_signature;
+					cache.last_used_frame = p_scene_pass;
+					cache.resolved = true;
+					HashMap<uint64_t, InstanceCandidateSummary>::Iterator summary =
+							frame_instance_candidates.find(instance_identity);
+					cache.requires_cpu = summary == frame_instance_candidates.end() ||
+							summary->value.requires_cpu;
+					for (const GPUShadowCasterStore::CasterKey &caster_key :
+							new_caster_keys) {
+						HashMap<GPUShadowCasterStore::CasterKey,
+								GPUCandidateCache,
+								GPUShadowCasterStore::CasterKey>::Iterator
+								candidate =
+										frame_gpu_candidates.find(caster_key);
+						if (candidate == frame_gpu_candidates.end() ||
+								!candidate->value.eligible ||
+								candidate->value.caster_index ==
+										GPUShadowCasterStore::INVALID_RECORD_INDEX) {
+							continue;
+						}
+						cache.caster_indices.push_back(
+								candidate->value.caster_index);
+						cache.caster_keys.push_back(caster_key);
+						cache.candidate_values.push_back(candidate->value);
+					}
+					sort_instance_candidates(cache);
+					if (cache.requires_cpu) {
+						frame_cpu_fallback_instances.push_back(instance);
+					}
+					if (cached == instance_shadow_cache.end()) {
+						instance_shadow_cache.insert(instance_identity, cache);
+					} else {
+						cached->value = cache;
+					}
+					instance->clear_dirty();
+					for (uint32_t caster_slot = 0;
+							caster_slot < uint32_t(cache.caster_indices.size());
+							caster_slot++) {
+						rebuilt_caster_indices.push_back(
+								cache.caster_indices[caster_slot]);
+						rebuilt_caster_keys.push_back(
+								cache.caster_keys[caster_slot]);
+					}
 				}
 			}
-		}
-		if (p_scene_pass % 120 == 0) {
-			Vector<uint64_t> expired_instances;
-			for (const KeyValue<uint64_t, InstanceShadowCache> &entry :
-					instance_shadow_cache) {
-				if (entry.value.last_used_frame + 120 < p_scene_pass) {
-					expired_instances.push_back(entry.key);
+			if (p_scene_pass % 120 == 0) {
+				Vector<uint64_t> expired_instances;
+				for (const KeyValue<uint64_t, InstanceShadowCache> &entry :
+						instance_shadow_cache) {
+					if (entry.value.last_used_frame + 120 < p_scene_pass) {
+						expired_instances.push_back(entry.key);
+					}
+				}
+				for (uint64_t instance_identity : expired_instances) {
+					HashMap<uint64_t, InstanceShadowCache>::Iterator expired =
+							instance_shadow_cache.find(instance_identity);
+					if (expired != instance_shadow_cache.end()) {
+						instance_shadow_cache.remove(expired);
+					}
 				}
 			}
-			for (uint64_t instance_identity : expired_instances) {
-				HashMap<uint64_t, InstanceShadowCache>::Iterator expired =
-						instance_shadow_cache.find(instance_identity);
-				if (expired != instance_shadow_cache.end()) {
-					instance_shadow_cache.remove(expired);
-				}
-			}
-		}
 			cached_gpu_caster_indices = rebuilt_caster_indices;
 			cached_gpu_caster_keys = rebuilt_caster_keys;
 			cached_cpu_fallback_instances = frame_cpu_fallback_instances;
@@ -2709,6 +2724,10 @@ void CustomShadowRenderer::render(
 					int(cache_hits),
 					int(cache_misses));
 		}
+	} else {
+		frame_gpu_candidates.clear();
+		frame_instance_candidates.clear();
+		instance_candidates_valid = false;
 	}
 
 	CUSTOM_RENDERER_PROFILE_STAGE("Filter Shadow Draws");
@@ -2979,7 +2998,7 @@ void CustomShadowRenderer::render(
 					usage.view_records +
 					grouped_culling_bytes;
 			if (stats.gpu_working_set_bytes >
-					read_shadow_culling_budget_bytes()) {
+					cached_shadow_culling_budget_bytes) {
 				supported = false;
 				gpu_path_reason = "culling_budget";
 			}
@@ -2993,18 +3012,28 @@ void CustomShadowRenderer::render(
 				GPUShadow::ViewRecord &view_record = gpu_views.write[view_index];
 				store_projection(
 						handoff.world_to_light, view_record.world_to_light);
-				Vector<Plane> planes;
+				Plane planes[6];
+				uint32_t plane_count = 0;
 				if (handoff.plane_count > 0) {
+					plane_count = MIN(6u, handoff.plane_count);
 					for (uint32_t plane_index = 0;
-							plane_index < handoff.plane_count; plane_index++) {
-						planes.push_back(handoff.planes[plane_index]);
+							plane_index < plane_count; plane_index++) {
+						planes[plane_index] =
+								handoff.planes[plane_index];
 					}
 				} else {
-					planes = handoff.world_to_light.get_projection_planes(
+					const Vector<Plane> projected_planes =
+							handoff.world_to_light.get_projection_planes(
 							Transform3D());
+					plane_count = MIN(6u, uint32_t(projected_planes.size()));
+					for (uint32_t plane_index = 0;
+							plane_index < plane_count; plane_index++) {
+						planes[plane_index] =
+								projected_planes[plane_index];
+					}
 				}
 				for (uint32_t plane_index = 0;
-						plane_index < MIN(6u, uint32_t(planes.size()));
+						plane_index < plane_count;
 						plane_index++) {
 					view_record.planes[plane_index][0] = planes[plane_index].normal.x;
 					view_record.planes[plane_index][1] = planes[plane_index].normal.y;
@@ -3396,7 +3425,7 @@ void CustomShadowRenderer::render(
 				int(stats.positional_target_bytes),
 				int(stats.positional_target_budget_bytes),
 				int(stats.positional_lights),
-				int(read_max_shadowed_positional_lights()),
+				int(cached_max_shadowed_positional_lights),
 				int(stats.positional_faces),
 				int(stats.positional_render_faces),
 				int(stats.positional_unshadowed_faces)));
@@ -3462,8 +3491,7 @@ void CustomShadowRenderer::render(
 							: 0.0f;
 					indirect.push_constant.flags =
 							view.dual_paraboloid ? 1U : 0U;
-					if (OS::get_singleton()->get_environment(
-								"CUSTOM_RENDERER_SHADOW_VERBOSE") == "1") {
+					if (shadow_verbose_diagnostics_enabled) {
 						print_line(vformat(
 								"[CustomShadowIndirect] view=%d pass=%d dual=%d flip=%d depth_scale=%f flags=%d",
 								int(view_index),

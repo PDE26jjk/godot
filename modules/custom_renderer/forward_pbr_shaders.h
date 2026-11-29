@@ -51,7 +51,7 @@ layout(set = 0, binding = 0) uniform CameraData {
 	vec4 camera_position;
 	uint light_count;
 	uint debug_mode;
-	uint padding_1;
+	uint cluster_tile_size;
 	uint padding_2;
 	mat4 view_matrix;
 	vec4 cluster_params;
@@ -172,7 +172,7 @@ layout(set = 0, binding = 0) uniform CameraData {
 	vec4 camera_position;
 	uint light_count;
 	uint debug_mode;
-	uint padding_1;
+	uint cluster_tile_size;
 	uint padding_2;
 	mat4 view_matrix;
 	vec4 cluster_params;
@@ -404,7 +404,7 @@ uint cluster_depth_slice(vec3 p_world_position) {
 }
 
 )glsl"
-R"glsl(
+														R"glsl(
 float sample_shadow_pcf(
 		sampler2D p_texture,
 		vec2 p_uv,
@@ -679,7 +679,7 @@ float sample_light_shadow(
 }
 
 )glsl"
-R"glsl(
+														R"glsl(
 void main() {
 	MaterialData material =
 			materials.records[material_index_interp];
@@ -764,8 +764,9 @@ void main() {
 	vec3 specular_light = vec3(0.0);
 	uint tile_count_x = max(uint(camera_data.cluster_params.x), 1U);
 	uint tile_count_y = max(uint(camera_data.cluster_params.y), 1U);
-	uint tile_x = min(uint(gl_FragCoord.x) / 16U, tile_count_x - 1U);
-	uint tile_y = min(uint(gl_FragCoord.y) / 16U, tile_count_y - 1U);
+	uint tile_size = max(camera_data.cluster_tile_size, 1U);
+	uint tile_x = min(uint(gl_FragCoord.x) / tile_size, tile_count_x - 1U);
+	uint tile_y = min(uint(gl_FragCoord.y) / tile_size, tile_count_y - 1U);
 	uint depth_slice = min(
 			cluster_depth_slice(world_position_interp),
 			uint(camera_data.cluster_params.z) - 1U);

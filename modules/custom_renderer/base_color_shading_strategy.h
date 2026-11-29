@@ -31,8 +31,8 @@
 #ifndef BASE_COLOR_SHADING_STRATEGY_H
 #define BASE_COLOR_SHADING_STRATEGY_H
 
-#include "batching_gpu_storage.h"
 #include "batching_geometry_pool.h"
+#include "batching_gpu_storage.h"
 #include "batching_material_pages.h"
 #include "clustered_deferred_contracts.h"
 #include "clustered_light_builder.h"
@@ -41,8 +41,11 @@
 #include "forward_material_compatibility.h"
 
 class CustomGeometryInstance;
+class ClusterStatisticsReceiver;
 
 class BaseColorShadingStrategy : public CustomShadingStrategy {
+	friend class ClusterStatisticsReceiver;
+
 	static constexpr uint32_t SAMPLER_CLASS_COUNT = 12;
 
 	ForwardSceneMaterialPass *forward_material_compatibility_pass = nullptr;
@@ -238,6 +241,7 @@ class BaseColorShadingStrategy : public CustomShadingStrategy {
 		uint64_t material_revision = 0;
 		uint32_t revision_check_serial = 0;
 		uint32_t last_used_frame = 0;
+		uint32_t last_resolved_frame = 0;
 		bool texture_is_render_target = false;
 		uint32_t material_id = 0;
 		uint32_t sampler_class = 5;
@@ -268,6 +272,21 @@ class BaseColorShadingStrategy : public CustomShadingStrategy {
 		bool standard_shader_compatible = true;
 		bool deferred_parameter_compatible = true;
 		bool deferred_compatible = true;
+	};
+
+	struct CachedSurfaceInputs {
+		RID mesh;
+		RID material;
+		RID vertex_array;
+		RID index_array;
+		RD::VertexFormatID vertex_format = RD::INVALID_FORMAT_ID;
+		GPUBatching::GeometryRange geometry_range;
+		uint64_t structure_revision = 0;
+		uint64_t surface_generation = 0;
+		uint32_t vertex_count = 0;
+		uint32_t geometry_page = UINT32_MAX;
+		uint32_t last_used_frame = 0;
+		bool pooled_geometry = false;
 	};
 
 	RID shader;
@@ -312,6 +331,7 @@ class BaseColorShadingStrategy : public CustomShadingStrategy {
 	RID deferred_positional_shadow_texture;
 	uint32_t deferred_lighting_uniform_generation = UINT32_MAX;
 	HashMap<RID, MaterialResolution> material_resolutions;
+	HashMap<uint64_t, CachedSurfaceInputs> cached_surface_inputs;
 	CustomPipelineCache *pipeline_cache = nullptr;
 	BatchingGPUStorage *gpu_storage = nullptr;
 	BatchingGeometryPool *geometry_pool = nullptr;
@@ -370,6 +390,8 @@ class BaseColorShadingStrategy : public CustomShadingStrategy {
 	uint32_t cluster_reference_count = 0;
 	uint32_t cluster_maximum_cell = 0;
 	bool cluster_statistics_read_pending = false;
+	bool cluster_statistics_read_in_flight = false;
+	Ref<ClusterStatisticsReceiver> cluster_statistics_receiver;
 	uint32_t light_frame_serial = 1;
 	uint32_t light_records_recycled = 0;
 	uint32_t light_records_updated = 0;
@@ -386,6 +408,7 @@ class BaseColorShadingStrategy : public CustomShadingStrategy {
 
 	void _initialize();
 	void _free_resources();
+	void _on_cluster_statistics_readback(const PackedByteArray &p_data);
 	RID _get_texture_uniform_set(
 			RID p_texture,
 			uint32_t p_frame_slot);
@@ -403,7 +426,7 @@ class BaseColorShadingStrategy : public CustomShadingStrategy {
 	RID _get_material_texture(RID p_material, const StringName &p_name,
 			bool p_srgb, uint64_t *r_revision = nullptr,
 			bool *r_render_target = nullptr) const;
-	MaterialResolution _resolve_material(RID p_material);
+	const MaterialResolution &_resolve_material(RID p_material);
 	bool _material_textures_changed(RID p_material, const MaterialResolution &p_resolution) const;
 	void _set_material_texture_placement(GPUBatching::MaterialRecord &r_record,
 			uint32_t p_channel, const BatchingMaterialPagePool::Placement &p_placement) const;

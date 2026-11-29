@@ -92,7 +92,7 @@ normal, roughness, metallic response, and material eligibility flags.
 
 ### Requirement: Clustered light indexing has bounded layout
 
-The renderer SHALL build device-side light visibility for 16 by 16 pixel screen
+The renderer SHALL build device-side light visibility for 32 by 32 pixel screen
 tiles and 32 view-depth slices. Orthographic cameras SHALL use a linear depth
 distribution; perspective cameras SHALL use a logarithmic distribution
 consistent with the engine depth convention.
