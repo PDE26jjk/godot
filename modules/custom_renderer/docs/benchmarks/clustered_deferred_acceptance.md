@@ -199,6 +199,15 @@ combined change was reverted in full. Those optimizations must be reintroduced
 independently with an image check after each step; they are not accepted as a
 single batch.
 
+The isolated retry rejected three steps without committing them. Sorting a
+lightweight index collection increased sort plus resolve cost by approximately
+0.38 ms. A static instance SurfaceRecord increased collection cost by
+approximately 0.5 ms. Per-surface pipeline generation caching increased resolve
+cost by approximately 0.02 ms because only a few unique pipeline buckets exist.
+Reusing batch-group and item-index capacity without flattening preserved the
+correct image and reduced `CR: Build Indirect Groups` from 0.502 ms to 0.463 ms,
+so only that step was retained.
+
 The screen tile extent was evaluated independently at 16 and 32 pixels with 32
 depth slices. In the same editor-main-scene F5 path, the 16 by 16 baseline
 reported medians of 1.293 ms for `CR: Cluster Count` and 1.977 ms for

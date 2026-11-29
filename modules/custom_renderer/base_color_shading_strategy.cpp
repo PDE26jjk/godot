@@ -3390,7 +3390,7 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 				int(capacity_fallbacks)));
 	}
 	CUSTOM_RENDERER_PROFILE_STAGE("Build Indirect Groups");
-	batch_groups.clear();
+	uint32_t next_group_index = 0;
 	HashMap<BatchGroupKey, uint32_t, BatchGroupKey> batch_group_indices;
 	uint32_t batch_eligible_surfaces = 0;
 	for (uint32_t item_index = 0; item_index < uint32_t(draw_items.size()); item_index++) {
@@ -3419,9 +3419,9 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 		} else if (!forward_pbr_group &&
 				item.pipeline_key.shader_mode == SHADER_MODE_PAGE &&
 				item.pooled_geometry &&
-				!batch_groups.is_empty()) {
+				next_group_index > 0) {
 			const BatchGroup &last_group =
-					batch_groups[batch_groups.size() - 1];
+					batch_groups[next_group_index - 1];
 			if (last_group.pipeline_key == key.pipeline_key &&
 					last_group.geometry_page == key.geometry_page &&
 					last_group.pass_index == key.pass_index &&
@@ -3431,13 +3431,17 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 							last_group.item_indices.size() - 1] +
 									1 ==
 							item_index) {
-				group_index = batch_groups.size() - 1;
+				group_index = next_group_index - 1;
 				reuse_group = true;
 			}
 		}
 		if (!reuse_group) {
-			group_index = batch_groups.size();
-			BatchGroup group;
+			group_index = next_group_index;
+			if (group_index >= uint32_t(batch_groups.size())) {
+				batch_groups.push_back(BatchGroup());
+			}
+			BatchGroup &group = batch_groups.write[group_index];
+			group.item_indices.resize(0);
 			group.pipeline_key = item.pipeline_key;
 			group.pipeline = item.pipeline;
 			group.uniform_set = forward_pbr_group
@@ -3455,7 +3459,9 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 			group.pass_index = item.pass_index;
 			group.order_priority = item.order_priority;
 			group.first_item_index = item_index;
-			batch_groups.push_back(group);
+			group.command_offset = 0;
+			group.command_count = 0;
+			next_group_index++;
 			if (!forward_pbr_group) {
 				batch_group_indices.insert(key, group_index);
 			}
@@ -3463,6 +3469,7 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 		batch_groups.write[group_index].item_indices.push_back(
 				item_index);
 	}
+	batch_groups.resize(next_group_index);
 
 	uint32_t batch_command_count = 0;
 	for (BatchGroup &group : batch_groups) {

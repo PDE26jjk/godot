@@ -293,3 +293,7 @@ follow-up change after `clustered-deferred-lighting` is complete.
   slots, marking batching records dirty at write time, making cluster
   diagnostics asynchronous, and rejecting invisible deferred lights before
   shadow sampling; verify the combined path in one editor-main-scene run
+- [x] 11.16 Isolate the proposed draw-item batching optimizations; reject index
+  sorting, cross-frame surface templates, and per-surface pipeline caching,
+  while retaining batch-group and item-index capacity reuse after image and
+  timing verification
