@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "scene": "res://tests/direct_path_benchmark.tscn",
+  "scene_identifier": "orthographic-1/shadow_many_lights.tscn",
+  "main_scene_path": "res://tests/shadow_many_lights.tscn",
+  "benchmark_viewport_path": "Viewport",
+  "camera_path": "Viewport/Main/Camera3D",
+  "animation_path": "",
+  "renderer_method": "custom_base_color",
+  "rendering_driver": "vulkan",
+  "viewport": [
+    1280,
+    720
+  ],
+  "msaa": 0,
+  "warmup_frames": 200,
+  "measured_frames": 60,
+  "repeat_count": 1,
+  "unstable_threshold_percent": 40.0,
+  "output_directory": "res://renders/benchmarks_shadow",
+  "timeout_seconds": 300
+}

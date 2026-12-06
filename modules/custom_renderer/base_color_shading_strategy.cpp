@@ -36,6 +36,7 @@
 #include "custom_renderer_profiling.h"
 #include "direct_path_statistics.h"
 #include "forward_pbr_shaders.h"
+#include "gpu_scene_culling.h"
 #include "shaders/base_color.glsl.gen.h"
 #include "shaders/batch_base_color.glsl.gen.h"
 #include "shaders/page_base_color.glsl.gen.h"
@@ -139,6 +140,26 @@ RD::RenderPrimitive get_render_primitive(RSE::PrimitiveType p_primitive) {
 
 } // namespace
 
+class SceneCountReceiver : public RefCounted {
+	GDCLASS(SceneCountReceiver, RefCounted)
+
+	BaseColorShadingStrategy *owner = nullptr;
+
+protected:
+	static void _bind_methods() {}
+
+public:
+	void set_owner(BaseColorShadingStrategy *p_owner) {
+		owner = p_owner;
+	}
+
+	void receive_counts(const PackedByteArray &p_data) {
+		if (owner) {
+			owner->_on_scene_counts_readback(p_data);
+		}
+	}
+};
+
 class ClusterStatisticsReceiver : public RefCounted {
 	GDCLASS(ClusterStatisticsReceiver, RefCounted)
 
@@ -164,6 +185,9 @@ BaseColorShadingStrategy::BaseColorShadingStrategy() {
 	deferred_enabled = OS::get_singleton()->get_environment("CUSTOM_RENDERER_DEFERRED") != "0";
 	force_single_indirect = OS::get_singleton()->get_environment("CUSTOM_RENDERER_FORCE_SINGLE_INDIRECT") == "1";
 	force_first_instance_unavailable = OS::get_singleton()->get_environment("CUSTOM_RENDERER_FORCE_NO_FIRST_INSTANCE") == "1";
+	force_multi_draw_indirect_unavailable =
+			OS::get_singleton()->get_environment(
+					"CUSTOM_RENDERER_FORCE_NO_MULTI_DRAW_INDIRECT") == "1";
 	force_order_split = OS::get_singleton()->get_environment("CUSTOM_RENDERER_FORCE_ORDER_SPLIT") == "1";
 	force_unclustered_lighting = OS::get_singleton()->get_environment(
 										 "CUSTOM_RENDERER_UNCLUSTERED_LIGHTING") == "1";
@@ -243,6 +267,28 @@ void BaseColorShadingStrategy::_initialize() {
 				material_shader_semantic_hash(clustered_deferred_surface_shader);
 	} else {
 		deferred_shaders_valid = false;
+	}
+
+	// The scene path draws with a variant of the deferred surface shader that
+	// reads the persistent record at gl_InstanceIndex. It is compiled from the
+	// same source so that the shared interpolation and fragment stage cannot
+	// drift apart.
+	Ref<RDShaderFile> scene_surface_shader_file;
+	scene_surface_shader_file.instantiate();
+	// The version marker of the shared source is where the variant define has to
+	// land, before any declaration of the stage.
+	const String scene_surface_source =
+			String(clustered_deferred_surface_shader).replace(
+					"#VERSION_DEFINES", "#define GPU_SCENE_RECORDS");
+	err = scene_surface_shader_file->parse_versions_from_text(scene_surface_source);
+	if (err == OK) {
+		scene_surface_shader = rd->shader_create_from_spirv(
+				scene_surface_shader_file->get_spirv_stages(),
+				"CustomClusteredDeferredSceneSurface");
+		scene_surface_shader_semantic_hash =
+				material_shader_semantic_hash(scene_surface_source.utf8().get_data());
+	} else {
+		scene_surface_shader_file->print_errors("CustomClusteredDeferredSceneSurface");
 	}
 
 	Ref<RDShaderFile> deferred_lighting_shader_file;
@@ -393,6 +439,43 @@ void BaseColorShadingStrategy::_initialize() {
 	if (initialized && !gpu_storage) {
 		gpu_storage = memnew(BatchingGPUStorage);
 	}
+	if (initialized && !scene_store) {
+		scene_store = memnew(GPUSceneStore);
+	}
+	if (initialized && !scene_culling) {
+		scene_culling = memnew(GPUSceneCulling);
+	}
+	GPUScene::active_store = scene_store;
+	GPUScene::active_culling = scene_culling;
+	// The gate is on unless the variable switches it off. Acceptance of the image
+	// comparison is still open, so the off switch stays documented and tested.
+	scene_gpu_requested =
+			OS::get_singleton()->get_environment("CUSTOM_RENDERER_GPU_SCENE") != "0";
+	const String scene_capacity_value =
+			OS::get_singleton()->get_environment("CUSTOM_RENDERER_GPU_SCENE_CAPACITY");
+	if (scene_capacity_value.is_valid_int()) {
+		scene_record_capacity = uint32_t(
+				CLAMP(scene_capacity_value.to_int(), 0,
+						int(GPUSceneStore::MAX_RECORD_CAPACITY)));
+	}
+	const String scene_budget_value =
+			OS::get_singleton()->get_environment("CUSTOM_RENDERER_GPU_SCENE_BUDGET");
+	if (scene_budget_value.is_valid_int()) {
+		scene_working_set_budget =
+				uint64_t(MAX(scene_budget_value.to_int(), 0));
+	}
+	// The drawn record counts are read back only while statistics are captured,
+	// because the readback stalls the device for the frame it completes in.
+	scene_statistics_enabled = OS::get_singleton()->get_environment(
+									   "CUSTOM_RENDERER_GPU_SCENE_STATISTICS") == "1";
+	// The self-test compares, on every frame, the commands the CPU expects for the
+	// visible entries with the commands the pass actually wrote.
+	scene_selftest_enabled = OS::get_singleton()->get_environment(
+									 "CUSTOM_RENDERER_GPU_SCENE_SELFTEST") == "1";
+	if (!scene_count_receiver.is_valid()) {
+		scene_count_receiver.instantiate();
+		scene_count_receiver->set_owner(this);
+	}
 	if (initialized && !geometry_pool) {
 		geometry_pool = memnew(BatchingGeometryPool);
 	}
@@ -426,6 +509,19 @@ void BaseColorShadingStrategy::_initialize() {
 			ERR_PRINT(vformat("[BatchingMaterialPages] self-test failed: %s", error));
 		} else {
 			print_line("[BatchingMaterialPages] compatibility, layer assignment, growth and fallback self-test passed");
+		}
+	}
+	if (initialized && OS::get_singleton()->get_environment("CUSTOM_RENDERER_SCENE_CULLING_SELFTEST") == "1") {
+		String error;
+		if (!GPUSceneStore::run_self_test(error)) {
+			ERR_PRINT(vformat("[GPUSceneStore] self-test failed: %s", error));
+		} else {
+			print_line("[GPUSceneStore] frame-slot record sync and range reuse self-test passed");
+		}
+		if (!GPUSceneCulling::run_self_test(error)) {
+			ERR_PRINT(vformat("[GPUSceneCulling] self-test failed: %s", error));
+		} else {
+			print_line("[GPUSceneCulling] group table and command generation self-test passed");
 		}
 	}
 }
@@ -528,6 +624,126 @@ RID BaseColorShadingStrategy::_get_deferred_page_uniform_set(uint32_t p_frame_sl
 			uniforms, deferred_surface_shader, 0);
 	deferred_page_uniform_set_page_counts[p_frame_slot] = page_count;
 	return deferred_page_uniform_sets[p_frame_slot];
+}
+
+RID BaseColorShadingStrategy::_get_scene_uniform_set(uint32_t p_frame_slot) {
+	RenderingDevice *rd = RD::get_singleton();
+	ERR_FAIL_NULL_V(rd, RID());
+	ERR_FAIL_COND_V(p_frame_slot >= GPUBatching::Budgets::FRAMES_IN_FLIGHT, RID());
+	if (!scene_surface_shader.is_valid() || !scene_store) {
+		return RID();
+	}
+	const RID record_buffer = scene_store->get_record_buffer();
+	if (record_buffer.is_null()) {
+		return RID();
+	}
+
+	const uint32_t page_count = material_page_pool->get_page_count();
+	if (scene_uniform_sets[p_frame_slot].is_valid() &&
+			scene_uniform_set_page_counts[p_frame_slot] == page_count &&
+			scene_uniform_set_record_buffers[p_frame_slot] == record_buffer &&
+			rd->uniform_set_is_valid(scene_uniform_sets[p_frame_slot])) {
+		return scene_uniform_sets[p_frame_slot];
+	}
+	if (scene_uniform_sets[p_frame_slot].is_valid() &&
+			rd->uniform_set_is_valid(scene_uniform_sets[p_frame_slot])) {
+		rd->free_rid(scene_uniform_sets[p_frame_slot]);
+	}
+
+	// Identical to the deferred page set except for binding 17, which addresses
+	// the persistent scene record buffer instead of the frame instance buffer.
+	Vector<RD::Uniform> uniforms;
+	RD::Uniform camera_uniform;
+	camera_uniform.uniform_type = RD::UNIFORM_TYPE_UNIFORM_BUFFER;
+	camera_uniform.binding = 0;
+	camera_uniform.append_id(camera_uniform_buffer);
+	uniforms.push_back(camera_uniform);
+
+	const BatchingMaterialPagePool::Placement fallback = material_page_pool->get_fallback();
+	const RID fallback_texture = material_page_pool->get_page_texture(fallback.page);
+	for (uint32_t page = 0; page < GPUBatching::Budgets::MAX_MATERIAL_PAGES; page++) {
+		RD::Uniform page_uniform;
+		page_uniform.uniform_type = RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE;
+		page_uniform.binding = 1 + page;
+		if (page < page_count) {
+			page_uniform.append_id(samplers[material_page_pool->get_page_sampler_class(page)]);
+			page_uniform.append_id(material_page_pool->get_page_texture(page));
+		} else {
+			page_uniform.append_id(samplers[5]);
+			page_uniform.append_id(fallback_texture);
+		}
+		uniforms.push_back(page_uniform);
+	}
+
+	RD::Uniform instance_uniform;
+	instance_uniform.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+	instance_uniform.binding = 17;
+	instance_uniform.append_id(record_buffer);
+	uniforms.push_back(instance_uniform);
+
+	RD::Uniform material_uniform;
+	material_uniform.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+	material_uniform.binding = 18;
+	material_uniform.append_id(gpu_storage->get_material_buffer());
+	uniforms.push_back(material_uniform);
+
+	scene_uniform_sets[p_frame_slot] = rd->uniform_set_create(
+			uniforms, scene_surface_shader, 0);
+	scene_uniform_set_page_counts[p_frame_slot] = page_count;
+	scene_uniform_set_record_buffers[p_frame_slot] =
+			scene_uniform_sets[p_frame_slot].is_valid() ? record_buffer : RID();
+	return scene_uniform_sets[p_frame_slot];
+}
+
+bool BaseColorShadingStrategy::_ensure_scene_pipelines(
+		RD::FramebufferFormatID p_framebuffer_format,
+		RD::VertexFormatID p_vertex_format,
+		uint64_t p_input_mask) {
+	if (!scene_surface_shader.is_valid() || !pipeline_cache) {
+		return false;
+	}
+	bool all_valid = true;
+	for (uint32_t cull_class = 0; cull_class < GPUScene::CULL_CLASS_COUNT; cull_class++) {
+		all_valid = all_valid && scene_group_pipelines[cull_class].is_valid();
+	}
+	if (all_valid && scene_group_pipeline_format == p_framebuffer_format &&
+			scene_group_pipeline_vertex_format == uint64_t(p_vertex_format)) {
+		return true;
+	}
+
+	const RD::PolygonCullMode cull_modes[GPUScene::CULL_CLASS_COUNT] = {
+		RD::POLYGON_CULL_BACK,
+		RD::POLYGON_CULL_FRONT,
+		RD::POLYGON_CULL_DISABLED,
+	};
+	// The variant carries its own shader, so the pipeline cache keeps it apart
+	// from the push-constant pipeline of a draw item.
+	for (uint32_t cull_class = 0; cull_class < GPUScene::CULL_CLASS_COUNT; cull_class++) {
+		const CustomPipelineCache::Identity identity = _build_pipeline_identity(
+				scene_surface_shader,
+				scene_surface_shader_semantic_hash,
+				p_vertex_format,
+				p_framebuffer_format,
+				RD::TEXTURE_SAMPLES_1,
+				RSE::PRIMITIVE_TRIANGLES,
+				cull_modes[cull_class],
+				false,
+				1,
+				uint32_t(p_input_mask),
+				RD::DATA_FORMAT_R16G16B16A16_SFLOAT,
+				RenderSceneBuffersRD::get_depth_format(false, false, false),
+				false,
+				5);
+		scene_group_pipelines[cull_class] = pipeline_cache->get_pipeline(
+				identity, RSE::PIPELINE_SOURCE_DRAW);
+		if (scene_group_pipelines[cull_class].is_null()) {
+			scene_group_pipeline_format = RD::INVALID_FORMAT_ID;
+			return false;
+		}
+	}
+	scene_group_pipeline_format = p_framebuffer_format;
+	scene_group_pipeline_vertex_format = uint64_t(p_vertex_format);
+	return true;
 }
 
 RID BaseColorShadingStrategy::_get_page_uniform_set(uint32_t p_frame_slot) {
@@ -1039,6 +1255,520 @@ void BaseColorShadingStrategy::_set_material_texture_placement(
 			((p_placement.layer & 0x1FU) << GPUBatching::MATERIAL_TEXTURE_LAYER_SHIFT);
 	word = (word & ~(GPUBatching::MATERIAL_TEXTURE_PLACEMENT_MASK << shift)) |
 			((packed & GPUBatching::MATERIAL_TEXTURE_PLACEMENT_MASK) << shift);
+}
+
+GPUBatching::MaterialRecord BaseColorShadingStrategy::_build_material_record(
+		const MaterialResolution &p_resolution, float p_alpha) const {
+	// Value-initialized so that the padding bytes are stable for the comparison
+	// that decides whether a material record has to be written again.
+	GPUBatching::MaterialRecord record = {};
+	record.albedo[0] = p_resolution.albedo.r;
+	record.albedo[1] = p_resolution.albedo.g;
+	record.albedo[2] = p_resolution.albedo.b;
+	record.albedo[3] = p_alpha;
+	record.texture_placements_low = 0;
+	record.texture_placements_high = 0;
+	_set_material_texture_placement(
+			record, GPUBatching::MATERIAL_TEXTURE_ALBEDO, p_resolution.page);
+	_set_material_texture_placement(
+			record, GPUBatching::MATERIAL_TEXTURE_NORMAL, p_resolution.normal_page);
+	_set_material_texture_placement(
+			record, GPUBatching::MATERIAL_TEXTURE_ROUGHNESS, p_resolution.roughness_page);
+	_set_material_texture_placement(
+			record, GPUBatching::MATERIAL_TEXTURE_METALLIC, p_resolution.metallic_page);
+	_set_material_texture_placement(
+			record, GPUBatching::MATERIAL_TEXTURE_AO, p_resolution.ao_page);
+	_set_material_texture_placement(
+			record, GPUBatching::MATERIAL_TEXTURE_EMISSION, p_resolution.emission_page);
+	record.flags = p_resolution.material_flags;
+	record.emission[0] = p_resolution.emission.r;
+	record.emission[1] = p_resolution.emission.g;
+	record.emission[2] = p_resolution.emission.b;
+	record.emission[3] = p_resolution.specular;
+	record.roughness = p_resolution.roughness;
+	record.metallic = p_resolution.metallic;
+	record.ao = p_resolution.ao;
+	record.alpha_scissor_threshold = p_resolution.alpha_scissor_threshold;
+	record.padding = 0;
+	record.uv1_scale[0] = p_resolution.uv1_scale.x;
+	record.uv1_scale[1] = p_resolution.uv1_scale.y;
+	record.uv1_scale[2] = 0.0f;
+	record.uv1_scale[3] = 0.0f;
+	record.uv1_offset[0] = p_resolution.uv1_offset.x;
+	record.uv1_offset[1] = p_resolution.uv1_offset.y;
+	record.uv1_offset[2] = 0.0f;
+	record.uv1_offset[3] = 0.0f;
+	return record;
+}
+
+uint32_t BaseColorShadingStrategy::_scene_cull_class(RD::PolygonCullMode p_cull_mode) {
+	switch (p_cull_mode) {
+		case RD::POLYGON_CULL_FRONT:
+			return GPUScene::CULL_CLASS_FRONT;
+		case RD::POLYGON_CULL_DISABLED:
+			return GPUScene::CULL_CLASS_DISABLED;
+		default:
+			return GPUScene::CULL_CLASS_BACK;
+	}
+}
+
+void BaseColorShadingStrategy::_consume_scene_releases() {
+	if (!geometry_pool) {
+		return;
+	}
+	const uint64_t serial = geometry_pool->get_release_serial();
+	if (serial == scene_release_serial_seen) {
+		return;
+	}
+	const uint64_t first_serial = geometry_pool->get_recent_release_first_serial();
+	const Vector<BatchingGeometryPool::ReleasedRange> &releases =
+			geometry_pool->get_recent_releases();
+	if (scene_release_serial_seen < first_serial) {
+		// The window of the pool moved past the last consumed entry, so the
+		// released meshes are unknown. Every registration is dropped instead of
+		// keeping records that may point into a reused range.
+		scene_release_epoch++;
+		scene_released_range_count += uint32_t(serial - scene_release_serial_seen);
+		scene_release_serial_seen = serial;
+		return;
+	}
+	for (uint64_t entry_serial = scene_release_serial_seen; entry_serial < serial;
+			entry_serial++) {
+		const int index = int(entry_serial - first_serial);
+		if (index < 0 || index >= releases.size()) {
+			break;
+		}
+		scene_mesh_release_serial.insert(releases[index].mesh_id, entry_serial + 1);
+		scene_released_range_count++;
+	}
+	scene_release_serial_seen = serial;
+}
+
+void BaseColorShadingStrategy::_rewrite_scene_material_index(
+		uint32_t p_previous, uint32_t p_current) {
+	if (!scene_store || p_previous == BatchingGPUStorage::INVALID_RECORD_INDEX ||
+			p_previous == p_current) {
+		return;
+	}
+	const uint32_t capacity = scene_store->get_capacity();
+	for (uint32_t index = 0; index < capacity; index++) {
+		if (!scene_store->is_record_allocated(index)) {
+			continue;
+		}
+		const GPUScene::SceneRecord *existing = scene_store->get_record(index);
+		if (!existing || existing->material_index != p_previous) {
+			continue;
+		}
+		GPUScene::SceneRecord record = *existing;
+		record.material_index = p_current;
+		scene_store->write_record(index, record);
+	}
+}
+
+void BaseColorShadingStrategy::_refresh_scene_materials() {
+	if (!scene_store || !gpu_storage || scene_materials.is_empty()) {
+		return;
+	}
+	scene_material_frame++;
+	for (KeyValue<BatchingGPUStorage::MaterialKey, SceneMaterialEntry> &iteration :
+			scene_materials) {
+		const BatchingGPUStorage::MaterialKey &key = iteration.key;
+		SceneMaterialEntry &material_entry = iteration.value;
+		if (material_entry.last_refreshed_frame == scene_material_frame) {
+			continue;
+		}
+		material_entry.last_refreshed_frame = scene_material_frame;
+
+		// Every entry is visited, including the entries of instances that are not
+		// visible in this frame: BatchingGPUStorage recycles a material index that
+		// was not written for FRAMES_IN_FLIGHT frames, and a record would then
+		// point at the material of another surface.
+		const MaterialResolution &resolution = _resolve_material(key.material);
+		if (!resolution.deferred_compatible || !resolution.deferred_textures_paged) {
+			continue;
+		}
+		float alpha = 0.0f;
+		memcpy(&alpha, &key.alpha_bits, sizeof(float));
+		const GPUBatching::MaterialRecord record =
+				_build_material_record(resolution, alpha);
+
+		uint32_t index = gpu_storage->get_frame_material_index(key);
+		if (index == BatchingGPUStorage::INVALID_RECORD_INDEX) {
+			index = gpu_storage->write_material(key, record);
+		} else if (memcmp(&record, &material_entry.record,
+						   sizeof(GPUBatching::MaterialRecord)) != 0) {
+			index = gpu_storage->write_material_forced(key, record);
+		}
+		if (index == BatchingGPUStorage::INVALID_RECORD_INDEX) {
+			continue;
+		}
+		if (index != material_entry.material_index) {
+			if (material_entry.material_index !=
+					BatchingGPUStorage::INVALID_RECORD_INDEX) {
+				scene_material_keys_by_index.erase(material_entry.material_index);
+			}
+			_rewrite_scene_material_index(material_entry.material_index, index);
+			scene_material_keys_by_index.insert(index, key);
+			material_entry.material_index = index;
+		}
+		material_entry.record = record;
+	}
+}
+
+uint64_t BaseColorShadingStrategy::_scene_working_set_bytes(
+		uint32_t p_records, uint32_t p_groups) const {
+	// One record buffer and one command per record per slot, one entry per
+	// record, and one count plus one table pair per group.
+	const uint64_t per_slot = uint64_t(p_records) * sizeof(GPUScene::SceneRecord) +
+			uint64_t(p_records) * sizeof(GPUBatching::IndirectIndexedCommand) +
+			uint64_t(p_records) * sizeof(GPUScene::VisibleInstance) +
+			uint64_t(p_groups) * sizeof(uint32_t) * 3;
+	return per_slot * GPUBatching::Budgets::FRAMES_IN_FLIGHT;
+}
+
+void BaseColorShadingStrategy::_withdraw_ineligible_scene_materials() {
+	if (scene_materials.is_empty() || !scene_store) {
+		return;
+	}
+	for (KeyValue<BatchingGPUStorage::MaterialKey, SceneMaterialEntry> &iteration :
+			scene_materials) {
+		SceneMaterialEntry &material_entry = iteration.value;
+		if (material_entry.material_index ==
+				BatchingGPUStorage::INVALID_RECORD_INDEX) {
+			continue;
+		}
+		const MaterialResolution &resolution =
+				_resolve_material(iteration.key.material);
+		if (resolution.deferred_compatible &&
+				resolution.deferred_textures_paged && !resolution.transparent) {
+			continue;
+		}
+		// Dropping the index makes the scan of this same frame reject the records
+		// that reference it, so the surfaces fall back to the CPU path immediately
+		// instead of drawing in the opaque pass with a recycled material.
+		scene_material_keys_by_index.erase(material_entry.material_index);
+		material_entry.material_index = BatchingGPUStorage::INVALID_RECORD_INDEX;
+		material_entry.record = GPUBatching::MaterialRecord();
+	}
+}
+
+bool BaseColorShadingStrategy::_scene_gpu_gate() {
+	scene_gate_reason = "active";
+	scene_gate_reason_code = 0;
+	if (!scene_gpu_requested) {
+		scene_gate_reason = "switched off";
+	scene_gate_reason_code = 1;
+		return false;
+	}
+	if (!deferred_active) {
+		scene_gate_reason = "deferred path inactive";
+	scene_gate_reason_code = 2;
+		return false;
+	}
+	if (force_first_instance_unavailable) {
+		scene_gate_reason = "first instance unsupported";
+	scene_gate_reason_code = 3;
+		return false;
+	}
+	// Editor viewports churn registrations and keep the overlay layer on its
+	// own path, so the GPU path is limited to game processes.
+	if (Engine::get_singleton()->is_editor_hint()) {
+		scene_gate_reason = "editor viewport";
+	scene_gate_reason_code = 4;
+		return false;
+	}
+	if (!geometry_pool || !gpu_storage || !scene_store || !scene_culling) {
+		scene_gate_reason = "buffers missing";
+	scene_gate_reason_code = 5;
+		return false;
+	}
+	// A finite retention releases the pooled range of a registered surface that
+	// nothing touches, which the records cannot observe.
+	if (geometry_pool->get_retention_frames() != UINT32_MAX) {
+		scene_gate_reason = "geometry pool retention is finite";
+	scene_gate_reason_code = 6;
+		return false;
+	}
+	RenderingDevice *rd = RD::get_singleton();
+	// Every group draws with a device written count above one and the whole
+	// command buffer is issued as one multi draw.
+	const bool multi_draw_available =
+			!force_multi_draw_indirect_unavailable && rd &&
+			rd->has_feature(RenderingDevice::SUPPORTS_MULTI_DRAW_INDIRECT);
+	if (!rd || !rd->has_feature(RenderingDevice::SUPPORTS_DRAW_INDIRECT_COUNT) ||
+			!rd->has_feature(RenderingDevice::SUPPORTS_DRAW_INDIRECT_FIRST_INSTANCE) ||
+			!multi_draw_available) {
+		scene_gate_reason = "device features missing";
+		scene_gate_reason_code = 7;
+		return false;
+	}
+	if (!scene_surface_shader.is_valid()) {
+		scene_gate_reason = "scene shader variant missing";
+	scene_gate_reason_code = 8;
+		return false;
+	}
+	if (scene_record_capacity == 0) {
+		scene_gate_reason = "record capacity is zero";
+	scene_gate_reason_code = 9;
+		return false;
+	}
+	const uint32_t pages = MAX(1u, geometry_pool->get_page_count());
+	scene_working_set_bytes = _scene_working_set_bytes(
+			scene_record_capacity, pages * GPUScene::CULL_CLASS_COUNT);
+	if (scene_working_set_bytes > scene_working_set_budget) {
+		scene_gate_reason = "working set exceeds the budget";
+	scene_gate_reason_code = 10;
+		return false;
+	}
+	return true;
+}
+
+void BaseColorShadingStrategy::_release_scene_registration(
+		CustomGeometryInstance *p_instance) {
+	CustomGeometryInstance::SceneRegistration &registration =
+			p_instance->get_scene_registration();
+	if (!registration.valid) {
+		return;
+	}
+	if (scene_culling) {
+		for (uint32_t position = 0;
+				position < uint32_t(registration.group_indices.size()); position++) {
+			scene_culling->remove_group_records(
+					registration.group_indices[position],
+					registration.group_counts[position]);
+		}
+	}
+	if (scene_store &&
+			registration.first_record != GPUSceneStore::INVALID_RECORD_INDEX) {
+		for (uint32_t offset = 0; offset < registration.record_count; offset++) {
+			const GPUScene::SceneRecord *record =
+					scene_store->get_record(registration.first_record + offset);
+			if (!record) {
+				continue;
+			}
+			HashMap<uint32_t, BatchingGPUStorage::MaterialKey>::Iterator key =
+					scene_material_keys_by_index.find(record->material_index);
+			if (key == scene_material_keys_by_index.end()) {
+				continue;
+			}
+			HashMap<BatchingGPUStorage::MaterialKey, SceneMaterialEntry,
+					BatchingGPUStorage::MaterialKey>::Iterator entry =
+					scene_materials.find(key->value);
+			if (entry == scene_materials.end()) {
+				continue;
+			}
+			if (entry->value.reference_count > 1) {
+				entry->value.reference_count--;
+			} else {
+				scene_material_keys_by_index.remove(key);
+				scene_materials.remove(entry);
+			}
+		}
+		scene_store->free_records(registration.first_record, registration.record_count);
+	}
+	registration = CustomGeometryInstance::SceneRegistration();
+	scene_live_instances = scene_live_instances > 0 ? scene_live_instances - 1 : 0;
+}
+
+bool BaseColorShadingStrategy::_validate_scene_registration(
+		CustomGeometryInstance *p_instance, uint64_t p_mesh_revision) {
+	CustomGeometryInstance::SceneRegistration &registration =
+			p_instance->get_scene_registration();
+	if (!registration.valid || !p_instance->data) {
+		return false;
+	}
+
+	const uint32_t change_mask = p_instance->take_scene_change_mask();
+	if ((change_mask & (CustomGeometryInstance::SCENE_CHANGE_SKELETON |
+							   CustomGeometryInstance::SCENE_CHANGE_MATERIAL_OVERRIDE |
+							   CustomGeometryInstance::SCENE_CHANGE_MATERIAL_OVERLAY |
+							   CustomGeometryInstance::SCENE_CHANGE_SURFACE_MATERIALS)) != 0) {
+		return false;
+	}
+	if (registration.mesh_id != p_instance->data->base.get_id() ||
+			registration.mesh_revision != p_mesh_revision) {
+		return false;
+	}
+	// The pool releases a range when the generation of its surface changes, which
+	// the mesh revision does not report.
+	if (registration.release_epoch != scene_release_epoch) {
+		return false;
+	}
+	const HashMap<uint64_t, uint64_t>::ConstIterator release_entry =
+			scene_mesh_release_serial.find(registration.mesh_id);
+	if (release_entry != scene_mesh_release_serial.end() &&
+			release_entry->value > registration.mesh_release_serial) {
+		return false;
+	}
+	// A material that left the opaque paged path drops its index from the set
+	// before the scan, so the records of this registration no longer own one.
+	if (!scene_store) {
+		return false;
+	}
+	for (uint32_t offset = 0; offset < registration.record_count; offset++) {
+		const GPUScene::SceneRecord *existing =
+				scene_store->get_record(registration.first_record + offset);
+		if (!existing ||
+				!scene_material_keys_by_index.has(existing->material_index)) {
+			return false;
+		}
+	}
+	// mesh_surface_set_material() does not notify the instance, so compare the
+	// material sum of the covered surfaces against the one at registration.
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	if (!mesh_storage) {
+		return false;
+	}
+	const RID registered_mesh = p_instance->data->base;
+	uint64_t surface_material_sum = 0;
+	for (uint32_t surface = 0;
+			surface < uint32_t(registration.surface_covered.size()); surface++) {
+		if (!registration.surface_covered[surface]) {
+			continue;
+		}
+		surface_material_sum +=
+				mesh_storage->mesh_surface_get_material(registered_mesh, surface).get_id();
+	}
+	if (surface_material_sum != registration.surface_material_sum) {
+		return false;
+	}
+	uint32_t alpha_bits = 0;
+	uint32_t stored_alpha_bits = 0;
+	memcpy(&alpha_bits, &p_instance->force_alpha, sizeof(float));
+	memcpy(&stored_alpha_bits, &registration.force_alpha, sizeof(float));
+	if (alpha_bits != stored_alpha_bits) {
+		return false;
+	}
+
+	if ((change_mask & CustomGeometryInstance::SCENE_CHANGE_TRANSFORM) != 0) {
+		if (!scene_store) {
+			return false;
+		}
+		for (uint32_t offset = 0; offset < registration.record_count; offset++) {
+			const GPUScene::SceneRecord *existing =
+					scene_store->get_record(registration.first_record + offset);
+			if (!existing) {
+				return false;
+			}
+			GPUScene::SceneRecord record = *existing;
+			store_affine_transform(p_instance->transform, record.transform_0);
+			scene_store->write_record(registration.first_record + offset, record);
+		}
+	}
+	return true;
+}
+
+bool BaseColorShadingStrategy::_register_scene_instance(
+		CustomGeometryInstance *p_instance,
+		uint64_t p_mesh_revision,
+		const Vector<uint8_t> &p_surface_covered,
+		const Vector<GPUScene::SceneRecord> &p_records,
+		const Vector<BatchingGPUStorage::MaterialKey> &p_keys,
+		const Vector<GPUBatching::MaterialRecord> &p_material_records,
+		uint32_t &r_first_record) {
+	r_first_record = GPUSceneStore::INVALID_RECORD_INDEX;
+	if (!scene_store || !scene_culling || !gpu_storage || !p_instance->data ||
+			p_records.is_empty() || p_keys.size() != p_records.size() ||
+			p_material_records.size() != p_records.size() ||
+			p_surface_covered.is_empty()) {
+		return false;
+	}
+
+	uint32_t first_record = GPUSceneStore::INVALID_RECORD_INDEX;
+	if (!scene_store->allocate_records(p_records.size(), first_record)) {
+		scene_overflow_count++;
+		return false;
+	}
+
+	CustomGeometryInstance::SceneRegistration &registration =
+			p_instance->get_scene_registration();
+	registration.group_indices.clear();
+	registration.group_counts.clear();
+
+	for (uint32_t index = 0; index < uint32_t(p_records.size()); index++) {
+		const BatchingGPUStorage::MaterialKey &key = p_keys[index];
+		HashMap<BatchingGPUStorage::MaterialKey, SceneMaterialEntry,
+				BatchingGPUStorage::MaterialKey>::Iterator entry =
+				scene_materials.find(key);
+		if (entry == scene_materials.end()) {
+			const uint32_t material_index = gpu_storage->write_material(
+					key, p_material_records[index]);
+			if (material_index == BatchingGPUStorage::INVALID_RECORD_INDEX) {
+				scene_store->free_records(first_record, p_records.size());
+				scene_overflow_count++;
+				return false;
+			}
+			SceneMaterialEntry created;
+			created.material_index = material_index;
+			created.record = p_material_records[index];
+			created.reference_count = 1;
+			scene_materials.insert(key, created);
+			scene_material_keys_by_index.insert(material_index, key);
+			entry = scene_materials.find(key);
+		} else {
+			entry->value.reference_count++;
+		}
+
+		GPUScene::SceneRecord record = p_records[index];
+		record.material_index = entry->value.material_index;
+		scene_store->write_record(first_record + index, record);
+
+		const uint32_t group = record.geometry_page * GPUScene::CULL_CLASS_COUNT +
+				record.cull_class;
+		bool group_found = false;
+		for (uint32_t position = 0;
+				position < uint32_t(registration.group_indices.size()); position++) {
+			if (registration.group_indices[position] == group) {
+				registration.group_counts.write[position] += 1;
+				group_found = true;
+				break;
+			}
+		}
+		if (!group_found) {
+			registration.group_indices.push_back(group);
+			registration.group_counts.push_back(1);
+		}
+	}
+	for (uint32_t position = 0;
+			position < uint32_t(registration.group_indices.size()); position++) {
+		scene_culling->add_group_records(
+				registration.group_indices[position],
+				registration.group_counts[position]);
+	}
+
+	uint64_t surface_material_sum = 0;
+	if (RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton()) {
+		const RID registered_mesh = p_instance->data->base;
+		for (uint32_t surface = 0;
+				surface < uint32_t(p_surface_covered.size()); surface++) {
+			if (!p_surface_covered[surface]) {
+				continue;
+			}
+			surface_material_sum +=
+					mesh_storage->mesh_surface_get_material(registered_mesh, surface)
+							.get_id();
+		}
+	}
+	registration.surface_material_sum = surface_material_sum;
+	registration.valid = true;
+	registration.first_record = first_record;
+	registration.record_count = p_records.size();
+	registration.mesh_id = p_instance->data->base.get_id();
+	registration.mesh_revision = p_mesh_revision;
+	registration.release_epoch = scene_release_epoch;
+	const HashMap<uint64_t, uint64_t>::ConstIterator release_entry =
+			scene_mesh_release_serial.find(registration.mesh_id);
+	registration.mesh_release_serial = release_entry != scene_mesh_release_serial.end()
+			? release_entry->value
+			: 0;
+	registration.force_alpha = p_instance->force_alpha;
+	registration.surface_covered = p_surface_covered;
+	p_instance->take_scene_change_mask();
+	scene_registered_instances++;
+	scene_live_instances++;
+	scene_registered_records += p_records.size();
+	r_first_record = first_record;
+	return true;
 }
 
 const BaseColorShadingStrategy::MaterialResolution &BaseColorShadingStrategy::_resolve_material(RID p_material) {
@@ -2283,6 +3013,10 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 	draw_items.clear();
 	gpu_storage->begin_frame();
 	geometry_pool->begin_frame();
+	// Releases happen on the CPU path and on the shadow path of a frame, so the
+	// counter is consumed on every frame, whether the GPU path is selected or
+	// not. A frame that skips it would reopen with stale records.
+	_consume_scene_releases();
 	const uint32_t frame_slot = gpu_storage->get_current_slot();
 	const RD::FramebufferFormatID framebuffer_format = rd->framebuffer_get_format(p_framebuffer);
 	const RD::TextureSamples samples = p_render_data->render_buffers->get_texture_samples();
@@ -2326,6 +3060,30 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 
 	CUSTOM_RENDERER_PROFILE_STAGE("Collect Draw Items");
 	forward_material_items.clear();
+	scene_entries.clear();
+	scene_registered_instances = 0;
+	scene_registered_records = 0;
+	scene_overflow_count = 0;
+	scene_gpu_active = _scene_gpu_gate();
+	if (scene_gpu_active) {
+		_withdraw_ineligible_scene_materials();
+		const uint32_t geometry_pages = MAX(1u, geometry_pool->get_page_count());
+		if (!scene_store->set_capacity(scene_record_capacity) ||
+				!scene_culling->set_page_count(geometry_pages) ||
+				!scene_culling->set_record_capacity(scene_record_capacity) ||
+				!scene_store->begin_frame() || !scene_culling->begin_frame()) {
+			scene_gpu_active = false;
+			if (!scene_gate_diagnostic_printed) {
+				scene_gate_diagnostic_printed = true;
+				WARN_PRINT("[CustomRendererGPU Scene] scene buffers are unavailable; using the CPU path");
+			}
+		}
+	}
+	Vector<GPUScene::SceneRecord> pending_scene_records;
+	Vector<BatchingGPUStorage::MaterialKey> pending_scene_keys;
+	Vector<GPUBatching::MaterialRecord> pending_scene_material_records;
+	Vector<uint32_t> scene_covered_item_indices;
+	Vector<uint32_t> scene_covered_surfaces;
 	draw_items.reserve(
 			draw_items.size() + p_render_data->instances->size());
 	const bool force_editor_overlay_test =
@@ -2398,7 +3156,42 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 		const uint64_t object_identity = uint64_t(reinterpret_cast<uintptr_t>(instance));
 		const float instance_depth = (instance->transform.origin - camera_origin).dot(camera_forward);
 
+		bool scene_registerable = scene_gpu_active &&
+				base_type == RSE::INSTANCE_MESH && !skinned && !blend_shape &&
+				!editor_overlay && !multimesh.is_valid();
+		const CustomGeometryInstance::SceneRegistration *scene_registration = nullptr;
+		if (scene_registerable) {
+			if (_validate_scene_registration(instance, mesh_structure_revision)) {
+				const CustomGeometryInstance::SceneRegistration &registration =
+						instance->get_scene_registration();
+				GPUScene::VisibleInstance entry;
+				entry.first_record = registration.first_record;
+				entry.record_count = registration.record_count;
+				scene_entries.push_back(entry);
+				bool all_covered = uint32_t(registration.surface_covered.size()) == surface_count;
+				for (uint32_t surface = 0; all_covered && surface < surface_count; surface++) {
+					all_covered = registration.surface_covered[surface] != 0;
+				}
+				if (all_covered) {
+					continue;
+				}
+				// Partly registered: the covered surfaces are drawn by the GPU
+				// path and the rest is collected below.
+				scene_registration = &registration;
+				scene_registerable = false;
+			} else {
+				_release_scene_registration(instance);
+			}
+			pending_scene_records.clear();
+			pending_scene_keys.clear();
+			pending_scene_material_records.clear();
+			scene_covered_item_indices.clear();
+		}
 		for (uint32_t surface_index = 0; surface_index < surface_count; surface_index++) {
+			if (scene_registration &&
+					scene_registration->surface_covered[surface_index]) {
+				continue;
+			}
 			void *surface = mesh_storage->mesh_get_surface(mesh, surface_index);
 			if (!surface) {
 				continue;
@@ -2710,50 +3503,8 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 			uint32_t material_index =
 					gpu_storage->get_frame_material_index(material_key);
 			if (material_index == BatchingGPUStorage::INVALID_RECORD_INDEX) {
-				GPUBatching::MaterialRecord material_record;
-				material_record.albedo[0] = material_resolution.albedo.r;
-				material_record.albedo[1] = material_resolution.albedo.g;
-				material_record.albedo[2] = material_resolution.albedo.b;
-				material_record.albedo[3] = alpha;
-				material_record.texture_placements_low = 0;
-				material_record.texture_placements_high = 0;
-				_set_material_texture_placement(
-						material_record, GPUBatching::MATERIAL_TEXTURE_ALBEDO,
-						material_resolution.page);
-				_set_material_texture_placement(
-						material_record, GPUBatching::MATERIAL_TEXTURE_NORMAL,
-						material_resolution.normal_page);
-				_set_material_texture_placement(
-						material_record, GPUBatching::MATERIAL_TEXTURE_ROUGHNESS,
-						material_resolution.roughness_page);
-				_set_material_texture_placement(
-						material_record, GPUBatching::MATERIAL_TEXTURE_METALLIC,
-						material_resolution.metallic_page);
-				_set_material_texture_placement(
-						material_record, GPUBatching::MATERIAL_TEXTURE_AO,
-						material_resolution.ao_page);
-				_set_material_texture_placement(
-						material_record, GPUBatching::MATERIAL_TEXTURE_EMISSION,
-						material_resolution.emission_page);
-				material_record.flags = material_resolution.material_flags;
-				material_record.emission[0] = material_resolution.emission.r;
-				material_record.emission[1] = material_resolution.emission.g;
-				material_record.emission[2] = material_resolution.emission.b;
-				material_record.emission[3] = material_resolution.specular;
-				material_record.roughness = material_resolution.roughness;
-				material_record.metallic = material_resolution.metallic;
-				material_record.ao = material_resolution.ao;
-				material_record.alpha_scissor_threshold =
-						material_resolution.alpha_scissor_threshold;
-				material_record.padding = 0;
-				material_record.uv1_scale[0] = material_resolution.uv1_scale.x;
-				material_record.uv1_scale[1] = material_resolution.uv1_scale.y;
-				material_record.uv1_scale[2] = 0.0f;
-				material_record.uv1_scale[3] = 0.0f;
-				material_record.uv1_offset[0] = material_resolution.uv1_offset.x;
-				material_record.uv1_offset[1] = material_resolution.uv1_offset.y;
-				material_record.uv1_offset[2] = 0.0f;
-				material_record.uv1_offset[3] = 0.0f;
+				const GPUBatching::MaterialRecord material_record =
+						_build_material_record(material_resolution, alpha);
 				material_index =
 						gpu_storage->write_material(material_key, material_record);
 			}
@@ -2921,6 +3672,122 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 			item.depth = instance_depth;
 			transparent_count += transparent ? 1 : 0;
 			draw_items.push_back(item);
+
+			if (scene_registerable && item.deferred_eligible && item.pooled_geometry) {
+				GPUScene::SceneRecord record;
+				memset(&record, 0, sizeof(record));
+				store_affine_transform(instance->transform, record.transform_0);
+				record.first_index = item.geometry_range.first_index;
+				record.index_count = item.geometry_range.index_count;
+				record.vertex_offset = item.geometry_range.vertex_offset;
+				record.vertex_count = item.geometry_range.vertex_count;
+				record.geometry_page = item.geometry_page;
+				record.cull_class = _scene_cull_class(item.pipeline_key.cull_mode);
+				pending_scene_records.push_back(record);
+				pending_scene_keys.push_back(material_key);
+				pending_scene_material_records.push_back(
+						_build_material_record(material_resolution, alpha));
+				scene_covered_item_indices.push_back(draw_items.size() - 1);
+				scene_covered_surfaces.push_back(surface_index);
+			}
+		}
+
+		if (scene_registerable && !pending_scene_records.is_empty()) {
+			Vector<uint8_t> surface_covered;
+			surface_covered.resize(surface_count);
+			surface_covered.fill(0);
+			for (const uint32_t surface : scene_covered_surfaces) {
+				surface_covered.write[surface] = 1;
+			}
+			uint32_t first_record = GPUSceneStore::INVALID_RECORD_INDEX;
+			if (_register_scene_instance(instance, mesh_structure_revision,
+						surface_covered, pending_scene_records, pending_scene_keys,
+						pending_scene_material_records, first_record)) {
+				GPUScene::VisibleInstance entry;
+				entry.first_record = first_record;
+				entry.record_count = pending_scene_records.size();
+				scene_entries.push_back(entry);
+				// Drop only the items whose surface the GPU path now draws.
+				for (int position = scene_covered_item_indices.size() - 1;
+						position >= 0; position--) {
+					draw_items.remove_at(scene_covered_item_indices[position]);
+				}
+			}
+		}
+		pending_scene_records.clear();
+		pending_scene_keys.clear();
+		pending_scene_material_records.clear();
+		scene_covered_item_indices.clear();
+		scene_covered_surfaces.clear();
+	}
+
+	// The material set is refreshed after the collect stage, and the record
+	// upload happens after it because a refresh can rewrite a record.
+	if (scene_gpu_active) {
+		_refresh_scene_materials();
+		if (!scene_store->commit()) {
+			scene_gpu_active = false;
+		}
+	}
+
+	// Geometry pages can be created during the scan, so the group storage is
+	// resized with the page count of this frame before the table is built.
+	if (scene_gpu_active &&
+			!scene_culling->set_page_count(MAX(1u, geometry_pool->get_page_count()))) {
+		scene_gpu_active = false;
+	}
+	if (scene_gpu_active && !scene_culling->build_group_table()) {
+		scene_gpu_active = false;
+		if (!scene_gate_diagnostic_printed) {
+			scene_gate_diagnostic_printed = true;
+			WARN_PRINT("[CustomRendererGPU Scene] the group table could not be built; using the CPU path");
+		}
+	}
+	if (!scene_gpu_active) {
+		scene_cpu_frames++;
+	}
+	DirectPathStatistics::get_singleton().set_scene_snapshot(
+			scene_live_instances,
+			scene_culling->get_registered_records(),
+			scene_drawn_records,
+			scene_culling->get_group_count(),
+			scene_registered_instances,
+			scene_overflow_count,
+			scene_cpu_frames,
+			scene_gate_reason_code);
+	if (OS::get_singleton()->get_environment("CUSTOM_RENDERER_GPU_SCENE_DIAGNOSTICS") == "1") {
+		const uint32_t active_records = scene_gpu_active
+				? scene_store->get_snapshot().active_records
+				: 0;
+		const uint32_t group_sum = scene_gpu_active
+				? scene_culling->get_group_count_sum()
+				: 0;
+		print_line(vformat(
+				"[CustomRendererGPU Scene] active=%d entries=%d registrations=%d "
+				"records=%d active_records=%d group_sum=%d dropped=%d underflow=%d "
+				"overflow=%d groups=%d releases=%d materials=%d draw_items=%d "
+				"gate=%s working_set=%d drawn=%d",
+				int(scene_gpu_active),
+				int(scene_entries.size()),
+				int(scene_registered_instances),
+				int(scene_registered_records),
+				int(active_records),
+				int(group_sum),
+				int(scene_culling->get_dropped_group_counts()),
+				int(scene_culling->get_group_underflow_count()),
+				int(scene_overflow_count),
+				int(scene_culling->get_group_count()),
+				int(scene_released_range_count),
+				int(scene_materials.size()),
+				int(draw_items.size()),
+				scene_gate_reason,
+				int(scene_working_set_bytes),
+				int(scene_drawn_records)));
+		if (scene_gpu_active && active_records != group_sum) {
+			WARN_PRINT(vformat(
+					"[CustomRendererGPU Scene] group counts do not match the registered records: %d != %d",
+					int(group_sum),
+					int(active_records)));
 		}
 	}
 
@@ -3170,8 +4037,12 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 
 	CUSTOM_RENDERER_PROFILE_STAGE("Sort Draw Items");
 	draw_items.sort_custom<DrawItemComparator>();
+	uint32_t scene_entry_records = 0;
+	for (const GPUScene::VisibleInstance &entry : scene_entries) {
+		scene_entry_records += entry.record_count;
+	}
 	DirectPathStatistics::get_singleton().set_visible_surfaces(
-			draw_items.size());
+			draw_items.size() + scene_entry_records);
 	DirectPathStatistics::get_singleton().set_skinned_draws(
 			skinned_count);
 
@@ -3712,6 +4583,92 @@ void BaseColorShadingStrategy::render(RenderDataRD *p_render_data, RID p_framebu
 			surface_clear_colors.push_back(Color(0.0f, 0.0f, 0.0f, 0.0f));
 			surface_clear_colors.push_back(Color(0.0f, 0.0f, 0.0f, 0.0f));
 			surface_clear_colors.push_back(Color(0.0f, 0.0f, 0.0f, 0.0f));
+			// The command pass runs before the G-buffer pass. It clears the group
+			// counts in prepare(), so the dispatch only has to expand the entries.
+			const uint32_t scene_frame_slot = gpu_storage->get_current_slot();
+			const RID scene_uniform_set = scene_gpu_active
+					? _get_scene_uniform_set(scene_frame_slot)
+					: RID();
+			bool scene_draw_active = false;
+			if (scene_uniform_set.is_valid() && !scene_entries.is_empty()) {
+				const uint64_t scene_input_mask =
+						(1ULL << RSE::ARRAY_VERTEX) | (1ULL << RSE::ARRAY_NORMAL) |
+						(1ULL << RSE::ARRAY_TANGENT) | (1ULL << RSE::ARRAY_TEX_UV);
+				if (_ensure_scene_pipelines(
+							rd->framebuffer_get_format(deferred_framebuffer),
+							RD::VertexFormatID(geometry_pool->get_canonical_vertex_format()),
+							scene_input_mask)) {
+					CUSTOM_RENDERER_PROFILE_STAGE("Record Scene Commands");
+					rd->draw_command_begin_label("CR: Scene Commands");
+					if (scene_statistics_enabled) {
+						rd->capture_timestamp("CR: Scene Commands GPU Begin");
+					}
+					scene_draw_active = scene_culling->cull(
+							scene_store->get_record_buffer(), scene_entries);
+					if (scene_statistics_enabled) {
+						rd->capture_timestamp("CR: Scene Commands GPU End");
+					}
+					rd->draw_command_end_label();
+					if (scene_draw_active &&
+							(scene_statistics_enabled || scene_selftest_enabled) &&
+							!scene_count_read_pending && scene_count_receiver.is_valid()) {
+						const uint32_t scene_groups = scene_culling->get_group_count();
+						// Snapshot what the CPU expects for the frame whose counts
+						// this request returns, so the comparison is per frame.
+						scene_expected_counts.resize(scene_groups);
+						for (uint32_t group = 0; group < scene_groups; group++) {
+							scene_expected_counts.write[group] = 0;
+						}
+						if (scene_selftest_enabled) {
+							uint32_t stale_materials = 0;
+							for (const GPUScene::VisibleInstance &entry : scene_entries) {
+								for (uint32_t offset = 0; offset < entry.record_count; offset++) {
+									const GPUScene::SceneRecord *record =
+											scene_store->get_record(entry.first_record + offset);
+									if (!record) {
+										continue;
+									}
+									const uint32_t group =
+											record->geometry_page * GPUScene::CULL_CLASS_COUNT +
+											record->cull_class;
+									if (group < scene_groups) {
+										scene_expected_counts.write[group] += 1;
+									}
+									// A record whose material index is no longer owned by
+									// the material set would sample the material of
+									// another surface.
+									if (!scene_material_keys_by_index.has(record->material_index)) {
+										stale_materials++;
+									}
+								}
+							}
+							if (stale_materials > 0) {
+								ERR_PRINT(vformat(
+										"[CustomRendererGPU Scene] self-test: %d records "
+										"hold a material index the set does not own",
+										int(stale_materials)));
+							}
+							if (scene_groups > 0 &&
+									OS::get_singleton()->get_environment(
+											"CUSTOM_RENDERER_GPU_SCENE_SELFTEST_CORRUPT") == "1") {
+								// Test hook: the expectation no longer matches what the
+								// pass writes, so the self-test has to report it.
+								scene_expected_counts.write[0] += 1;
+							}
+						}
+						scene_count_read_pending = true;
+						scene_count_request_frame = Engine::get_singleton()->get_frames_drawn();
+						const Error error = rd->buffer_get_data_async(
+								scene_culling->get_count_buffer(),
+								callable_mp(scene_count_receiver.ptr(),
+										&SceneCountReceiver::receive_counts),
+								0, scene_groups * sizeof(uint32_t));
+						if (error != OK) {
+							scene_count_read_pending = false;
+						}
+					}
+				}
+			}
 			rd->draw_command_begin_label("CR: Deferred Surface");
 			const RD::DrawListID surface_draw_list = rd->draw_list_begin(
 					deferred_framebuffer,
@@ -3721,6 +4678,45 @@ void BaseColorShadingStrategy::render(RenderDataRD *p_render_data, RID p_framebu
 					0);
 			if (surface_draw_list != RD::INVALID_ID) {
 				DirectPathStatistics::get_singleton().set_draw_list_active(true);
+				if (scene_draw_active) {
+					const uint32_t scene_group_count = scene_culling->get_group_count();
+					for (uint32_t scene_group = 0; scene_group < scene_group_count;
+							scene_group++) {
+						const uint32_t scene_capacity =
+								scene_culling->get_group_capacity(scene_group);
+						if (scene_capacity == 0) {
+							continue;
+						}
+						const uint32_t scene_page =
+								scene_group / GPUScene::CULL_CLASS_COUNT;
+						const uint32_t scene_cull_class =
+								scene_group % GPUScene::CULL_CLASS_COUNT;
+						const RID scene_vertex_array =
+								geometry_pool->get_page_vertex_array(scene_page);
+						const RID scene_index_array =
+								geometry_pool->get_page_index_array(scene_page);
+						if (scene_group_pipelines[scene_cull_class].is_null() ||
+								scene_vertex_array.is_null() || scene_index_array.is_null()) {
+							continue;
+						}
+						rd->draw_list_bind_render_pipeline(surface_draw_list,
+								scene_group_pipelines[scene_cull_class]);
+						rd->draw_list_bind_uniform_set(surface_draw_list,
+								scene_uniform_set, 0);
+						rd->draw_list_bind_vertex_array(surface_draw_list,
+								scene_vertex_array);
+						rd->draw_list_bind_index_array(surface_draw_list,
+								scene_index_array);
+						rd->draw_list_draw_indirect_count(surface_draw_list, true,
+								scene_culling->get_command_buffer(),
+								scene_culling->get_group_offset(scene_group) *
+										sizeof(GPUBatching::IndirectIndexedCommand),
+								scene_culling->get_count_buffer(),
+								scene_group * sizeof(uint32_t),
+								scene_capacity,
+								sizeof(GPUBatching::IndirectIndexedCommand));
+					}
+				}
 				for (const DrawItem &item : draw_items) {
 					if (!item.deferred_eligible || item.deferred_pipeline.is_null() ||
 							item.deferred_uniform_set.is_null()) {
@@ -4172,6 +5168,20 @@ void BaseColorShadingStrategy::release() {
 	for (uint32_t &page_count : page_uniform_set_page_counts) {
 		page_count = 0;
 	}
+	for (uint32_t slot = 0; slot < GPUBatching::Budgets::FRAMES_IN_FLIGHT; slot++) {
+		if (scene_uniform_sets[slot].is_valid() && rd->uniform_set_is_valid(scene_uniform_sets[slot])) {
+			rd->free_rid(scene_uniform_sets[slot]);
+		}
+		scene_uniform_sets[slot] = RID();
+		scene_uniform_set_page_counts[slot] = 0;
+		scene_uniform_set_record_buffers[slot] = RID();
+	}
+	// The pipelines belong to the pipeline cache.
+	for (uint32_t cull_class = 0; cull_class < GPUScene::CULL_CLASS_COUNT; cull_class++) {
+		scene_group_pipelines[cull_class] = RID();
+	}
+	scene_group_pipeline_format = RD::INVALID_FORMAT_ID;
+	scene_group_pipeline_vertex_format = 0;
 	for (RID &uniform_set : batch_uniform_sets) {
 		if (uniform_set.is_valid() && rd->uniform_set_is_valid(uniform_set)) {
 			rd->free_rid(uniform_set);
@@ -4243,6 +5253,33 @@ void BaseColorShadingStrategy::release() {
 		memdelete(gpu_storage);
 		gpu_storage = nullptr;
 	}
+	if (scene_culling) {
+		scene_culling->release();
+		memdelete(scene_culling);
+		scene_culling = nullptr;
+	}
+	GPUScene::active_culling = nullptr;
+	if (scene_store) {
+		scene_store->release();
+		memdelete(scene_store);
+		scene_store = nullptr;
+	}
+	GPUScene::active_store = nullptr;
+	scene_materials.clear();
+	scene_material_keys_by_index.clear();
+	if (scene_count_receiver.is_valid()) {
+		scene_count_receiver->set_owner(nullptr);
+	}
+	scene_count_read_pending = false;
+	scene_count_receiver.unref();
+	scene_drawn_records = 0;
+	scene_cpu_frames = 0;
+	scene_live_instances = 0;
+	scene_entries.clear();
+	scene_mesh_release_serial.clear();
+	scene_release_serial_seen = 0;
+	scene_release_epoch = 0;
+	scene_released_range_count = 0;
 	if (geometry_pool) {
 		geometry_pool->release();
 		memdelete(geometry_pool);
@@ -4310,6 +5347,11 @@ void BaseColorShadingStrategy::release() {
 		rd->free_rid(deferred_surface_shader);
 		deferred_surface_shader = RID();
 	}
+	if (scene_surface_shader.is_valid()) {
+		rd->free_rid(scene_surface_shader);
+		scene_surface_shader = RID();
+		scene_surface_shader_semantic_hash = 0;
+	}
 	if (deferred_lighting_shader.is_valid()) {
 		rd->free_rid(deferred_lighting_shader);
 		deferred_lighting_shader = RID();
@@ -4321,6 +5363,51 @@ void BaseColorShadingStrategy::release() {
 	material_resolutions.clear();
 	deferred_active = false;
 	initialized = false;
+}
+
+void BaseColorShadingStrategy::_on_scene_counts_readback(
+		const PackedByteArray &p_data) {
+	scene_count_read_pending = false;
+	if (p_data.size() < int(sizeof(uint32_t))) {
+		return;
+	}
+	const uint32_t *counts = reinterpret_cast<const uint32_t *>(p_data.ptr());
+	const uint32_t group_count = p_data.size() / sizeof(uint32_t);
+	uint32_t drawn = 0;
+	for (uint32_t group = 0; group < group_count; group++) {
+		drawn += counts[group];
+	}
+	scene_drawn_records = drawn;
+
+	if (scene_selftest_enabled) {
+		uint32_t expected = 0;
+		int first_mismatch = -1;
+		uint32_t mismatch_expected = 0;
+		uint32_t mismatch_drawn = 0;
+		for (uint32_t group = 0; group < group_count; group++) {
+			const uint32_t wanted = group < uint32_t(scene_expected_counts.size())
+					? scene_expected_counts[group]
+					: 0;
+			expected += wanted;
+			if (first_mismatch < 0 && counts[group] != wanted) {
+				first_mismatch = int(group);
+				mismatch_expected = wanted;
+				mismatch_drawn = counts[group];
+			}
+		}
+		if (first_mismatch >= 0 || expected != drawn) {
+			scene_selftest_mismatches++;
+			ERR_PRINT(vformat(
+					"[CustomRendererGPU Scene] self-test mismatch: drawn=%d expected=%d "
+					"group=%d group_drawn=%d group_expected=%d frames=%d",
+					int(drawn),
+					int(expected),
+					first_mismatch,
+					int(mismatch_drawn),
+					int(mismatch_expected),
+					int(scene_selftest_mismatches)));
+		}
+	}
 }
 
 void BaseColorShadingStrategy::_on_cluster_statistics_readback(

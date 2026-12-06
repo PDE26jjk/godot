@@ -162,6 +162,9 @@ public:
 	void begin_frame();
 	uint32_t write_instance(const InstanceKey &p_key, const GPUBatching::InstanceRecord &p_record);
 	uint32_t write_material(const MaterialKey &p_key, const GPUBatching::MaterialRecord &p_record);
+	// Writes a record whose key is already present in the frame slot. It is used
+	// when the material changed after its first write in the frame.
+	uint32_t write_material_forced(const MaterialKey &p_key, const GPUBatching::MaterialRecord &p_record);
 	uint32_t get_frame_material_index(const MaterialKey &p_key) const;
 	uint32_t write_indirect_command(const GPUBatching::IndirectIndexedCommand &p_command);
 	bool validate_indices(uint32_t p_instance_index, uint32_t p_material_index) const;

@@ -97,6 +97,14 @@ struct DirectPathFrameCounters {
 	uint32_t batch_indirect_submissions = 0;
 	uint32_t batch_degraded_submissions = 0;
 	uint32_t batch_command_range_errors = 0;
+	uint32_t scene_registered_instances = 0;
+	uint32_t scene_registered_records = 0;
+	uint32_t scene_drawn_records = 0;
+	uint32_t scene_group_count = 0;
+	uint32_t scene_registrations = 0;
+	uint32_t scene_overflows = 0;
+	uint32_t scene_cpu_frames = 0;
+	uint32_t scene_gate_reason = 255;
 	uint64_t pipeline_pre_draw_wait_usec = 0;
 	uint32_t active_pipeline_cache_size = 0;
 	uint32_t deferred_surfaces = 0;
@@ -213,8 +221,16 @@ public:
 			uint32_t p_indirect_submissions,
 			uint32_t p_degraded_submissions,
 			uint32_t p_command_range_errors);
-	void set_deferred_snapshot(
-			uint32_t p_deferred_surfaces,
+	void set_scene_snapshot(
+			uint32_t p_registered_instances,
+			uint32_t p_registered_records,
+			uint32_t p_drawn_records,
+			uint32_t p_group_count,
+			uint32_t p_registrations,
+			uint32_t p_overflows,
+			uint32_t p_cpu_frames,
+			uint32_t p_gate_reason);
+	void set_deferred_snapshot(			uint32_t p_deferred_surfaces,
 			uint32_t p_forward_pbr_surfaces,
 			uint32_t p_deferred_fallbacks,
 			uint32_t p_shadowed_lights,

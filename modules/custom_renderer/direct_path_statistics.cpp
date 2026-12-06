@@ -96,6 +96,14 @@ Dictionary DirectPathFrameCounters::to_dictionary() const {
 	result["batch_indirect_submissions"] = batch_indirect_submissions;
 	result["batch_degraded_submissions"] = batch_degraded_submissions;
 	result["batch_command_range_errors"] = batch_command_range_errors;
+	result["scene_registered_instances"] = scene_registered_instances;
+	result["scene_registered_records"] = scene_registered_records;
+	result["scene_drawn_records"] = scene_drawn_records;
+	result["scene_group_count"] = scene_group_count;
+	result["scene_registrations"] = scene_registrations;
+	result["scene_overflows"] = scene_overflows;
+	result["scene_cpu_frames"] = scene_cpu_frames;
+	result["scene_gate_reason"] = scene_gate_reason;
 	result["pipeline_pre_draw_wait_usec"] = pipeline_pre_draw_wait_usec;
 	result["active_pipeline_cache_size"] = active_pipeline_cache_size;
 	result["deferred_surfaces"] = deferred_surfaces;
@@ -318,6 +326,25 @@ void DirectPathStatistics::set_material_page_snapshot(
 	frame_counters.material_page_page_bytes = p_page_bytes;
 	frame_counters.material_page_duplicate_bytes = p_duplicate_bytes;
 	frame_counters.material_page_upload_usec = p_upload_usec;
+}
+
+void DirectPathStatistics::set_scene_snapshot(
+		uint32_t p_registered_instances,
+		uint32_t p_registered_records,
+		uint32_t p_drawn_records,
+		uint32_t p_group_count,
+		uint32_t p_registrations,
+		uint32_t p_overflows,
+		uint32_t p_cpu_frames,
+		uint32_t p_gate_reason) {
+	frame_counters.scene_registered_instances = p_registered_instances;
+	frame_counters.scene_registered_records = p_registered_records;
+	frame_counters.scene_drawn_records = p_drawn_records;
+	frame_counters.scene_group_count = p_group_count;
+	frame_counters.scene_registrations = p_registrations;
+	frame_counters.scene_overflows = p_overflows;
+	frame_counters.scene_cpu_frames = p_cpu_frames;
+	frame_counters.scene_gate_reason = p_gate_reason;
 }
 
 void DirectPathStatistics::set_batch_snapshot(

@@ -44,6 +44,16 @@ public:
 	static constexpr uint32_t INVALID_PAGE = UINT32_MAX;
 	static constexpr uint32_t VERTEX_STRIDE = GPUBatching::CANONICAL_VERTEX_STRIDE;
 	static constexpr uint32_t VERTEX_LAYOUT_VERSION = 2;
+	// Releases are published in a bounded window. A consumer that falls behind
+	// the window has to treat every cached range as released.
+	static constexpr uint32_t MAX_RECENT_RELEASES = 4096;
+
+	// One entry per range the pool released. A consumer that keeps state derived
+	// from a pooled range uses it to learn that the range is gone.
+	struct ReleasedRange {
+		uint64_t mesh_id = 0;
+		uint32_t surface = 0;
+	};
 
 	struct Allocation {
 		uint32_t page = INVALID_PAGE;
@@ -154,11 +164,22 @@ private:
 	HashMap<String, uint32_t> fallback_reasons;
 	Vector<RID> retired_index_arrays;
 	Vector<uint64_t> retired_index_array_frames;
+	Vector<ReleasedRange> recent_releases;
+	uint64_t release_serial = 0;
+	uint64_t recent_release_first_serial = 0;
 	uint32_t initial_vertex_page_bytes = 4 * 1024 * 1024;
 	uint32_t initial_index_page_bytes = 4 * 1024 * 1024;
 	uint32_t retention_frames = UINT32_MAX;
 	uint32_t max_conversion_jobs = 64;
+	// The completion budget keeps the frame time stable by trickling the
+	// conversions in. At startup the whole scene is queued, and the same budget
+	// stretches the warm-up over hundreds of frames. A wider budget for the first
+	// frames of a session costs a few milliseconds per frame and finishes the
+	// warm-up much sooner.
 	uint64_t conversion_completion_budget_usec = 500;
+	uint32_t warmup_frames = 240;
+	uint32_t warmup_max_conversion_jobs = 128;
+	uint64_t warmup_completion_budget_usec = 4000;
 	uint64_t vertex_byte_budget = GPUBatching::Budgets::GEOMETRY_VERTEX_BYTE_BUDGET;
 	uint64_t index_byte_budget = GPUBatching::Budgets::GEOMETRY_INDEX_BYTE_BUDGET;
 	uint64_t current_frame = 0;
@@ -174,6 +195,7 @@ private:
 			uint64_t p_source_bytes = 0, uint64_t p_destination_bytes = 0, bool p_generated_lod = false);
 	void _free_ready_retired_arrays();
 	void _mark_fallback(const String &p_reason);
+	void _publish_release(uint64_t p_mesh_id, uint32_t p_surface);
 	bool _enqueue_conversion(const SurfaceKey &p_key, RID p_mesh, uint64_t p_mesh_revision, uint32_t p_surface, uint64_t p_generation,
 			const RenderingServerTypes::SurfaceData &p_surface_data, uint32_t p_index_stride, bool p_synthesize_indices, String &r_reason);
 	bool _finalize_conversion(ConversionJob *p_job);
@@ -196,6 +218,11 @@ public:
 	RID get_allocation_index_array(const Allocation &p_allocation) const;
 	uint64_t get_canonical_vertex_format() const;
 	uint32_t get_max_conversion_jobs() const { return max_conversion_jobs; }
+	uint32_t get_page_count() const { return pages.size(); }
+	uint32_t get_retention_frames() const { return retention_frames; }
+	uint64_t get_release_serial() const { return release_serial; }
+	uint64_t get_recent_release_first_serial() const { return recent_release_first_serial; }
+	const Vector<ReleasedRange> &get_recent_releases() const { return recent_releases; }
 	Stats get_stats() const;
 	String get_fallback_summary() const;
 	Dictionary get_diagnostics() const;

@@ -34,6 +34,7 @@
 #include "servers/rendering/renderer_geometry_instance.h"
 
 #include "core/templates/hash_map.h"
+#include "core/templates/vector.h"
 
 #include <atomic>
 
@@ -59,6 +60,44 @@ class CustomGeometryInstance : public RenderGeometryInstanceBase {
 	bool projector = false;
 
 public:
+	enum SceneChange : uint32_t {
+		SCENE_CHANGE_TRANSFORM = 1u << 0,
+		SCENE_CHANGE_SKELETON = 1u << 1,
+		SCENE_CHANGE_MATERIAL_OVERRIDE = 1u << 2,
+		SCENE_CHANGE_MATERIAL_OVERLAY = 1u << 3,
+		SCENE_CHANGE_SURFACE_MATERIALS = 1u << 4,
+	};
+
+	// The registration is owned by the instance and describes the records the
+	// GPU scene table holds for it. The change mask cannot be replaced by
+	// `dirty`, because the shadow path clears `dirty` every frame.
+	struct SceneRegistration {
+		bool valid = false;
+		uint32_t first_record = UINT32_MAX;
+		uint32_t record_count = 0;
+		uint64_t mesh_id = 0;
+		uint64_t mesh_revision = 0;
+		// Value of the geometry pool release serial for this mesh when the
+		// registration was created. A later release invalidates the records.
+		uint64_t mesh_release_serial = 0;
+		// Epoch of the renderer when the registration was created. A release
+		// window overflow invalidates every registration at once.
+		uint64_t release_epoch = 0;
+		float force_alpha = 1.0f;
+		// Sum of the effective surface material RIDs at registration. A material
+		// replaced on the mesh itself does not notify the instance, so the scan
+		// compares this sum instead of a change flag.
+		uint64_t surface_material_sum = 0;
+		// One flag per surface of the mesh. A registration covers only the
+		// surfaces the GPU path can draw; the other surfaces of the same
+		// instance keep their draw items on every frame.
+		Vector<uint8_t> surface_covered;
+		// Groups the records of this registration occupy and how many records
+		// each of them holds. Releasing the registration subtracts these.
+		Vector<uint32_t> group_indices;
+		Vector<uint32_t> group_counts;
+	};
+
 	struct DeformationSnapshot {
 		uint64_t revision = 0;
 		uint64_t frame = 0;
@@ -72,6 +111,10 @@ public:
 	virtual void _mark_dirty() override;
 
 	virtual void set_transform(const Transform3D &p_transform, const AABB &p_aabb, const AABB &p_transformed_aabb) override;
+	virtual void set_skeleton(RID p_skeleton) override;
+	virtual void set_material_override(RID p_override) override;
+	virtual void set_material_overlay(RID p_overlay) override;
+	virtual void set_surface_materials(const Vector<RID> &p_materials) override;
 	virtual void set_pivot_data(float p_sorting_offset, bool p_use_aabb_center) override;
 	virtual void set_lod_bias(float p_lod_bias) override;
 	virtual void set_use_lightmap(RID p_lightmap_instance, const Rect2 &p_lightmap_uv_scale, int p_lightmap_slice_index) override;
@@ -97,6 +140,15 @@ public:
 	const Color *get_lightmap_capture_data() const { return lightmap_capture; }
 	bool uses_softshadow() const { return softshadow; }
 	bool uses_projector() const { return projector; }
+
+	uint32_t take_scene_change_mask();
+	void mark_scene_change(uint32_t p_flags) { scene_change_mask |= p_flags; }
+	SceneRegistration &get_scene_registration() { return scene_registration; }
+	const SceneRegistration &get_scene_registration() const { return scene_registration; }
+
+private:
+	uint32_t scene_change_mask = 0;
+	SceneRegistration scene_registration;
 };
 
 #endif // CUSTOM_GEOMETRY_INSTANCE_H

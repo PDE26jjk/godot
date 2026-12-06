@@ -39,12 +39,15 @@
 #include "custom_pipeline_cache.h"
 #include "custom_shading_strategy.h"
 #include "forward_material_compatibility.h"
+#include "gpu_scene_culling.h"
 
 class CustomGeometryInstance;
 class ClusterStatisticsReceiver;
+class SceneCountReceiver;
 
 class BaseColorShadingStrategy : public CustomShadingStrategy {
 	friend class ClusterStatisticsReceiver;
+	friend class SceneCountReceiver;
 
 	static constexpr uint32_t SAMPLER_CLASS_COUNT = 12;
 
@@ -294,6 +297,15 @@ class BaseColorShadingStrategy : public CustomShadingStrategy {
 	RID batch_shader;
 	RID forward_pbr_shader;
 	RID deferred_surface_shader;
+	// Variant of the deferred surface shader that reads the persistent scene
+	// record at gl_InstanceIndex.
+	RID scene_surface_shader;
+	RID scene_group_pipelines[GPUScene::CULL_CLASS_COUNT];
+	RD::FramebufferFormatID scene_group_pipeline_format = RD::INVALID_FORMAT_ID;
+	uint64_t scene_group_pipeline_vertex_format = 0;
+	RID scene_uniform_sets[GPUBatching::Budgets::FRAMES_IN_FLIGHT];
+	uint32_t scene_uniform_set_page_counts[GPUBatching::Budgets::FRAMES_IN_FLIGHT] = {};
+	RID scene_uniform_set_record_buffers[GPUBatching::Budgets::FRAMES_IN_FLIGHT];
 	RID deferred_lighting_shader;
 	RID deferred_dfg_shader;
 	RID deferred_dfg_pipeline;
@@ -336,6 +348,53 @@ class BaseColorShadingStrategy : public CustomShadingStrategy {
 	BatchingGPUStorage *gpu_storage = nullptr;
 	BatchingGeometryPool *geometry_pool = nullptr;
 	BatchingMaterialPagePool *material_page_pool = nullptr;
+	GPUSceneStore *scene_store = nullptr;
+	GPUSceneCulling *scene_culling = nullptr;
+	// One entry per material key a registration uses. The entry keeps the frame
+	// record so that it can be written again on later frames, including for
+	// instances that are not visible.
+	struct SceneMaterialEntry {
+		uint32_t material_index = BatchingGPUStorage::INVALID_RECORD_INDEX;
+		GPUBatching::MaterialRecord record;
+		uint32_t reference_count = 0;
+		uint32_t last_refreshed_frame = 0;
+	};
+	HashMap<BatchingGPUStorage::MaterialKey, SceneMaterialEntry, BatchingGPUStorage::MaterialKey> scene_materials;
+	// Reverse of the material index of an entry, used to release a reference from
+	// the records of an instance that is being dropped.
+	HashMap<uint32_t, BatchingGPUStorage::MaterialKey> scene_material_keys_by_index;
+	// Serial of the last geometry-pool release seen for a mesh. A registration
+	// keeps the value it was created with and is dropped when the mesh moved on.
+	HashMap<uint64_t, uint64_t> scene_mesh_release_serial;
+	Vector<GPUScene::VisibleInstance> scene_entries;
+	uint64_t scene_release_serial_seen = 0;
+	uint64_t scene_release_epoch = 0;
+	uint32_t scene_released_range_count = 0;
+	uint32_t scene_material_frame = 0;
+	Ref<SceneCountReceiver> scene_count_receiver;
+	bool scene_count_read_pending = false;
+	uint32_t scene_count_request_frame = 0;
+	uint32_t scene_drawn_records = 0;
+	uint32_t scene_cpu_frames = 0;
+	bool scene_statistics_enabled = false;
+	bool scene_selftest_enabled = false;
+	uint32_t scene_selftest_mismatches = 0;
+	// Expected commands per group of the frame whose counts are in flight.
+	Vector<uint32_t> scene_expected_counts;
+	bool scene_gpu_requested = false;
+	bool scene_gpu_active = false;
+	// Reason the gate selected the CPU path, or "active" when it did not.
+	const char *scene_gate_reason = "not evaluated";
+	// Stable code of scene_gate_reason for the statistics counters.
+	uint32_t scene_gate_reason_code = 255;
+	uint32_t scene_record_capacity = GPUSceneStore::DEFAULT_RECORD_CAPACITY;
+	uint64_t scene_working_set_bytes = 0;
+	uint64_t scene_working_set_budget = 64ULL * 1024ULL * 1024ULL;
+	uint32_t scene_registered_instances = 0;
+	uint32_t scene_registered_records = 0;
+	uint32_t scene_live_instances = 0;
+	uint32_t scene_overflow_count = 0;
+	bool scene_gate_diagnostic_printed = false;
 	ClusteredLightBuilder *clustered_light_builder = nullptr;
 	Vector<DrawItem> draw_items;
 	Vector<BatchGroup> batch_groups;
@@ -344,6 +403,7 @@ class BaseColorShadingStrategy : public CustomShadingStrategy {
 	uint64_t batch_shader_semantic_hash = 0;
 	uint64_t forward_pbr_shader_semantic_hash = 0;
 	uint64_t deferred_surface_shader_semantic_hash = 0;
+	uint64_t scene_surface_shader_semantic_hash = 0;
 	uint64_t deferred_lighting_shader_semantic_hash = 0;
 	uint32_t material_resolution_check_serial = 0;
 	uint32_t material_resolution_frame = 0;
@@ -353,6 +413,7 @@ class BaseColorShadingStrategy : public CustomShadingStrategy {
 	bool deferred_active = false;
 	bool force_single_indirect = false;
 	bool force_first_instance_unavailable = false;
+	bool force_multi_draw_indirect_unavailable = false;
 	bool force_order_split = false;
 	bool force_unclustered_lighting = false;
 	bool forward_pbr_enabled = true;
@@ -409,6 +470,7 @@ class BaseColorShadingStrategy : public CustomShadingStrategy {
 	void _initialize();
 	void _free_resources();
 	void _on_cluster_statistics_readback(const PackedByteArray &p_data);
+	void _on_scene_counts_readback(const PackedByteArray &p_data);
 	RID _get_texture_uniform_set(
 			RID p_texture,
 			uint32_t p_frame_slot);
@@ -427,6 +489,33 @@ class BaseColorShadingStrategy : public CustomShadingStrategy {
 			bool p_srgb, uint64_t *r_revision = nullptr,
 			bool *r_render_target = nullptr) const;
 	const MaterialResolution &_resolve_material(RID p_material);
+	GPUBatching::MaterialRecord _build_material_record(
+			const MaterialResolution &p_resolution, float p_alpha) const;
+	static uint32_t _scene_cull_class(RD::PolygonCullMode p_cull_mode);
+	bool _scene_gpu_gate();
+	// Drops the records whose material left the opaque paged path before the scan
+	// of the same frame, so the CPU path picks the surfaces up immediately.
+	void _withdraw_ineligible_scene_materials();
+	uint64_t _scene_working_set_bytes(uint32_t p_records, uint32_t p_groups) const;
+	void _consume_scene_releases();
+	RID _get_scene_uniform_set(uint32_t p_frame_slot);
+	bool _ensure_scene_pipelines(
+			RD::FramebufferFormatID p_framebuffer_format,
+			RD::VertexFormatID p_vertex_format,
+			uint64_t p_input_mask);
+	void _refresh_scene_materials();
+	void _rewrite_scene_material_index(uint32_t p_previous, uint32_t p_current);
+	bool _validate_scene_registration(
+			CustomGeometryInstance *p_instance, uint64_t p_mesh_revision);
+	void _release_scene_registration(CustomGeometryInstance *p_instance);
+	bool _register_scene_instance(
+			CustomGeometryInstance *p_instance,
+			uint64_t p_mesh_revision,
+			const Vector<uint8_t> &p_surface_covered,
+			const Vector<GPUScene::SceneRecord> &p_records,
+			const Vector<BatchingGPUStorage::MaterialKey> &p_keys,
+			const Vector<GPUBatching::MaterialRecord> &p_material_records,
+			uint32_t &r_first_record);
 	bool _material_textures_changed(RID p_material, const MaterialResolution &p_resolution) const;
 	void _set_material_texture_placement(GPUBatching::MaterialRecord &r_record,
 			uint32_t p_channel, const BatchingMaterialPagePool::Placement &p_placement) const;

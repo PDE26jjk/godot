@@ -88,6 +88,13 @@ BatchingGeometryPool::BatchingGeometryPool() {
 	index_byte_budget = read_budget_mib(
 			"CUSTOM_RENDERER_GEOMETRY_INDEX_BUDGET_MIB",
 			GPUBatching::Budgets::GEOMETRY_INDEX_BYTE_BUDGET);
+	const String warmup = OS::get_singleton()->get_environment(
+			"CUSTOM_RENDERER_GEOMETRY_WARMUP");
+	if (warmup.is_valid_int()) {
+		// Zero disables the wider warm-up budget.
+		const int value = MAX(warmup.to_int(), 0);
+		warmup_frames = uint32_t(value);
+	}
 }
 
 BatchingGeometryPool::~BatchingGeometryPool() {
@@ -133,6 +140,7 @@ void BatchingGeometryPool::end_frame() {
 	for (const SurfaceKey &key : expired) {
 		HashMap<SurfaceKey, Entry, SurfaceKey>::Iterator entry = entries.find(key);
 		if (entry != entries.end()) {
+			_publish_release(key.mesh_id, key.surface_index);
 			_release_range(entry->value.allocation, current_frame + GPUBatching::Budgets::FRAMES_IN_FLIGHT, entry->value.index_array, true,
 					entry->value.source_bytes, entry->value.destination_bytes, entry->value.generated_lod);
 			entries.remove(entry);
@@ -390,7 +398,9 @@ bool BatchingGeometryPool::_enqueue_conversion(
 		uint32_t p_index_stride,
 		bool p_synthesize_indices,
 		String &r_reason) {
-	if (conversion_jobs.size() >= max_conversion_jobs) {
+	if (conversion_jobs.size() >= (current_frame < warmup_frames
+					? warmup_max_conversion_jobs
+					: max_conversion_jobs)) {
 		r_reason = "geometry_pending";
 		return false;
 	}
@@ -529,6 +539,9 @@ void BatchingGeometryPool::_poll_completed_conversions() {
 	}
 
 	const uint64_t completion_start = OS::get_singleton()->get_ticks_usec();
+	const uint64_t completion_budget = current_frame < warmup_frames
+			? warmup_completion_budget_usec
+			: conversion_completion_budget_usec;
 	for (const SurfaceKey &key : completed_jobs) {
 		HashMap<SurfaceKey, ConversionJob *, SurfaceKey>::Iterator job_entry = conversion_jobs.find(key);
 		if (job_entry == conversion_jobs.end()) {
@@ -539,7 +552,7 @@ void BatchingGeometryPool::_poll_completed_conversions() {
 		_finalize_conversion(job);
 		conversion_jobs.remove(job_entry);
 		memdelete(job);
-		if (OS::get_singleton()->get_ticks_usec() - completion_start >= conversion_completion_budget_usec) {
+		if (OS::get_singleton()->get_ticks_usec() - completion_start >= completion_budget) {
 			break;
 		}
 	}
@@ -672,6 +685,26 @@ void BatchingGeometryPool::_release_range(
 	stats.invalidated_ranges++;
 }
 
+void BatchingGeometryPool::_publish_release(uint64_t p_mesh_id, uint32_t p_surface) {
+	ReleasedRange released;
+	released.mesh_id = p_mesh_id;
+	released.surface = p_surface;
+	recent_releases.push_back(released);
+	release_serial++;
+	if (recent_releases.size() > int(MAX_RECENT_RELEASES)) {
+		// Drop the oldest half in one move so that a consumer which lags behind
+		// notices the gap instead of reading a corrupt window.
+		const int drop = int(MAX_RECENT_RELEASES) / 2;
+		Vector<ReleasedRange> kept;
+		kept.resize(recent_releases.size() - drop);
+		for (int index = drop; index < recent_releases.size(); index++) {
+			kept.write[index - drop] = recent_releases[index];
+		}
+		recent_releases = kept;
+		recent_release_first_serial += uint64_t(drop);
+	}
+}
+
 void BatchingGeometryPool::invalidate_surface(RID p_mesh, uint32_t p_surface) {
 	Vector<SurfaceKey> keys;
 	for (const KeyValue<SurfaceKey, Entry> &entry : entries) {
@@ -682,6 +715,7 @@ void BatchingGeometryPool::invalidate_surface(RID p_mesh, uint32_t p_surface) {
 	for (const SurfaceKey &key : keys) {
 		HashMap<SurfaceKey, Entry, SurfaceKey>::Iterator entry = entries.find(key);
 		if (entry != entries.end()) {
+			_publish_release(key.mesh_id, key.surface_index);
 			_release_range(entry->value.allocation, current_frame + GPUBatching::Budgets::FRAMES_IN_FLIGHT, entry->value.index_array, true,
 					entry->value.source_bytes, entry->value.destination_bytes, entry->value.generated_lod);
 			entries.remove(entry);
@@ -762,6 +796,9 @@ void BatchingGeometryPool::release() {
 	fallback_reasons.clear();
 	retired_index_arrays.clear();
 	retired_index_array_frames.clear();
+	recent_releases.clear();
+	release_serial = 0;
+	recent_release_first_serial = 0;
 	stats = Stats();
 	canonical_vertex_format = UINT64_MAX;
 }
@@ -1033,6 +1070,7 @@ bool BatchingGeometryPool::run_self_test(String &r_error) {
 	Vector<uint8_t> vertex_update;
 	vertex_update.resize(positions.size() * sizeof(Vector3));
 	memcpy(vertex_update.ptrw(), positions.ptr(), vertex_update.size());
+	const uint64_t release_serial_before = pool.get_release_serial();
 	rendering_server->mesh_surface_update_vertex_region(synthetic_mesh, 0, 0, vertex_update);
 	Allocation updated_geometry;
 	if (pool.ensure_surface(synthetic_mesh, 0, updated_geometry, reason) || reason != "geometry_pending") {
@@ -1046,6 +1084,24 @@ bool BatchingGeometryPool::run_self_test(String &r_error) {
 			(updated_geometry.page == first_use.page &&
 					updated_geometry.range.first_index == first_use.range.first_index)) {
 		r_error = "Surface generation change did not invalidate the cached geometry range.";
+		rendering_server->free_rid(synthetic_mesh);
+		pool.release();
+		return false;
+	}
+	// The release has to be published for a consumer that caches the range, and
+	// the mesh revision has not changed in this case.
+	const uint64_t release_serial_after = pool.get_release_serial();
+	const Vector<ReleasedRange> &published_releases = pool.get_recent_releases();
+	if (release_serial_after <= release_serial_before ||
+			published_releases.is_empty()) {
+		r_error = "A released geometry range was not published.";
+		rendering_server->free_rid(synthetic_mesh);
+		pool.release();
+		return false;
+	}
+	const ReleasedRange &last_release = published_releases[published_releases.size() - 1];
+	if (last_release.mesh_id != synthetic_mesh.get_id() || last_release.surface != 0) {
+		r_error = "A released geometry range named the wrong mesh or surface.";
 		rendering_server->free_rid(synthetic_mesh);
 		pool.release();
 		return false;

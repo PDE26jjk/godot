@@ -57,6 +57,15 @@ class RenderBaseColor : public RendererSceneRenderRD {
 
 	CustomShadingStrategy *shading_strategy = nullptr;
 	CustomShadowRenderer *shadow_renderer = nullptr;
+	// While the geometry pool still converts the scene, the caster set changes on
+	// every frame, so the shadow views cannot reuse anything and recording them
+	// dominates the frame. The warm-up throttles that update instead: the atlas
+	// and the matrices of the previous frame stay in place, which is consistent
+	// but a few frames behind. The throttle ends with the conversions.
+	uint32_t shadow_warmup_throttle = 4;
+	uint32_t shadow_warmup_frames = 240;
+	uint32_t shadow_warmup_frame = 0;
+	bool shadow_rendered_once = false;
 	RendererSceneRenderImplementation::SceneShaderForwardClustered *forward_material_scene_shader = nullptr;
 	ForwardSceneMaterialPass *forward_material_compatibility_pass = nullptr;
 	HashSet<StringName> reported_unsupported;

@@ -72,6 +72,9 @@ public:
 		float range = 0.0f;
 		uint32_t caster_mask = UINT32_MAX;
 		const PagedArray<RenderGeometryInstance *> *cpu_instances = nullptr;
+		// Set instead of cpu_instances while the scene cull hands the candidates
+		// over directly instead of filling the per-pass array.
+		const Vector<RenderGeometryInstance *> *handoff_instances = nullptr;
 		const Vector<RenderGeometryInstance *> *scene_instances = nullptr;
 		uint32_t candidate_count = 0;
 		RID gpu_compact_indices;

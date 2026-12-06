@@ -30,6 +30,8 @@
 
 #include "custom_geometry_instance.h"
 
+#include "gpu_scene_culling.h"
+
 std::atomic<uint64_t> CustomGeometryInstance::next_instance_id = { 1 };
 std::atomic<uint64_t> CustomGeometryInstance::global_revision = { 1 };
 
@@ -39,6 +41,18 @@ CustomGeometryInstance::CustomGeometryInstance() {
 }
 
 CustomGeometryInstance::~CustomGeometryInstance() {
+	if (scene_registration.valid && GPUScene::active_store &&
+			GPUScene::active_culling) {
+		for (uint32_t position = 0;
+				position < uint32_t(scene_registration.group_indices.size());
+				position++) {
+			GPUScene::active_culling->remove_group_records(
+					scene_registration.group_indices[position],
+					scene_registration.group_counts[position]);
+		}
+		GPUScene::active_store->free_records(
+				scene_registration.first_record, scene_registration.record_count);
+	}
 	global_revision.fetch_add(1, std::memory_order_release);
 	memdelete(data);
 }
@@ -49,9 +63,36 @@ void CustomGeometryInstance::_mark_dirty() {
 	global_revision.fetch_add(1, std::memory_order_release);
 }
 
+uint32_t CustomGeometryInstance::take_scene_change_mask() {
+	const uint32_t mask = scene_change_mask;
+	scene_change_mask = 0;
+	return mask;
+}
+
 void CustomGeometryInstance::set_transform(const Transform3D &p_transform, const AABB &p_aabb, const AABB &p_transformed_aabb) {
 	RenderGeometryInstanceBase::set_transform(p_transform, p_aabb, p_transformed_aabb);
+	mark_scene_change(SCENE_CHANGE_TRANSFORM);
 	_mark_dirty();
+}
+
+void CustomGeometryInstance::set_skeleton(RID p_skeleton) {
+	RenderGeometryInstanceBase::set_skeleton(p_skeleton);
+	mark_scene_change(SCENE_CHANGE_SKELETON);
+}
+
+void CustomGeometryInstance::set_material_override(RID p_override) {
+	RenderGeometryInstanceBase::set_material_override(p_override);
+	mark_scene_change(SCENE_CHANGE_MATERIAL_OVERRIDE);
+}
+
+void CustomGeometryInstance::set_material_overlay(RID p_overlay) {
+	RenderGeometryInstanceBase::set_material_overlay(p_overlay);
+	mark_scene_change(SCENE_CHANGE_MATERIAL_OVERLAY);
+}
+
+void CustomGeometryInstance::set_surface_materials(const Vector<RID> &p_materials) {
+	RenderGeometryInstanceBase::set_surface_materials(p_materials);
+	mark_scene_change(SCENE_CHANGE_SURFACE_MATERIALS);
 }
 
 void CustomGeometryInstance::set_pivot_data(float p_sorting_offset, bool p_use_aabb_center) {

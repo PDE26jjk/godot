@@ -24,6 +24,10 @@ The engine creates `RenderBaseColor` through a factory registered by this module
 - Exposes named custom-renderer stages in the editor Visual Profiler.
 - Batches compatible static opaque surfaces by pipeline through indexed
   indirect commands.
+- Registers the static opaque surfaces of the main camera once and draws them
+  with commands that a compute pass writes, so the main-camera path no longer
+  processes every eligible surface on the CPU each frame; the surfaces the GPU
+  path cannot draw keep their per-frame draw items.
 - Converts newly visible static geometry on worker threads while rendering the
   source surfaces through the direct path.
 - Keeps transient transforms and material values in frame-ring storage buffers.
@@ -116,6 +120,8 @@ identify Forward+.
   Bistro measurements.
 - `docs/batching_material_pages.md`: texture compatibility, page budgets and
   fallback behavior.
+- `docs/gpu-driven-scene-culling.md`: scene records, the compute command pass,
+  the gate, the budgets, the switches and the measurements.
 - `docs/benchmarks/batching_performance.json`: direct and batched three-process
   performance results.
 - `docs/benchmarks/batching_image_comparison.json`: fixed-scene, animation and

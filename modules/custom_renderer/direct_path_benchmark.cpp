@@ -154,6 +154,14 @@ const char *const COUNTER_KEYS[] = {
 	"batch_indirect_submissions",
 	"batch_degraded_submissions",
 	"batch_command_range_errors",
+	"scene_registered_instances",
+	"scene_registered_records",
+	"scene_drawn_records",
+	"scene_group_count",
+	"scene_registrations",
+	"scene_overflows",
+	"scene_cpu_frames",
+	"scene_gate_reason",
 };
 
 bool _get_environment_int(const char *p_name, int &r_value, String &r_error) {

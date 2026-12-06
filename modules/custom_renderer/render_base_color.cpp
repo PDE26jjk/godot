@@ -469,6 +469,17 @@ void RenderBaseColor::RenderBufferDataCustom::free_data() {
 }
 
 RenderBaseColor::RenderBaseColor() {
+	const String warmup_throttle = OS::get_singleton()->get_environment(
+			"CUSTOM_RENDERER_SHADOW_WARMUP_THROTTLE");
+	if (warmup_throttle.is_valid_int()) {
+		// One or zero keeps the shadow update on every frame.
+		shadow_warmup_throttle = uint32_t(CLAMP(warmup_throttle.to_int(), 0, 32));
+	}
+	const String warmup_window = OS::get_singleton()->get_environment(
+			"CUSTOM_RENDERER_SHADOW_WARMUP_FRAMES");
+	if (warmup_window.is_valid_int()) {
+		shadow_warmup_frames = uint32_t(MAX(warmup_window.to_int(), 0));
+	}
 	forward_material_scene_shader = memnew(SceneShaderForwardClustered);
 	forward_material_scene_shader->init(
 			SceneShaderForwardClustered::build_default_defines(
@@ -638,8 +649,20 @@ void RenderBaseColor::_render_scene(RenderDataRD *p_render_data, const Color &p_
 	}
 
 	CUSTOM_RENDERER_PROFILE_STAGE("Shadow Render");
-	if (OS::get_singleton()->get_environment(
-				"CUSTOM_RENDERER_DISABLE_SHADOWS") != "1") {
+	const bool shadows_disabled = OS::get_singleton()->get_environment(
+			"CUSTOM_RENDERER_DISABLE_SHADOWS") == "1";
+	bool update_shadows = !shadows_disabled;
+	if (update_shadows && shadow_warmup_throttle > 1 && shadow_rendered_once &&
+			shadow_warmup_frame < shadow_warmup_frames) {
+		const BatchingGeometryPool *warmup_pool = shading_strategy->get_geometry_pool();
+		const bool converting = warmup_pool &&
+				warmup_pool->get_stats().pending_conversions > 0;
+		if (converting) {
+			update_shadows = (shadow_warmup_frame % shadow_warmup_throttle) == 0;
+		}
+	}
+	shadow_warmup_frame++;
+	if (update_shadows) {
 		if (!shadow_renderer) {
 			shadow_renderer = memnew(CustomShadowRenderer);
 		}
@@ -648,6 +671,9 @@ void RenderBaseColor::_render_scene(RenderDataRD *p_render_data, const Color &p_
 				get_scene_pass(),
 				copy_effects,
 				shading_strategy->get_geometry_pool());
+		shadow_rendered_once = true;
+	}
+	if (!shadows_disabled) {
 		const CustomShadowRenderer::Stats shadow_stats =
 				shadow_renderer->get_stats();
 		DirectPathStatistics::get_singleton().set_shadow_snapshot(

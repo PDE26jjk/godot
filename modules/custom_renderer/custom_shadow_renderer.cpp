@@ -1421,8 +1421,19 @@ bool CustomShadowRenderer::_build_view(
 	r_view.handoff.light = p_shadow_data.light;
 	r_view.handoff.pass = p_shadow_data.pass;
 	r_view.handoff.scene_pass = p_scene_pass;
-	r_view.handoff.cpu_instances = &p_shadow_data.instances;
-	r_view.handoff.candidate_count = p_shadow_data.instances.size();
+	// The handoff list is authoritative exactly while the scene cull fills it
+	// instead of the per-pass array, so the two switch together.
+	const Vector<RenderGeometryInstance *> *handoff_candidates =
+			RendererSceneRenderShadowHandoff::are_scene_candidates_required()
+			? RendererSceneRenderShadowHandoff::get_candidate_instances()
+			: nullptr;
+	if (handoff_candidates != nullptr) {
+		r_view.handoff.handoff_instances = handoff_candidates;
+		r_view.handoff.candidate_count = handoff_candidates->size();
+	} else {
+		r_view.handoff.cpu_instances = &p_shadow_data.instances;
+		r_view.handoff.candidate_count = p_shadow_data.instances.size();
+	}
 	r_view.handoff.caster_mask =
 			light_storage->light_get_shadow_caster_mask(base_light);
 	r_view.reverse_cull = light_storage->light_get_reverse_cull_face_mode(base_light);
@@ -2751,8 +2762,21 @@ void CustomShadowRenderer::render(
 			}
 			allow_gpu_candidates = previous_allow_gpu_candidates;
 		} else {
+			const Vector<RenderGeometryInstance *> *handoff_instances =
+					view.handoff.handoff_instances;
 			const PagedArray<RenderGeometryInstance *> *cpu_instances =
 					view.handoff.cpu_instances;
+			if (handoff_instances != nullptr) {
+				for (uint32_t instance_index = 0;
+						instance_index < uint32_t(handoff_instances->size());
+						instance_index++) {
+					CustomGeometryInstance *instance =
+							static_cast<CustomGeometryInstance *>(
+									(*handoff_instances)[instance_index]);
+					_append_surface_draws(
+							instance, view, p_geometry_pool, draws);
+				}
+			}
 			for (uint32_t instance_index = 0;
 					cpu_instances &&
 					instance_index < uint32_t(cpu_instances->size());

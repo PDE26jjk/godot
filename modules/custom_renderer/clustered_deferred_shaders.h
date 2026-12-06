@@ -53,6 +53,31 @@ layout(set = 0, binding = 0) uniform CameraData {
 	mat4 view_projection;
 } camera_data;
 
+// GPU_SCENE_RECORDS selects the variant that the GPU scene path draws with. It
+// reads the persistent record of binding 17 at gl_InstanceIndex instead of the
+// per-frame instance record that the push constant addresses.
+#ifdef GPU_SCENE_RECORDS
+
+struct SceneRecord {
+	vec4 transform_0;
+	vec4 transform_1;
+	vec4 transform_2;
+	uint first_index;
+	uint index_count;
+	uint vertex_offset;
+	uint vertex_count;
+	uint geometry_page;
+	uint cull_class;
+	uint material_index;
+	uint padding;
+};
+
+layout(set = 0, binding = 17, std430) readonly buffer SceneRecords {
+	SceneRecord records[];
+} scene_records;
+
+#else
+
 struct InstanceData {
 	vec4 transform_0;
 	vec4 transform_1;
@@ -71,8 +96,14 @@ layout(push_constant, std430) uniform DrawIndex {
 	uint instance_index;
 } draw_index;
 
+#endif
+
 void main() {
+#ifdef GPU_SCENE_RECORDS
+	SceneRecord instance = scene_records.records[gl_InstanceIndex];
+#else
 	InstanceData instance = instances.records[draw_index.instance_index];
+#endif
 	mat4 model = transpose(mat4(
 			instance.transform_0,
 			instance.transform_1,

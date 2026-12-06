@@ -45,6 +45,15 @@
 #endif
 
 static thread_local Vector<RenderGeometryInstance *> scene_shadow_candidates;
+
+// Measurement hook: restores the per-pass copy so the benchmark can compare the
+// two behaviours on the same scene and binary.
+static bool scene_shadow_copy_forced() {
+	static const bool forced =
+			OS::get_singleton()->get_environment(
+					"CUSTOM_RENDERER_SCENE_SHADOW_COPY") == "1";
+	return forced;
+}
 static thread_local HashSet<RenderGeometryInstance *> scene_shadow_candidate_set;
 static thread_local bool scene_shadow_material_animated = false;
 
@@ -2415,6 +2424,13 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 			RendererSceneRenderShadowHandoff::are_scene_candidates_required();
 	auto fill_shadow_instances =
 			[&](RendererSceneRender::RenderShadowData &r_shadow_data) {
+				if (use_scene_shadow_candidates && !scene_shadow_copy_forced()) {
+					// The shadow passes read the candidate list through the
+					// handoff, so the per-pass copy would only duplicate it once
+					// per pass without being read.
+					animated_material_found = scene_shadow_material_animated;
+					return;
+				}
 				if (use_scene_shadow_candidates) {
 					for (RenderGeometryInstance *geometry_instance :
 							scene_shadow_candidates) {
@@ -2471,7 +2487,9 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 				}
 				for (int i = 0; i < 2; i++) {
 					//using this one ensures that raster deferred will have it
-					RENDER_TIMESTAMP("Cull OmniLight3D Shadow Paraboloid, Half " + itos(i));
+					if (!use_scene_shadow_candidates) {
+						RENDER_TIMESTAMP("Cull OmniLight3D Shadow Paraboloid, Half " + itos(i));
+					}
 
 					real_t radius = RSG::light_storage->light_get_param(p_instance->base, RSE::LIGHT_PARAM_RANGE);
 
@@ -2508,7 +2526,9 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 
 					RendererSceneRender::RenderShadowData &shadow_data = render_shadow_data[max_shadows_used++];
 
-					RENDER_TIMESTAMP("CR: Shadow Caster Filter");
+					if (!use_scene_shadow_candidates) {
+						RENDER_TIMESTAMP("CR: Shadow Caster Filter");
+					}
 					fill_shadow_instances(shadow_data);
 
 					RSG::mesh_storage->update_mesh_instances();
@@ -2529,7 +2549,9 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 				cm.set_perspective(90, 1, z_near, radius);
 
 				for (int i = 0; i < 6; i++) {
-					RENDER_TIMESTAMP("Cull OmniLight3D Shadow Cube, Side " + itos(i));
+					if (!use_scene_shadow_candidates) {
+						RENDER_TIMESTAMP("Cull OmniLight3D Shadow Cube, Side " + itos(i));
+					}
 					//using this one ensures that raster deferred will have it
 
 					static const Vector3 view_normals[6] = {
@@ -2576,7 +2598,9 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 
 					RendererSceneRender::RenderShadowData &shadow_data = render_shadow_data[max_shadows_used++];
 
-					RENDER_TIMESTAMP("CR: Shadow Caster Filter");
+					if (!use_scene_shadow_candidates) {
+						RENDER_TIMESTAMP("CR: Shadow Caster Filter");
+					}
 					fill_shadow_instances(shadow_data);
 
 					RSG::mesh_storage->update_mesh_instances();
@@ -2592,7 +2616,9 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 
 		} break;
 		case RSE::LIGHT_SPOT: {
-			RENDER_TIMESTAMP("Cull SpotLight3D Shadow");
+			if (!use_scene_shadow_candidates) {
+				RENDER_TIMESTAMP("Cull SpotLight3D Shadow");
+			}
 
 			if (max_shadows_used + 1 > MAX_UPDATE_SHADOWS) {
 				return true;
@@ -2630,7 +2656,9 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 
 			RendererSceneRender::RenderShadowData &shadow_data = render_shadow_data[max_shadows_used++];
 
-			RENDER_TIMESTAMP("CR: Shadow Caster Filter");
+			if (!use_scene_shadow_candidates) {
+				RENDER_TIMESTAMP("CR: Shadow Caster Filter");
+			}
 			fill_shadow_instances(shadow_data);
 
 			RSG::mesh_storage->update_mesh_instances();
@@ -2644,7 +2672,9 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 			if (max_shadows_used + 1 > MAX_UPDATE_SHADOWS) {
 				return true;
 			}
-			RENDER_TIMESTAMP("Cull AreaLight3D Shadow Paraboloid");
+			if (!use_scene_shadow_candidates) {
+				RENDER_TIMESTAMP("Cull AreaLight3D Shadow Paraboloid");
+			}
 
 			real_t radius = RSG::light_storage->light_get_param(p_instance->base, RSE::LIGHT_PARAM_RANGE);
 			Vector2 half_size = RSG::light_storage->light_area_get_size(p_instance->base) / 2.0;
@@ -2682,7 +2712,9 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 
 			RendererSceneRender::RenderShadowData &shadow_data = render_shadow_data[max_shadows_used++];
 
-			RENDER_TIMESTAMP("CR: Shadow Caster Filter");
+			if (!use_scene_shadow_candidates) {
+				RENDER_TIMESTAMP("CR: Shadow Caster Filter");
+			}
 			fill_shadow_instances(shadow_data);
 
 			RSG::mesh_storage->update_mesh_instances();
@@ -3592,6 +3624,15 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 		}
 
 		// Positional Shadows
+		// When the custom renderer takes the candidates through the handoff it
+		// also owns the per-light and per-pass rows, so one row brackets the whole
+		// loop instead of one row per light.
+		const bool collapse_shadow_rows =
+				RendererSceneRenderShadowHandoff::are_scene_candidates_required() &&
+				!scene_shadow_copy_forced();
+		if (collapse_shadow_rows) {
+			RENDER_TIMESTAMP("> Render Light3D");
+		}
 		for (uint32_t i = 0; i < (uint32_t)scene_cull_result.lights.size(); i++) {
 			Instance *ins = scene_cull_result.lights[i];
 
@@ -3735,16 +3776,23 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 
 			if (redraw && max_shadows_used < MAX_UPDATE_SHADOWS) {
 				//must redraw!
-				RENDER_TIMESTAMP("> Render Light3D " + itos(i));
+				if (!collapse_shadow_rows) {
+					RENDER_TIMESTAMP("> Render Light3D " + itos(i));
+				}
 				if (_light_instance_update_shadow(ins, p_camera_data->main_transform, p_camera_data->main_projection, p_camera_data->is_orthogonal, p_camera_data->vaspect, p_shadow_atlas, scenario, p_screen_mesh_lod_threshold, p_visible_layers)) {
 					light->make_shadow_dirty();
 				}
-				RENDER_TIMESTAMP("< Render Light3D " + itos(i));
+				if (!collapse_shadow_rows) {
+					RENDER_TIMESTAMP("< Render Light3D " + itos(i));
+				}
 			} else {
 				if (redraw) {
 					light->make_shadow_dirty();
 				}
 			}
+		}
+		if (collapse_shadow_rows) {
+			RENDER_TIMESTAMP("< Render Light3D");
 		}
 	}
 
