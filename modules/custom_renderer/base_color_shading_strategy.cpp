@@ -1430,6 +1430,7 @@ void BaseColorShadingStrategy::_withdraw_ineligible_scene_materials() {
 	if (scene_materials.is_empty() || !scene_store) {
 		return;
 	}
+	scene_material_withdrawals = 0;
 	for (KeyValue<BatchingGPUStorage::MaterialKey, SceneMaterialEntry> &iteration :
 			scene_materials) {
 		SceneMaterialEntry &material_entry = iteration.value;
@@ -1449,6 +1450,7 @@ void BaseColorShadingStrategy::_withdraw_ineligible_scene_materials() {
 		scene_material_keys_by_index.erase(material_entry.material_index);
 		material_entry.material_index = BatchingGPUStorage::INVALID_RECORD_INDEX;
 		material_entry.record = GPUBatching::MaterialRecord();
+		scene_material_withdrawals++;
 	}
 }
 
@@ -1571,7 +1573,8 @@ void BaseColorShadingStrategy::_release_scene_registration(
 }
 
 bool BaseColorShadingStrategy::_validate_scene_registration(
-		CustomGeometryInstance *p_instance, uint64_t p_mesh_revision) {
+		CustomGeometryInstance *p_instance, uint64_t p_mesh_revision,
+		const RID *p_mesh_materials, uint32_t p_surface_count) {
 	CustomGeometryInstance::SceneRegistration &registration =
 			p_instance->get_scene_registration();
 	if (!registration.valid || !p_instance->data) {
@@ -1602,32 +1605,32 @@ bool BaseColorShadingStrategy::_validate_scene_registration(
 	}
 	// A material that left the opaque paged path drops its index from the set
 	// before the scan, so the records of this registration no longer own one.
-	if (!scene_store) {
-		return false;
-	}
-	for (uint32_t offset = 0; offset < registration.record_count; offset++) {
-		const GPUScene::SceneRecord *existing =
-				scene_store->get_record(registration.first_record + offset);
-		if (!existing ||
-				!scene_material_keys_by_index.has(existing->material_index)) {
+	// The check only runs in a frame that withdrew something: otherwise the set
+	// is the one the records were built against.
+	if (scene_material_withdrawals > 0) {
+		if (!scene_store) {
 			return false;
+		}
+		for (uint32_t offset = 0; offset < registration.record_count; offset++) {
+			const GPUScene::SceneRecord *existing =
+					scene_store->get_record(registration.first_record + offset);
+			if (!existing ||
+					!scene_material_keys_by_index.has(existing->material_index)) {
+				return false;
+			}
 		}
 	}
 	// mesh_surface_set_material() does not notify the instance, so compare the
-	// material sum of the covered surfaces against the one at registration.
-	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
-	if (!mesh_storage) {
-		return false;
-	}
-	const RID registered_mesh = p_instance->data->base;
+	// material sum of the covered surfaces against the one at registration. The
+	// array comes from the scan, so this costs one loop and no engine call.
+	const uint32_t covered_surfaces =
+			MIN(uint32_t(registration.surface_covered.size()), p_surface_count);
 	uint64_t surface_material_sum = 0;
-	for (uint32_t surface = 0;
-			surface < uint32_t(registration.surface_covered.size()); surface++) {
+	for (uint32_t surface = 0; surface < covered_surfaces; surface++) {
 		if (!registration.surface_covered[surface]) {
 			continue;
 		}
-		surface_material_sum +=
-				mesh_storage->mesh_surface_get_material(registered_mesh, surface).get_id();
+		surface_material_sum += p_mesh_materials[surface].get_id();
 	}
 	if (surface_material_sum != registration.surface_material_sum) {
 		return false;
@@ -3102,6 +3105,9 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 	Vector<RID> batching_spike_meshes;
 	Vector<BatchingFeasibilitySpike::SurfaceObservation> batching_spike_observations;
 	HashSet<RID> batching_spike_mesh_set;
+	// A profile stage is timed from its own marker to the next one, so every
+	// marker names the segment that starts at it.
+	CUSTOM_RENDERER_PROFILE_STAGE("Collect: Instance Loop");
 	for (uint32_t instance_index = 0; instance_index < p_render_data->instances->size(); instance_index++) {
 		RenderGeometryInstance *base_instance = (*p_render_data->instances)[instance_index];
 		CustomGeometryInstance *instance = static_cast<CustomGeometryInstance *>(base_instance);
@@ -3161,7 +3167,8 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 				!editor_overlay && !multimesh.is_valid();
 		const CustomGeometryInstance::SceneRegistration *scene_registration = nullptr;
 		if (scene_registerable) {
-			if (_validate_scene_registration(instance, mesh_structure_revision)) {
+			if (_validate_scene_registration(instance, mesh_structure_revision,
+					mesh_materials, surface_count)) {
 				const CustomGeometryInstance::SceneRegistration &registration =
 						instance->get_scene_registration();
 				GPUScene::VisibleInstance entry;
@@ -3724,7 +3731,9 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 	// The material set is refreshed after the collect stage, and the record
 	// upload happens after it because a refresh can rewrite a record.
 	if (scene_gpu_active) {
+		CUSTOM_RENDERER_PROFILE_STAGE("Collect: Material Refresh");
 		_refresh_scene_materials();
+		CUSTOM_RENDERER_PROFILE_STAGE("Collect: Scene Commit");
 		if (!scene_store->commit()) {
 			scene_gpu_active = false;
 		}
@@ -3810,6 +3819,7 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 		}
 	}
 
+	CUSTOM_RENDERER_PROFILE_STAGE("Collect: Geometry Pool End");
 	geometry_pool->end_frame();
 	_publish_geometry_statistics();
 	const BatchingGeometryPool::Stats geometry_stats = geometry_pool->get_stats();

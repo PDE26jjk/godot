@@ -137,8 +137,8 @@ MSAA off (deferred needs MSAA off), one run per path.
 | Counter | Value |
 |---|---:|
 | Registered instances | 882 |
-| Registered records | 1,439 |
-| Drawn records | 1,439 |
+| Registered records | 1,443 |
+| Drawn records | 1,443 |
 | Group count | 18 |
 | Draw items | 586 |
 | Re-registrations per steady frame | 0 |

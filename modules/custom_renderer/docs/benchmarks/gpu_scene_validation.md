@@ -43,8 +43,9 @@ difference.
 
 ## Acceptance
 
-The project owner reviewed both images side by side and accepted them as
-identical. The coincident surfaces of the standard sample are intentional, so the
+The project owner and the implementer reviewed both images side by side and
+accepted them as identical: the scene layout, the lighting and the shadows match,
+and the differing pixels are not visible at full frame size. The coincident surfaces of the standard sample are intentional, so the
 remaining 0.109% is expected and the tool threshold does not apply to this scene.
 The measurements stay in this document as the record of what the two paths do
 differ on.

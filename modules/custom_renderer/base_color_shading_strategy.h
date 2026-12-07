@@ -387,6 +387,9 @@ class BaseColorShadingStrategy : public CustomShadingStrategy {
 	const char *scene_gate_reason = "not evaluated";
 	// Stable code of scene_gate_reason for the statistics counters.
 	uint32_t scene_gate_reason_code = 255;
+	// Materials withdrawn on the current frame. The index ownership check only
+	// runs when this is non zero, which keeps the scan at constant cost.
+	uint32_t scene_material_withdrawals = 0;
 	uint32_t scene_record_capacity = GPUSceneStore::DEFAULT_RECORD_CAPACITY;
 	uint64_t scene_working_set_bytes = 0;
 	uint64_t scene_working_set_budget = 64ULL * 1024ULL * 1024ULL;
@@ -506,7 +509,8 @@ class BaseColorShadingStrategy : public CustomShadingStrategy {
 	void _refresh_scene_materials();
 	void _rewrite_scene_material_index(uint32_t p_previous, uint32_t p_current);
 	bool _validate_scene_registration(
-			CustomGeometryInstance *p_instance, uint64_t p_mesh_revision);
+			CustomGeometryInstance *p_instance, uint64_t p_mesh_revision,
+			const RID *p_mesh_materials, uint32_t p_surface_count);
 	void _release_scene_registration(CustomGeometryInstance *p_instance);
 	bool _register_scene_instance(
 			CustomGeometryInstance *p_instance,

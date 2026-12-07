@@ -31,6 +31,7 @@
 #ifndef CUSTOM_SHADOW_RENDERER_H
 #define CUSTOM_SHADOW_RENDERER_H
 
+#include "custom_shadow_state.h"
 #include "gpu_shadow_abi.h"
 #include "gpu_shadow_caster_store.h"
 #include "gpu_shadow_culling.h"
@@ -135,6 +136,10 @@ public:
 		String gpu_path_reason;
 		String storage_path;
 		String cache_state;
+		// Diagnostics: whether the candidate list changed order or membership
+		// since the frame the cache was built for.
+		bool order_changed = false;
+		bool membership_changed = false;
 		String target_budget_state;
 		uint32_t shadow_geometry_ready = 0;
 		uint32_t geometry_pending = 0;
@@ -278,6 +283,11 @@ private:
 
 	struct InstanceShadowCache {
 		uint64_t signature = 0;
+		// Diagnostics: order independent hash of the candidate set.
+		uint64_t candidate_set_hash = 0;
+		// Diagnostics: the dirty serial the entry was resolved with, so a frame
+		// that resolves an instance can report whether the instance changed.
+		uint64_t last_dirty_serial = 0;
 		uint64_t last_used_frame = 0;
 		bool resolved = false;
 		bool requires_cpu = true;
@@ -306,7 +316,6 @@ private:
 	HashMap<PipelineKey, RID, PipelineKey> pipelines;
 	HashMap<GPUShadowCasterStore::CasterKey, GPUCandidateCache, GPUShadowCasterStore::CasterKey> frame_gpu_candidates;
 	HashMap<uint64_t, InstanceCandidateSummary> frame_instance_candidates;
-	HashMap<uint64_t, InstanceShadowCache> instance_shadow_cache;
 	HashMap<RID, uint64_t> frame_mesh_signature_cache;
 	Vector<CustomGeometryInstance *> frame_cpu_fallback_instances;
 	Vector<CustomGeometryInstance *> cached_cpu_fallback_instances;
@@ -335,12 +344,25 @@ private:
 	bool depth_view_dump_done = false;
 	bool shadow_geometry_ready = false;
 	bool allow_gpu_candidates = false;
-	bool instance_candidates_valid = false;
 	bool shadow_verbose_diagnostics_enabled = false;
 	bool dynamic_input_diagnostics_enabled = false;
-	uint64_t cached_instance_revision = 0;
-	uint32_t cached_candidate_count = 0;
 	uint32_t last_geometry_pending = 0;
+	// Conversions the geometry pool completed, used as the trigger that resolves
+	// the entries that were waiting for one.
+	uint32_t last_completed_conversions = 0;
+	// The self-test reports a clean frame once per run, not on every frame.
+	bool shadow_selftest_reported_clean = false;
+	// Set by _append_surface_draws when a surface of the instance it resolves is
+	// still converting, so the entry can be marked and resolved again later.
+	bool resolve_had_pending = false;
+	// Cursor of the geometry pool release window for the shadow entries.
+	uint64_t shadow_release_serial_seen = 0;
+	// Release serial of each mesh the pool released, so an entry can tell that
+	// its mesh was released while the instance was not a candidate.
+	HashMap<uint64_t, uint64_t> shadow_mesh_release_serial;
+	// Rises when the release window of the pool moved past the cursor, which
+	// invalidates every entry regardless of its mesh.
+	uint32_t shadow_release_epoch = 0;
 	uint64_t cached_shadow_culling_budget_bytes =
 			GPUShadow::Budgets::CULLING_WORKING_SET_BYTES;
 	uint64_t cached_directional_target_budget_bytes =
@@ -351,7 +373,6 @@ private:
 			GPUShadow::Budgets::MAX_SHADOWED_POSITIONAL_LIGHTS;
 	uint64_t cached_gpu_input_signature = 0;
 	uint64_t cached_gpu_result_signature = 0;
-	uint64_t cached_candidate_signature = 0;
 	uint64_t gpu_count_request_frame = 0;
 	uint64_t gpu_count_next_request_frame = 0;
 	uint64_t diagnostic_accepted_casters = 0;
@@ -382,7 +403,8 @@ private:
 			BatchingGeometryPool *p_geometry_pool,
 			Vector<ShadowDraw> &r_draws,
 			bool p_gpu_fallback_filter = false,
-			Vector<GPUShadowCasterStore::CasterKey> *r_new_caster_keys = nullptr);
+			Vector<GPUShadowCasterStore::CasterKey> *r_new_caster_keys = nullptr,
+			const ShadowInstanceState *p_entry = nullptr);
 	void _render_view(
 			const ShadowView &p_view,
 			Vector<ShadowDraw> &p_draws,

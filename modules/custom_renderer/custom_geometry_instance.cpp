@@ -61,6 +61,7 @@ void CustomGeometryInstance::_mark_dirty() {
 	dirty = true;
 	dirty_serial++;
 	global_revision.fetch_add(1, std::memory_order_release);
+	get_shadow_diagnostics().dirty_marks++;
 }
 
 uint32_t CustomGeometryInstance::take_scene_change_mask() {
@@ -70,6 +71,11 @@ uint32_t CustomGeometryInstance::take_scene_change_mask() {
 }
 
 void CustomGeometryInstance::set_transform(const Transform3D &p_transform, const AABB &p_aabb, const AABB &p_transformed_aabb) {
+	ShadowDiagnostics &diagnostics = get_shadow_diagnostics();
+	diagnostics.transform_calls++;
+	if (data && transform == p_transform) {
+		diagnostics.transform_unchanged++;
+	}
 	RenderGeometryInstanceBase::set_transform(p_transform, p_aabb, p_transformed_aabb);
 	mark_scene_change(SCENE_CHANGE_TRANSFORM);
 	_mark_dirty();
@@ -92,6 +98,19 @@ void CustomGeometryInstance::set_material_overlay(RID p_overlay) {
 
 void CustomGeometryInstance::set_surface_materials(const Vector<RID> &p_materials) {
 	RenderGeometryInstanceBase::set_surface_materials(p_materials);
+	// A swapped pair of materials over two surfaces keeps the sum but not the
+	// order, so the fingerprint hashes every RID in order.
+	uint64_t fingerprint = 0xCBF29CE484222325ULL;
+	for (const RID &material : p_materials) {
+		uint64_t value = material.get_id();
+		value ^= value >> 33;
+		value *= 0xFF51AFD7ED558CCDULL;
+		value ^= value >> 33;
+		fingerprint ^= value;
+		fingerprint *= 0x100000001B3ULL;
+	}
+	surface_material_fingerprint = fingerprint;
+	surface_material_count = uint32_t(p_materials.size());
 	mark_scene_change(SCENE_CHANGE_SURFACE_MATERIALS);
 }
 

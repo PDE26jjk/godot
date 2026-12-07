@@ -78,6 +78,14 @@
   the sum of the effective material RIDs of the covered surfaces in the
   registration and compare it in the scan; verify a mesh material swapped at
   runtime reaches the G-buffer on the next frame
+- [x] 2.9 Keep the validation of a registered instance at constant cost: check
+  the ownership of the material indices only in a frame in which a material was
+  withdrawn, through a counter that the withdrawal raises, and compute the
+  material sum from the surface material array that the scan already fetched
+  for the instance, without one engine call per surface; verify with the
+  segment timings of task 6.7 that the scan segment does not grow when the
+  number of records per instance grows, and that the cases of 2.8 and 3.5
+  still pass
 
 ## 3. Materials
 
@@ -178,6 +186,13 @@
 - [x] 6.6 Update `README.md` and add `docs/gpu-driven-scene-culling.md` with
   the data flow, the budgets, the gate and the switches; verify the README no
   longer describes the main-camera path as processing every surface on the CPU
+- [x] 6.7 Split `Collect Draw Items` into three timed segments for the
+  diagnostics, the instance scan, the CPU draw items and the material refresh,
+  and record the medians of every CPU stage and every GPU timestamp for the CPU
+  path and the GPU path of the current scene, after at least 400 warm-up frames
+  with MSAA off, in `docs/benchmarks/gpu_scene_performance.md`; verify the
+  record names the visible surface count of the scene and lists the shadow
+  stages, so that the next bottleneck can be read from it
 
 ## 7. Positional Shadow Update
 

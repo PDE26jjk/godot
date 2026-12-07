@@ -297,6 +297,56 @@ this change removes.
 Alternative rejected: comparing the surface generation of every surface every
 frame. It makes the scan proportional to the surface count.
 
+### The validation stays at constant cost per instance
+
+Two checks were added after the first implementation. One withdraws a
+registration whose material became transparent or lost deferred
+compatibility. The other catches a material that is replaced on the mesh
+itself. Both were first written as loops with one engine call or one hash
+lookup per surface and per frame. Loops of that kind bring back the per-surface
+work this change removes; in the profiled scene they are estimated at half a
+millisecond to one millisecond per frame.
+
+Both checks stay, at constant cost:
+
+- The withdrawal raises a counter. A registration stores the counter value of
+  its last validation and checks the ownership of its material indices only in
+  a frame in which the counter changed.
+- The material sum is computed from the surface material array that the scan
+  already reads for the instance (`mesh_get_surface_count_and_materials()`)
+  and from the override array of the instance, in one pass over contiguous
+  memory and without an engine call per surface.
+
+Alternative rejected: dropping both checks. A material that becomes
+transparent would stay in the G-buffer pass and later use the material index
+of another surface, and a material replaced on the mesh would never reach the
+GPU path.
+
+### The warm-up conversion budget and the shadow throttle are part of this change
+
+The first frames of a scene convert most of its geometry. The pool completes
+conversions under a per-frame time budget, so the conversion ran for hundreds
+of frames, and the shadow views were rebuilt on every one of them because the
+caster set changed on every frame. Two settings shorten this phase. Both are on
+by default and both respond to environment variables.
+
+| Setting | Default | Environment variable |
+| --- | --- | --- |
+| Frames with the wider conversion budget | 240 | `CUSTOM_RENDERER_GEOMETRY_WARMUP` |
+| Conversion limit and completion budget in those frames | 128 jobs, 4 ms | fixed |
+| Frames in which shadows may update less often | 240 | `CUSTOM_RENDERER_SHADOW_WARMUP_FRAMES` |
+| Shadow update interval while the pool still converts | every 4th frame | `CUSTOM_RENDERER_SHADOW_WARMUP_THROTTLE` |
+
+Outside these frames, and whenever the pool has nothing pending, shadows update
+on every frame as before. A throttle of one or zero keeps the update on every
+frame.
+
+The settings change the first frames only: a shadow can lag up to three frames
+behind a moving object while geometry is still converting. They are outside the
+goals of the change and were added because the warm-up made every other
+measurement unreadable. Performance figures are therefore taken after at least
+400 warm-up frames.
+
 ### The GPU path is selected per frame and falls back as a whole
 
 One gate runs at the start of `prepare()` and its result applies to the whole
@@ -477,6 +527,10 @@ The handoff from `prepare()` to `render()` carries:
 - **A material index is recycled** -> the refresh visits every material set
   entry on every frame, including those of hidden instances; the self-test
   hides an instance for several frames.
+- **Per-surface loops creep back into the scan** -> task 6.7 splits
+  `Collect Draw Items` into timed segments so that the scan is visible on its
+  own, and task 2.9 keeps the two checks that depend on materials at constant
+  cost.
 - **The material fingerprint misses a change** -> cover a parameter edit, a
   texture swap and a page eviction in the self-test scenes.
 - **Overdraw in the G-buffer pass** -> measure `CR: Deferred Surface` for both

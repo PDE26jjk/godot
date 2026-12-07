@@ -31,6 +31,8 @@
 #ifndef CUSTOM_GEOMETRY_INSTANCE_H
 #define CUSTOM_GEOMETRY_INSTANCE_H
 
+#include "core/os/os.h"
+#include "custom_shadow_state.h"
 #include "servers/rendering/renderer_geometry_instance.h"
 
 #include "core/templates/hash_map.h"
@@ -44,6 +46,9 @@ class CustomGeometryInstance : public RenderGeometryInstanceBase {
 	uint64_t instance_id = 0;
 	bool dirty = true;
 	uint64_t dirty_serial = 0;
+	uint64_t dependency_serial = 0;
+	uint64_t surface_material_fingerprint = 0;
+	uint32_t surface_material_count = 0;
 
 	bool use_lightmap = false;
 	RID lightmap_instance;
@@ -129,6 +134,41 @@ public:
 
 	bool is_dirty() const { return dirty; }
 	uint64_t get_instance_id() const { return instance_id; }
+	// Raised by the two dependency callbacks when a mesh, material or shader the
+	// instance depends on changes. The shadow candidate pass compares it instead
+	// of the dirty flag, which the setters raise for an unchanged value too.
+	void mark_dependency_changed() {
+		static const bool skip = OS::get_singleton()->get_environment(
+				"CUSTOM_RENDERER_TEST_SKIP_DEPENDENCY_SERIAL") == "1";
+		if (!skip) {
+			dependency_serial++;
+		}
+		_mark_dirty();
+	}
+	uint64_t get_dependency_serial() const {
+		return dependency_serial;
+	}
+	// Order sensitive fingerprint of the surface material array, computed by the
+	// setter so the candidate pass compares two integers instead of the array.
+	uint64_t get_surface_material_fingerprint() const {
+		return surface_material_fingerprint;
+	}
+	uint32_t get_surface_material_count() const {
+		return surface_material_count;
+	}
+
+	// Diagnostics for the shadow candidate pass: how many instances were marked
+	// dirty this frame and how many transforms were written with an unchanged
+	// value, which is what keeps the whole list cache from being reused.
+	struct ShadowDiagnostics {
+		uint32_t dirty_marks = 0;
+		uint32_t transform_calls = 0;
+		uint32_t transform_unchanged = 0;
+	};
+	static ShadowDiagnostics &get_shadow_diagnostics() {
+		static ShadowDiagnostics diagnostics;
+		return diagnostics;
+	}
 	static uint64_t get_global_revision() {
 		return global_revision.load(std::memory_order_acquire);
 	}
@@ -145,6 +185,12 @@ public:
 	void mark_scene_change(uint32_t p_flags) { scene_change_mask |= p_flags; }
 	SceneRegistration &get_scene_registration() { return scene_registration; }
 	const SceneRegistration &get_scene_registration() const { return scene_registration; }
+	ShadowInstanceState &get_shadow_state() { return shadow_state; }
+	const ShadowInstanceState &get_shadow_state() const { return shadow_state; }
+
+	// Owned the way the scene registration is: the entry lives as long as the
+	// instance, so freeing the instance frees the entry.
+	ShadowInstanceState shadow_state;
 
 private:
 	uint32_t scene_change_mask = 0;

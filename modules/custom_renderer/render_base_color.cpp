@@ -69,14 +69,14 @@ public:
 void RenderBaseColor::_geometry_instance_dependency_changed(Dependency::DependencyChangedNotification p_notification, DependencyTracker *p_tracker) {
 	CustomGeometryInstance *instance = static_cast<CustomGeometryInstance *>(p_tracker->userdata);
 	ERR_FAIL_NULL(instance);
-	instance->_mark_dirty();
+	instance->mark_dependency_changed();
 	instance->data->dirty_dependencies = true;
 }
 
 void RenderBaseColor::_geometry_instance_dependency_deleted(const RID &p_dependency, DependencyTracker *p_tracker) {
 	CustomGeometryInstance *instance = static_cast<CustomGeometryInstance *>(p_tracker->userdata);
 	ERR_FAIL_NULL(instance);
-	instance->_mark_dirty();
+	instance->mark_dependency_changed();
 	instance->data->dirty_dependencies = true;
 }
 
