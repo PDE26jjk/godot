@@ -120,10 +120,13 @@ nothing else. Today it costs hash table work for every caster in the scene.
   misses per instance. The GPU setup and the candidate list are still
   estimates: about 0.85 ms of the 1.013 ms of the GPU setup, and part of the
   0.924 ms of the pool filter. The acceptance task measures both. The GPU time
-  of the shadow views does not change.
+  of the shadow views does not change. About 1.3 ms of the candidate pass is
+  the floor of the instance-owned stamps: a reused candidate reads about a
+  dozen cache lines across the instance, its data and its entry. The follow-up
+  change `compact-shadow-heads` targets 0.2 ms (Open Questions in
+  `design.md`).
 - Behaviour: a material parameter change on a static caster now reaches the
-  shadow views in the next frame. Today CPU fallback surfaces pick it up
-  because the filter stage resolves them again on every frame, while a
-  GPU-drawn surface is resolved again only when its instance is dirty and the
-  reuse fails.
+  shadow views in the next frame. Today no surface picks it up, because the
+  shadow info of a material RID is cached for the lifetime of the renderer
+  (`frame_material_info`).
 - The path without the scene candidate handoff keeps its per-view resolution.

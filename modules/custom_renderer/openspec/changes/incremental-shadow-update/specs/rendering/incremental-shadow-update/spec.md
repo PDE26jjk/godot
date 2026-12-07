@@ -15,10 +15,11 @@ Each scene shadow candidate instance SHALL own its shadow state: the stamps of
 the instance state it was resolved against, the caster store slots of its
 GPU-drawn surfaces and the eligibility of each surface. The
 renderer SHALL resolve an instance again only when at least one of these
-sources changed: the transform or another dependency of the instance, the
-skeleton, the mesh instance, the material override, the material overlay or a
+sources changed: the transform of the instance, the skeleton, the mesh
+instance, the material override, the material overlay or a
 surface material, the layer mask, the double-sided shadow flag, the mesh, the
-shadow info of a material the instance uses, a caster record of the instance
+data of a surface updated in place, the shadow info of a material the instance
+uses, a caster record of the instance
 that the store recycled, a pooled range of one of its surfaces that the
 geometry pool released, or a conversion that completed in the geometry pool.
 The stamps SHALL be the values the resolution read, or an order-sensitive
@@ -27,7 +28,10 @@ the instance already holds is not a change.
 For an instance without such a change the work of a frame SHALL be limited to
 comparisons, the touch of its casters and the sequential emission of the
 caster list. It SHALL NOT contain an engine call, a hash table insertion or a
-memory allocation.
+memory allocation. The mesh storage SHALL report the meshes that changed in
+place, and the renderer SHALL read the generation of a surface or the version
+and the values of the material of a reused instance only when the storage that
+owns them reported a change. It SHALL NOT read them once per slot per frame.
 
 #### Scenario: One caster moves in a static scene
 
@@ -58,6 +62,86 @@ memory allocation.
 
 - **WHEN** an instance with shadow state is freed
 - **THEN** no later frame SHALL read that state
+
+#### Scenario: Nothing was reported
+
+- **WHEN** no storage reported a mesh or a material of a reused instance as
+  changed in the frame
+- **THEN** the renderer SHALL resolve nothing and SHALL NOT read the generation
+  of the surfaces or the values of the materials of the instance
+
+#### Scenario: A material is replaced on the mesh
+
+- **WHEN** the material of a surface is replaced on the mesh itself, with the
+  surface materials of the instance unchanged
+- **THEN** the renderer SHALL resolve the instance in that frame
+
+#### Scenario: Mesh data is updated in place
+
+- **WHEN** the vertex, attribute or index data of a surface of a reused
+  instance is updated in place, which the engine reports to no dependency
+- **THEN** the renderer SHALL resolve the instance again in that frame, and its
+  caster SHALL refer to the converted data of the update once the conversion
+  completed
+
+#### Scenario: The pool could not convert a surface
+
+- **WHEN** the geometry pool reports a surface of an instance as converting, as
+  waiting for a job slot, or as failing because it has no free range or page
+  budget
+- **THEN** the renderer SHALL resolve the instance again when the pool
+  completes a conversion or publishes a release and in the next frame in which
+  the pool is idle, and SHALL NOT resolve it again for a surface that the pool
+  cannot convert because of its data
+
+#### Scenario: A reused instance has GPU-drawn and CPU-drawn surfaces
+
+- **WHEN** a reused instance has one surface the GPU path draws and one surface
+  the CPU path draws
+- **THEN** the CPU draw list of every view SHALL contain the second surface
+  only
+
+#### Scenario: A conversion completes without candidates
+
+- **WHEN** a conversion of the geometry pool completes in a frame in which the
+  scene candidate list is empty
+- **THEN** the renderer SHALL complete the shadow frame without reading the
+  candidate list
+
+#### Scenario: A pooled range is released while the instance is hidden
+
+- **WHEN** the geometry pool releases the pooled range of a mesh of an instance
+  while the instance is not a candidate
+- **THEN** the renderer SHALL resolve the instance in the frame in which it is
+  a candidate again
+
+#### Scenario: Another mesh is released
+
+- **WHEN** the geometry pool releases a range of a mesh that a reused instance
+  does not use
+- **THEN** the renderer SHALL leave that instance unresolved
+
+### Requirement: A material changed in place reaches the shadow pass
+
+The renderer SHALL detect a material changed in place through the version the
+material storage keeps, SHALL compute the shadow info of a material again when
+its version rose, and SHALL resolve an instance again in the frame in which the
+shadow info of a material of one of its surfaces differs from the values its
+state was resolved with. A change of the material RID SHALL NOT be required
+for that, and the cost of the check SHALL grow with the number of materials and
+not with the number of surfaces.
+
+#### Scenario: The cull mode changes in place
+
+- **WHEN** the cull mode of the material of a static caster is changed in place
+- **THEN** the shadow draws of the next frame SHALL use the new cull mode
+
+#### Scenario: A parameter of a transparent material changes in place
+
+- **WHEN** the alpha scissor threshold, the albedo alpha or the albedo texture
+  of a material changes in place
+- **THEN** the shadow draws of the next frame SHALL use the new value, on the
+  GPU path and on the CPU path
 
 ### Requirement: The global instance revision does not invalidate shadow state
 

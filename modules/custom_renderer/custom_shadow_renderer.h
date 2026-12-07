@@ -138,8 +138,6 @@ public:
 		String cache_state;
 		// Diagnostics: whether the candidate list changed order or membership
 		// since the frame the cache was built for.
-		bool order_changed = false;
-		bool membership_changed = false;
 		String target_budget_state;
 		uint32_t shadow_geometry_ready = 0;
 		uint32_t geometry_pending = 0;
@@ -154,6 +152,8 @@ public:
 		uint64_t gpu_shadow_usec = 0;
 		uint64_t submit_usec = 0;
 		uint64_t cpu_usec = 0;
+		// Hash of the emitted caster list, so two frames can be compared.
+		uint64_t caster_list_hash = 0;
 	};
 
 private:
@@ -281,30 +281,7 @@ private:
 		bool requires_cpu = true;
 	};
 
-	struct InstanceShadowCache {
-		uint64_t signature = 0;
-		// Diagnostics: order independent hash of the candidate set.
-		uint64_t candidate_set_hash = 0;
-		// Diagnostics: the dirty serial the entry was resolved with, so a frame
-		// that resolves an instance can report whether the instance changed.
-		uint64_t last_dirty_serial = 0;
-		uint64_t last_used_frame = 0;
-		bool resolved = false;
-		bool requires_cpu = true;
-		Vector<uint32_t> caster_indices;
-		Vector<GPUShadowCasterStore::CasterKey> caster_keys;
-		Vector<GPUCandidateCache> candidate_values;
-	};
 
-	struct MaterialShadowInfo {
-		uint32_t alpha_mode = 0;
-		RSE::CullMode cull_mode = RSE::CULL_MODE_BACK;
-		RID texture;
-		uint32_t sampler_class = 5;
-		float alpha_threshold = 0.0f;
-		float albedo_alpha = 1.0f;
-		float alpha_hash_scale = 1.0f;
-	};
 
 	RID standard_shader;
 	RID dual_paraboloid_shader;
@@ -350,6 +327,20 @@ private:
 	// Conversions the geometry pool completed, used as the trigger that resolves
 	// the entries that were waiting for one.
 	uint32_t last_completed_conversions = 0;
+	// One entry per material a caster slot uses: the version the values were read
+	// at, so the pass notices a material changed in place without reading it.
+	struct MaterialRegistryEntry {
+		uint64_t version = 0;
+		MaterialShadowInfo info;
+	};
+	HashMap<RID, MaterialRegistryEntry> material_registry;
+	// Materials whose values changed in this frame, computed once per material.
+	HashSet<RID> frame_changed_materials;
+	// One bit per changed material, so an entry can skip the set lookup on the
+	// frames where nothing changed, which is almost every frame.
+	uint64_t frame_changed_material_filter = 0;
+	// Frames in which the GPU metadata was built instead of reused.
+	uint64_t gpu_metadata_rebuilds = 0;
 	// The self-test reports a clean frame once per run, not on every frame.
 	bool shadow_selftest_reported_clean = false;
 	// Set by _append_surface_draws when a surface of the instance it resolves is
@@ -357,6 +348,12 @@ private:
 	bool resolve_had_pending = false;
 	// Cursor of the geometry pool release window for the shadow entries.
 	uint64_t shadow_release_serial_seen = 0;
+	// Cursor of the MeshStorage change window, and the meshes it named for this
+	// frame with a bit filter to skip the lookup.
+	uint64_t mesh_change_serial_seen = 0;
+	HashSet<uint64_t> frame_changed_meshes;
+	uint64_t frame_changed_mesh_filter = 0;
+	bool frame_all_meshes_changed = false;
 	// Release serial of each mesh the pool released, so an entry can tell that
 	// its mesh was released while the instance was not a candidate.
 	HashMap<uint64_t, uint64_t> shadow_mesh_release_serial;
@@ -395,6 +392,14 @@ private:
 			RID p_caster_buffer,
 			bool p_dual_paraboloid);
 	MaterialShadowInfo _get_material_shadow_info(RID p_material);
+	// The shadow info of the material a surface of the instance uses, computed at
+	// most once per material per frame.
+	MaterialShadowInfo _surface_material_shadow_info(
+			const CustomGeometryInstance &p_instance, uint32_t p_surface_index);
+	// The material a surface draws with, override, surface material or the
+	// material of the mesh surface itself.
+	RID _surface_material(
+			const CustomGeometryInstance &p_instance, uint32_t p_surface_index);
 	void _on_gpu_count_readback(const PackedByteArray &p_data);
 	RID _get_pipeline(RID p_shader, RID p_framebuffer, RD::VertexFormatID p_vertex_format, RD::RenderPrimitive p_primitive, RD::PolygonCullMode p_cull_mode);
 	bool _append_surface_draws(

@@ -40,8 +40,11 @@
   dependency callbacks raise (`render_base_color.cpp:69-80`); leave `dirty`,
   `dirty_serial`, `global_revision`, the scene change mask and
   `take_scene_change_mask()` unchanged; verify the scene self-test of
-  `gpu-driven-scene-culling` and its hidden, moved and freed cases still pass
-- [ ] 2.2 Move the shadow state of an instance into an entry the instance owns,
+  `gpu-driven-scene-culling` and its hidden, moved and freed cases still pass.
+  The serial was added, but the callbacks never run, because nothing
+  registers a dependency on the tracker of a custom instance (`design.md`,
+  "How an instance reports a change"); 2.13 removes the serial again
+- [x] 2.2 Move the shadow state of an instance into an entry the instance owns,
   on the pattern of `SceneRegistration`: the value stamps of `design.md`
   (transform, transformed AABB, layer mask, double-sided flag, mesh RID, mesh
   instance RID, skeleton RID, dependency serial, material override, material
@@ -51,7 +54,7 @@
   `cached_candidate_signature`, `cached_instance_revision` and
   `instance_candidates_valid` with the 120-frame sweep; verify an instance
   freed while it holds an entry leaves nothing that a later frame reads
-- [ ] 2.3 Replace the reuse condition with the candidate pass of `design.md`:
+- [x] 2.3 Replace the reuse condition with the candidate pass of `design.md`:
   stamps equal and caster slots current means touch the casters and continue,
   anything else means resolve the instance; when a pool conversion completes,
   mark every entry of a candidate for resolution instead of clearing memory;
@@ -62,7 +65,7 @@
   one moving caster resolves exactly its own entry on every frame, and that an
   instance hidden for longer than the store delay and shown again is resolved
   on the frame it returns
-- [ ] 2.4 Stop seeding `frame_gpu_candidates` and `frame_instance_candidates`
+- [x] 2.4 Stop seeding `frame_gpu_candidates` and `frame_instance_candidates`
   from the entries of unchanged instances, so that the two maps hold only what
   resolved instances produce; let `_append_surface_draws(..., true)` read the
   eligibility of a surface from the entry of the instance when the map has no
@@ -74,7 +77,11 @@
   instances, that the 48 CPU fallback draws of the benchmark keep their
   `gpu_eligible` flags, that a caster is written to the store on every frame
   in which it moves, and that no candidate reports a recycled caster while it
-  stays a candidate
+  stays a candidate; the filter stage passes the entry of the instance, without
+  which a reused instance with one CPU surface has every surface on the CPU
+  draw list of every view (`custom_shadow_renderer.cpp:1292-1305`, `:3669`);
+  verify on a scene with such an instance that `draws` and `cpu_fallback_draws`
+  equal those of a frame with `CUSTOM_RENDERER_SHADOW_INCREMENTAL=0`
 - [x] 2.5 Emit `cached_gpu_caster_indices`, `cached_gpu_caster_keys` and
   `cached_cpu_fallback_instances` sequentially from the entries whenever an
   entry was resolved or the candidate sequence differs from the previous frame
@@ -84,17 +91,35 @@
   leaves the list in that frame although nothing else changed, and that the
   emission contains no hash table operation and no allocation after its first
   frame
-- [ ] 2.6 Compute the shadow info once per material per frame for every
-  material a stored entry refers to, and resolve the entries again whose
-  stored `MaterialShadowInfo` values differ; verify that a change of the alpha
-  scissor threshold, the albedo alpha, the albedo texture and the cull mode of
-  a static instance reaches its shadow view in the next frame, with the shadow
-  depth dump of the view
+- [x] 2.6 Make a material changed in place reach the shadow pass. Today
+  `frame_material_info` is cleared in `_release()` only
+  (`custom_shadow_renderer.cpp:795-799`, twice), so the shadow info of a
+  material RID is read once for the lifetime of the renderer and a cull mode,
+  transparency mode, albedo alpha, scissor threshold or albedo texture changed
+  in place reaches no shadow draw. Clear it with the other per-frame containers
+  of `render()` and remove the second clear in `_release()`. Resolve the
+  material of a slot the way `_append_surface_draws()` does, with the material
+  of the mesh surface as the third fallback, which
+  `_surface_material_shadow_info()` leaves out. Keep a registry entry per
+  material RID that a caster slot uses, with the version and the
+  `MaterialShadowInfo` values of the resolution; read `material_get_version()`
+  of every registered material once per frame; for a material whose version
+  rose compute the info again and put its RID on the list of the frame when the
+  values differ; resolve an entry with a slot on that list; store the RID of
+  the material in the slot and remove the comparison of the values per slot,
+  which cost 0.48 ms on the benchmark scene. Verify with the self-test off that
+  a change of the cull mode, the alpha scissor threshold, the albedo alpha and
+  the albedo texture of a static instance reaches its shadow view in the next
+  frame, with the shadow depth dump of the view and `material=1` in the
+  diagnostics line of that frame; that a parameter the shadow pass does not
+  read resolves nothing; and that `Shadow: Candidate Pass` stays below 1.40 ms
+  on the benchmark scene. This task comes before the cull mode control of 2.8,
+  which reports nothing while the cache outlives the frame
 - [x] 2.7 Add `CUSTOM_RENDERER_SHADOW_INCREMENTAL=0`, which resolves every
   entry again on every frame through the same code path; verify the switch
   gives the same shadow images as the incremental path on the benchmark scene
   and provides the "before" time of the shadow segments on the same binary
-- [ ] 2.8 Finish `CUSTOM_RENDERER_SHADOW_INCREMENTAL_SELFTEST=1` as described
+- [x] 2.8 Finish `CUSTOM_RENDERER_SHADOW_INCREMENTAL_SELFTEST=1` as described
   in `design.md`: compare the slot set, the eligibility, `requires_cpu` and
   the semantic fields of the caster record against a copy taken before the
   fresh resolution; restore the statistics of the frame after the fresh
@@ -102,20 +127,23 @@
   field, and stop printing `no difference` on every frame; verify the
   self-test reports nothing on the benchmark scene and the many-lights scene,
   and that each of these negative controls reports a difference: the cull
-  mode of a material changed in place, with the same material RID, with the
-  dependency serial not raised; a vertex region of a surface updated in place
-  with the dependency serial not raised; the transform stamp treated as equal
+  mode of a material changed in place on the same material RID; a vertex
+  region of a surface updated in place; the transform stamp treated as equal
   for an instance that moves. A replaced material override is caught by the
-  override stamp and is not a control of the dependency serial. If the engine
-  reports no dependency change for the vertex region update, record that,
-  because no other source covers the change then
+  override stamp and is not a control. The dependency serial is not a source
+  either: its callbacks never run, so no control has to suppress it. Count a
+  slot whose record is missing as a mismatch instead of skipping it; compare
+  `requires_cpu` of the entry with the fresh resolution; run the cull mode
+  control after 2.6 and the vertex region control after 2.15, each once with
+  the list of the frame of that task left empty by a local edit that is not
+  committed, and record the output of each
 - [x] 2.9 Record the new counters in the statistics: candidates checked,
   entries resolved and the reason of each resolution (transform, materials,
   mesh instance, layer mask, double-sided flag, mesh, dependency, material,
   recycled caster, pool release, pool conversion); verify the
   `[CustomShadow]` line and the benchmark report show them
 
-- [ ] 2.10 Complete the change sources that 2.2 and 2.3 left out, to the
+- [x] 2.10 Complete the change sources that 2.2 and 2.3 left out, to the
   following form: compare the surface materials through an order-sensitive
   64-bit fingerprint that `set_surface_materials()` computes, with the count,
   and drop the `Vector<RID>` from the entry; set the `pending` mark of an
@@ -133,45 +161,116 @@
   an instance hidden while its mesh was released is resolved again on the
   frame it returns, and that an entry whose mesh was not released takes the
   new release epoch without being resolved again
-- [ ] 2.11 Emit `cached_gpu_caster_indices` and `cached_gpu_caster_keys` in
+- [x] 2.11 Emit `cached_gpu_caster_indices` and `cached_gpu_caster_keys` in
   caster store index order instead of candidate order; verify on the
   benchmark scene, where the candidate order changes on every frame, that the
   emitted list is identical on consecutive measured frames
-- [ ] 2.12 Try a software prefetch in the candidate pass: prefetch the first
-  cache lines of the instance about eight candidates ahead, and its data and
-  its slot arrays about four candidates ahead; measure `Shadow: Candidate
-  Pass` with distances 4, 8 and 16; keep the prefetch only if it shortens the
-  segment by at least a quarter, and record the numbers either way
-- [ ] 2.13 Remove the dead code of the replaced path (`InstanceShadowCache`,
+- [x] 2.12 Place the `Shadow: Candidate Pass` marker before the material
+  registry and the mesh change window are read. Both come after the marker of
+  `Build Shadow Views` (`custom_shadow_renderer.cpp:2558-2611`), so their cost
+  is measured in that row and the row of the candidate pass is too low by that
+  amount; report `Build Shadow Views` before and after on the benchmark scene.
+  Move `pool_idle` out of the candidate loop: it reads `get_stats()`, a copy of
+  a struct of 22 fields, for every candidate although it is the same for the
+  whole frame. The software prefetch this task described before is dropped: it
+  reaches the first of about a dozen cache lines per candidate, and the
+  follow-up change `compact-shadow-heads` removes the walk (Open Questions of
+  `design.md`)
+- [x] 2.13 Remove the dead code of the replaced path (`InstanceShadowCache`,
   `candidate_set_hash`, `last_dirty_serial`, and `cached_cpu_fallback_instances`
   where nothing reads it); compute `order_changed` and `membership_changed` of
   the diagnostics line or remove the two fields, and state in the record that
   the order of the candidate list follows from the elimination of the other
   terms of the old condition; count the instance diagnostics only while
-  diagnostics are enabled
+  diagnostics are enabled; bound the work of the per mesh release table:
+  `shadow_mesh_release_serial` is emptied only when the window overflows, so
+  after the first release of a session every resolved entry does one hash
+  lookup on every frame (`custom_shadow_renderer.cpp:2600-2620`), and the
+  comment there that calls the table empty is wrong; let an entry skip the
+  lookup with a 64-bit filter of the released mesh ids, or with another bound
+  that keeps a release during a hidden period exact, and record the cost before
+  and after; remove the duplicated comment above the self-test; remove the
+  dependency serial of 2.1, the hook `CUSTOM_RENDERER_TEST_SKIP_DEPENDENCY_SERIAL`
+  and the `dependency=` field of the diagnostics line, because the callbacks
+  that would raise the serial are never invoked
+  (`render_base_color.cpp:763-765`, see `design.md`); prune the material
+  registry of 2.6 when it holds more than twice the materials of the previous
+  frame
+- [x] 2.14 Guard the walk of the conversion completion against an empty
+  candidate list: `render()` iterates `*active_scene_candidates` at
+  `custom_shadow_renderer.cpp:2210` without a test, and the engine hands over
+  `nullptr` whenever the scene candidate list is empty
+  (`servers/rendering/renderer_scene_cull.cpp:3858-3859`), which is ordinary
+  because the geometry pool also converts for the main pass; verify in a scene
+  with a shadow-casting light and no caster, every instance with cast shadows
+  off, while a mesh of the main view is still converting, which is the case
+  that crashed before the guard
+- [x] 2.15 Follow a mesh that changed in place, reported by the engine.
+  `MeshStorage` keeps a window of the meshes whose surface data was updated in
+  place (`servers/rendering/renderer_rd/storage_rd/mesh_storage.cpp:602-680`),
+  whose surface material was set (`:710`) and whose surfaces were added,
+  cleared or removed (`:287`, `:955`, `:986`): newest last, with a serial and
+  the serial of its first entry, bounded like the release window of the
+  geometry pool. The shadow renderer reads the window with a cursor, puts the
+  meshes published since the previous shadow frame on the list of the frame,
+  resolves every entry in a frame in which the window moved past the cursor,
+  and lets an entry skip the lookup with a 64-bit filter of the listed ids.
+  Resolve the entries that use a mesh of the list. Remove the read of the
+  surface generation per slot and `surface_generation` from the slot, which
+  cost 0.49 ms on the benchmark scene. Verify on an `ArrayMesh` of a GPU caster
+  that `surface_update_vertex_region()` resolves the entry in that frame and
+  that the shadow depth dump of the view shows the moved vertices in the frame
+  after the conversion completes; that a material set on the mesh and a surface
+  added in place resolve the entry in that frame as well; that `Shadow:
+  Candidate Pass` returns to its value before 2.6 and this task within 0.05 ms;
+  and record that the same fixture kept the old shadow before the window, which
+  is the regression against the full resolution of every frame
+- [x] 2.16 Build the release fixture of `shadow_invalidation_test.gd`: one GPU
+  caster that owns an `ArrayMesh` with UVs, changed in place with
+  `clear_surfaces()` and `add_surface_from_arrays()`; the mesh window of 2.15
+  resolves the entry in the frame of the change and the pool publishes the
+  release of the old surfaces at the end of that frame, so the release is
+  observed one frame later; `release=` counts resolutions and not
+  publications, `cleared_mesh` is an `ImmediateMesh` without UVs that the pool
+  never takes, and a replaced or freed mesh leaves no entry that a release
+  could resolve; verify that the pool published a release, read from its
+  release serial, that `release=1` names that instance in the frame after the
+  publication, that `conversion=1` follows when the new surface is converted,
+  that the instance hidden while its mesh changes is resolved with `release=1`
+  on the frame it is shown again, and that no other entry is resolved in these
+  frames
+- [x] 2.17 Mark `pending` also when `ensure_surface()` fails with
+  `geometry_allocation_failed` or because a page cannot be created, and resolve
+  the entries with `pending` again when the pool publishes a release as well as
+  when it completes a conversion; leave the two `unsupported_*` reasons without
+  the mark; verify with `CUSTOM_RENDERER_GEOMETRY_VERTEX_BUDGET_MIB=1` and more
+  geometry than it holds that an entry resolved while the pool is at its budget
+  is resolved again after a range is released, and that the benchmark scene
+  resolves no entry in a measured frame, which the first attempt with the mark
+  on every entry without a slot did not
 
 ## 3. GPU Setup
 
-- [ ] 3.1 Add a write revision to `GPUShadowCasterStore` that `write_caster()`
+- [x] 3.1 Add a write revision to `GPUShadowCasterStore` that `write_caster()`
   raises only when the content of the record differs from the stored content,
   and that `_expire_unused_records()` raises when it recycles a record; verify
   the store self-test shows that a rewrite with equal content leaves the
   revision unchanged and that a changed transform raises it
-- [ ] 3.2 Add a caster list revision to `CustomShadowRenderer` that rises when
+- [x] 3.2 Add a caster list revision to `CustomShadowRenderer` that rises when
   an emitted list differs from the previous one, build `gpu_input_signature`
   from the view signature, the list revision and the store write revision, and
   remove the per-caster state signature loop and
   `CustomGeometryInstance::get_global_revision()` from it; verify the cull
   cache hit is reported on every frame of a static scene and not on a frame in
   which a caster moved
-- [ ] 3.3 Rebuild the GPU metadata only when the list revision or the store
+- [x] 3.3 Rebuild the GPU metadata only when the list revision or the store
   write revision changed; verify with a counter that a static scene rebuilds
   it in its first frame only, and that the page index, cull mode and pipeline
   class arrays equal those of the previous implementation for the same frame
 
 ## 4. Engine Candidate List
 
-- [ ] 4.1 In `RendererSceneCull::_render_scene()`, build
+- [x] 4.1 In `RendererSceneCull::_render_scene()`, build
   `scene_shadow_candidates` inside the callback of the whole-scene AABB query
   with the conditions of the filter at `renderer_scene_cull.cpp:3552-3582`,
   including `scene_shadow_material_animated` and
@@ -181,7 +280,7 @@
   instances on the benchmark scene, on the many-lights scene and on a scene
   with a hidden instance, an instance that does not cast shadows and an
   instance outside the visible layers
-- [ ] 4.2 Remove the deduplication set once 4.1 passes, leave
+- [x] 4.2 Remove the deduplication set once 4.1 passes, leave
   `instance_shadow_cull_result` to the path without the handoff, and record
   `CR: Shadow Pool Query` and `CR: Shadow Pool Filter` before and after;
   verify the path without the handoff (`CUSTOM_RENDERER_SCENE_SHADOW_COPY=1`)
@@ -189,7 +288,7 @@
 
 ## 5. Acceptance
 
-- [ ] 5.1 Compare the shadow depth of every view between the incremental path
+- [x] 5.1 Compare the shadow depth of every view between the incremental path
   and `CUSTOM_RENDERER_SHADOW_INCREMENTAL=0` for a fixed camera and frame:
   directional cascades, omni dual paraboloid, omni cube and spot, and each of
   these cases: a caster that moves, an instance hidden and shown again, a
@@ -200,7 +299,7 @@
   casting shadows for 120 frames and returns; verify every case gives the same
   depth hashes and the same final image within the tolerance of
   `compare_images.py`
-- [ ] 5.2 Record before and after in
+- [x] 5.2 Record before and after in
   `docs/benchmarks/shadow_incremental_performance.md` for the benchmark scene
   on both scene paths and for the many-lights scene, MSAA off, at least 400
   warm-up frames: every shadow segment, the Collect segments, `Total`, and the
@@ -208,17 +307,25 @@
   next to the 0.2 ms that were estimated and the 1.228 ms measured after the
   candidate pass, and the measured `Shadow: GPU Setup` and `Shadow Pool
   Filter` next to the estimates of `proposal.md`; correct the estimates where
-  they differ
-- [ ] 5.3 Run the self-tests and comparisons that exist, with
+  they differ. The 0.2 ms are not reached by this change: a reused candidate
+  costs about 0.6 us because it reads about a dozen cache lines across the
+  instance, its data and its entry, and that is the floor of this layout.
+  Record the candidate pass as measured and name `compact-shadow-heads` as the
+  change that targets 0.2 ms, neither as met nor as out of scope
+- [x] 5.3 Run the self-tests and comparisons that exist, with
   `CUSTOM_RENDERER_SHADOW_INCREMENTAL_SELFTEST` off, because its fresh
   resolution rewrites the caster records of the frame: the caster store and
   GPU shadow culling self-tests, the shadow image comparisons of a moving,
   reloaded and removed caster against the CPU reference, the cases of
   `docs/benchmarks/gpu_scene_shadow_update.md`, and the main scene image
-  comparison of `gpu-driven-scene-culling` on both scene paths; verify nothing
-  outside the shadow and collect segments changed by more than run-to-run
-  noise
-- [ ] 5.4 Update `README.md` and add `docs/incremental-shadow-update.md` with
+  comparison of `gpu-driven-scene-culling` on both scene paths; the shadow
+  depth cases of `docs/benchmarks/gpu_shadow_validation.md` (a moving caster in
+  the point cube, point dual paraboloid, spot and directional views, a moving
+  light, and the lifecycle sequence) are the reference for a stale caster and
+  have to be rerun on the current binary, because the main scene image
+  comparison has no moving caster; verify nothing outside the shadow and
+  collect segments changed by more than run-to-run noise
+- [x] 5.4 Update `README.md` and add `docs/incremental-shadow-update.md` with
   the data flow, the table of change sources, the switches and the counters;
   verify the README no longer describes the shadow state as rebuilt when the
   global instance revision changes

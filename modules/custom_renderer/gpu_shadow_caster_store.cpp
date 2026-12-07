@@ -110,6 +110,9 @@ void GPUShadowCasterStore::_expire_unused_records() {
 		record_last_used_frames.write[index] = 0;
 		stable_indices.remove(entry);
 		recycled_records++;
+		// A recycled slot may be handed to another caster, so the content a
+		// consumer derived from it is gone.
+		write_revision++;
 	}
 }
 
@@ -159,6 +162,25 @@ uint32_t GPUShadowCasterStore::write_caster(
 
 	GPUShadow::CasterRecord record = p_record;
 	record.record_index = index;
+	// The revision rises only for content that actually changed. The revisions
+	// the renderer fills in every write are masked out of the comparison so a
+	// rewrite of the same caster does not count as a change.
+	if (records[index].transform[0] != record.transform[0] ||
+			memcmp(records[index].transform, record.transform,
+					sizeof(record.transform)) != 0 ||
+			memcmp(records[index].bounds_center, record.bounds_center,
+					sizeof(record.bounds_center)) != 0 ||
+			memcmp(records[index].bounds_extent, record.bounds_extent,
+					sizeof(record.bounds_extent)) != 0 ||
+			records[index].layer_mask != record.layer_mask ||
+			records[index].geometry_page != record.geometry_page ||
+			records[index].first_index != record.first_index ||
+			records[index].index_count != record.index_count ||
+			records[index].pipeline_class != record.pipeline_class ||
+			records[index].cull_mode != record.cull_mode ||
+			records[index].flags != record.flags) {
+		write_revision++;
+	}
 	records.write[index] = record;
 	frame_used.write[index] = 1;
 	if (!frame_dirty[index]) {

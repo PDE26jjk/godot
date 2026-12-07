@@ -124,10 +124,24 @@ public:
 	RID get_record_buffer() const;
 	const GPUShadow::CasterRecord *get_record(uint32_t p_index) const;
 	bool is_record_current(uint32_t p_index, const CasterKey &p_key) const;
+	// Rises only when the stored content of a record changes or a record is
+	// recycled, so a consumer can tell a rewrite with equal content from a
+	// change.
+	uint64_t get_write_revision() const { return write_revision; }
+	// The records used in this frame, walked in store index order so the emitted
+	// caster list does not follow the order the candidate pass happened to take.
+	uint32_t get_used_record_count() const { return next_record_index; }
+	bool is_record_used_this_frame(uint32_t p_index) const {
+		return p_index < frame_used.size() && frame_used[p_index] != 0;
+	}
+	const CasterKey &get_record_key(uint32_t p_index) const {
+		return record_key_slots[p_index];
+	}
 	uint32_t get_capacity() const { return capacity; }
 	Snapshot get_snapshot() const;
 
 	static bool run_self_test(String &r_error);
+	uint64_t write_revision = 0;
 };
 
 #endif // GPU_SHADOW_CASTER_STORE_H

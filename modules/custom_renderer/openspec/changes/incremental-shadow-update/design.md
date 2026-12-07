@@ -53,13 +53,26 @@ active and the GPU shadow path is selected.
   (`render_base_color.cpp:69-80`, `:766`). The engine reaches these setters
   through `RendererSceneCull::_update_dirty_instance()`, which runs for queued
   instances only.
+- The two dependency callbacks are never called. `geometry_instance_create()`
+  assigns them to the tracker of the geometry instance
+  (`render_base_color.cpp:763-765`), and a tracker is notified only of a
+  dependency that was registered on it (`servers/rendering/storage/utilities.h:89-92`).
+  The engine registers the mesh and the materials on the tracker of the scene
+  cull instance (`renderer_scene_cull.cpp:4314-4494`), and the forward
+  renderers on the tracker of their own geometry instances
+  (`render_forward_clustered.cpp:4501-4648`). Nothing registers on the tracker
+  of a custom instance, so a serial raised in these callbacks never rises.
 - The setters raise the serial whether or not the value changed. A serial
   therefore cannot tell a change from a repeated value.
 - `set_skeleton()`, `set_material_override()`, `set_material_overlay()` and
   `set_surface_materials()` only set the scene change mask, which the
   main-camera registration consumes with `take_scene_change_mask()`.
-- `layer_mask` and `mesh_instance` are fields the engine writes directly.
-  `cast_double_sided_shadows` is engine data the module reads.
+- The engine reaches `layer_mask`, `mesh_instance` and the double-sided flag
+  through setters as well: `set_layer_mask()` (`renderer_scene_cull.cpp:780`,
+  `:993`), `set_mesh_instance()` (`:611`) and
+  `set_cast_double_sided_shadows()` (`:788`, `:1392`). Every value the shadow
+  pass compares is written through a virtual setter of the geometry instance
+  or reported by a storage.
 - The shadow path clears `dirty` itself (`custom_shadow_renderer.cpp:2651`,
   `:2700`). No other reader of `is_dirty()` exists in the module.
 - The destructor raises the global revision
@@ -98,14 +111,18 @@ uploads the ranges whose content changed (`:180-231`).
 - `cached_gpu_caster_indices` was emitted in candidate order. Because that
   order changes on every frame, a revision of such a list would rise on every
   frame, and the GPU setup could never be reused.
+- Reading the generation of a surface and the shadow info of a material for
+  every slot of every candidate costs 0.97 ms on the benchmark scene, two
+  dependent cache misses per slot. The pass has to work from what the entry
+  owns and from what a storage reports.
 
 ### Constraints
 
 - `FRAMES_IN_FLIGHT` is 2. The caster store already keeps one buffer copy per
   frame slot.
-- `MeshStorage` reports no change of a surface material set on the mesh. The
-  shadow path does not detect that case today; this change keeps that
-  behaviour and does not add one.
+- `MeshStorage` notifies no dependency of a custom instance when the material of
+  a surface is set on the mesh (`mesh_storage.cpp:710-716`). The mesh change
+  window reports that mesh instead, and the shadow path needs no stamp for it.
 - The path without the handoff (`CUSTOM_RENDERER_SCENE_SHADOW_COPY=1`, other
   renderers) resolves the instances of each pass per view. It stays as it is.
 - The benchmark harness requires twelve CPU stage names
@@ -139,7 +156,6 @@ uploads the ranges whose content changed (`:180-231`).
   engine still does and the module does not read.
 - The geometry pool scan in `end_frame()` and the per-frame CPU draw items of
   the main camera. They are the next targets after this change.
-- Detecting a surface material that is replaced on the mesh itself.
 
 ## Decisions
 
@@ -157,11 +173,12 @@ moves to a header both files include.
 The entry holds:
 
 - the stamps: the transform and the transformed AABB of the instance, its layer
-  mask, double-sided flag, mesh RID, mesh instance RID, skeleton RID,
-  dependency serial, and the RIDs of the material override, the material
-  overlay and the surface materials;
-- the caster slots: store index, caster key and the eligibility values of each
-  surface, which is what `GPUCandidateCache` holds today;
+  mask, double-sided flag, mesh RID, mesh instance RID, skeleton RID, the RID
+  of the material override, the RID of the material overlay and the count and
+  fingerprint of the surface materials;
+- the caster slots: store index, caster key, the eligibility values of each
+  surface, which is what `GPUCandidateCache` holds today, and the RID of the
+  material the resolution used;
 - `requires_cpu`;
 - the frame in which the instance was last a candidate.
 
@@ -193,11 +210,11 @@ state it already has is not a change.
 | Layer mask, double-sided flag, mesh, mesh instance, skeleton | the field equals the stamp |
 | Material override, material overlay | the RID equals the stamp |
 | Surface materials | the count and an order-sensitive 64-bit fingerprint of the RIDs equal the stamps; `set_surface_materials()` computes the fingerprint, so the comparison reads no heap array |
-| A dependency of the instance changed: mesh, material or shader | the dependency serial of the instance differs from the stamp; the two dependency callbacks raise it |
-| A material parameter that changes the shadow info | the material check of the next decision |
+| Mesh data updated in place, a surface material replaced on the mesh, a surface added, removed or cleared in place | `MeshStorage` keeps a window of the meshes changed in one of these ways, and the shadow renderer reads it with a cursor and resolves the entries that use a mesh of the window. The engine reports none of these to a custom instance: a region update only raises the generation of the surface (`servers/rendering/renderer_rd/storage_rd/mesh_storage.cpp:602-680`), and the notifications of the other cases end at trackers that are never registered for a custom instance |
+| A material changed in place: a parameter, its shader, its next pass or its render priority | the material registry of the next decision, through `material_get_version()` |
 | The store recycled a caster record | `is_record_current()` fails for the slot |
 | A pooled range of one of its surfaces was released | the shadow renderer reads the release window of the geometry pool with its own cursor, as `_consume_scene_releases()` does for the scene registration, and records the serial of each released mesh; an entry stores the serial of its mesh and the release epoch at its resolution, and the pass compares the epoch first, so an instance that was not a candidate when the release happened is resolved again on the frame it returns; a window that moved past the cursor resolves every entry |
-| A conversion completed in the geometry pool | every entry of a candidate is resolved again in that frame |
+| A conversion completed in the geometry pool | the entries that hold `pending` are resolved again in that frame, and an entry that is still pending while the pool is idle is resolved in the next frame. An entry holds `pending` when `ensure_surface()` reported one of its surfaces as converting, as waiting for a job slot, or as failing because the pool had no free range or page budget, which are states of the pool and not of the surface. The two `unsupported_*` reasons are properties of the mesh data and are not retried |
 
 The comparison of one instance is bounded: twelve floats, six floats, a
 handful of fields and two integers. It reads no heap array. The surface
@@ -215,22 +232,101 @@ conversion completes in the pool the entries with `pending` set are resolved
 again. Before this change the completion cleared the whole cache for that
 purpose (`custom_shadow_renderer.cpp:2142-2147`). `shadow_geometry_ready` is
 never reset at run time, so without this mark an instance that appears after
-the warm-up would stay on the CPU path for good. The mark is set only when
-`ensure_surface()` reports a surface of that instance as still converting, not
-when any conversion is pending anywhere. The re-resolution has its own reason
-in the diagnostics, so the frame after a completion proves it without a probe.
+the warm-up would stay on the CPU path for good. The mark is set when
+`ensure_surface()` reports a surface of that instance as converting or as
+failing for a reason of the pool, and not when any conversion is pending
+anywhere. Marking every entry without a slot is wrong: a first attempt did that
+and resolved 2,221 entries of the benchmark in one frame, because an instance
+whose surfaces the pool cannot convert has no slot for good. The re-resolution
+has its own reason in the diagnostics, so the frame after a completion proves
+it without a probe.
+
+A resolution that finds a surface still converting leaves the entry without a
+slot and with `resolved` set. Its stamps then equal the values of the instance,
+so no comparison resolves it again. Two marks cover it: `pending`, which a
+frame with an idle pool turns into a resolution, and `conversion_invalidated`,
+which the completion of a conversion sets on every candidate that holds
+`pending`. A first version set the second mark and never read it, and an
+instance created after the warm-up stayed without a slot.
+
+The geometry pool serves the main pass too, so a conversion can complete in a
+frame whose candidate list is empty. The engine hands over no list in that
+frame (`servers/rendering/renderer_scene_cull.cpp:3858-3859`), so the walk that
+sets the mark has to test the pointer first.
 
 ### Material shadow info is checked once per material per frame
 
-Today a CPU fallback surface picks up a material change because the filter
-stage resolves it again on every frame. A GPU-drawn surface is resolved again
-only when its instance is marked dirty and the reuse fails, so the two kinds of
-surface behave differently. The entry stores the `MaterialShadowInfo` values of
-each surface. Once per frame the renderer computes the shadow info of every
-material that a stored entry refers to, with one computation per material RID,
-and marks the entries whose values differ. The cost is proportional to the
-number of materials, not to the number of instances, and the two kinds of
-surface behave the same.
+`frame_material_info` is cleared in `_release()` only
+(`custom_shadow_renderer.cpp:795-799`, twice), although its name says frame. The
+shadow info of a material RID is therefore read once for the lifetime of the
+renderer. A cull mode, transparency mode, albedo alpha, scissor threshold or
+albedo texture that changes in place reaches no shadow draw, on the CPU path as
+little as on the GPU path. This predates the change. It surfaced because the
+negative control with a cull mode changed in place reported nothing: the fresh
+resolution of the self-test read the same cache. No other property of the
+material is a better control for that reason.
+
+The map is cleared with the other per-frame containers of `render()`, so it
+holds the values of one frame and every consumer reads the current ones,
+including the CPU fallback surfaces that the filter stage resolves on every
+frame. A first attempt put that clear into `_release()` a second time instead,
+so the cache kept its lifetime.
+
+The GPU-drawn surfaces are covered by a registry and not by a comparison per
+slot. `RendererRD::MaterialStorage` already keeps a version per material. It
+rises on every parameter that is set to another value, on a shader change, on
+the next pass and on the render priority (`material_storage.h:538`,
+`material_storage.cpp:2318`, `:2561`, `:2573`, `:2617`, `:2740`, `:2752`). The
+shadow renderer keeps one registry entry per material RID that a caster slot
+uses, with the version and the `MaterialShadowInfo` values the resolution read.
+Once per frame it reads the version of every registered material, which is one
+lookup per material and none per surface. For a material whose version rose it
+computes the shadow info again and, when the values differ from the registered
+ones, puts the RID on the list of the frame. The candidate pass resolves an
+entry when one of its slots uses a material of that list, and skips the test
+with one branch while the list is empty, which it is in every frame in which no
+material changed. A parameter that the shadow pass does not read resolves
+nothing, because the values are compared and not the version.
+
+The material of a slot is resolved the way `_append_surface_draws()` resolves
+it: the override, then the surface material of the instance, then the material
+of the mesh surface. A first version of the helper left out the third, which is
+the common case, and compared the default values with themselves.
+
+### The pass does not poll state that lives in the engine
+
+A slot cannot hold the generation of its surface or the values of its material:
+they belong to the engine and change without the instance knowing. Reading them
+for every slot on every frame was measured. The material lookup added 0.48 ms
+and the surface lookup 0.49 ms to `Shadow: Candidate Pass` on the benchmark
+scene, which is about 0.17 us for each of the 2,803 slots: two dependent cache
+misses per slot, the hash table of the storage and the object behind it. The
+pass went from 1.321 ms to 2.290 ms and reads 2,803 surfaces to find that none
+changed. It also broke the rule that an unchanged instance costs no engine
+call.
+
+So the direction is the other way round. The storage that owns a value reports
+what changed, and the pass reads a value only for an entry that the report
+names:
+
+- `MeshStorage` publishes a window of the meshes changed in a way a cached
+  conversion or a cached material has to notice: the four region updates
+  (`mesh_storage.cpp:602-680`), `mesh_surface_set_material()` (`:710`) and the
+  three structure changes `mesh_add_surface()` (`:287`), `mesh_clear()` (`:955`)
+  and `mesh_surface_remove()` (`:986`). The window has the form of the release
+  window of the geometry pool: newest last, with a serial.
+- `MaterialStorage` needs no change, because its material version exists.
+
+The shadow renderer reads a window with a cursor, as it reads the release
+window of the pool. The entries published since the previous shadow frame go on
+the list of the frame, a window that moved past the cursor resolves every entry
+in that frame, and a 64-bit filter of the listed ids lets an entry skip the
+lookup into the list. The slot of an entry stores the RID of its material and
+nothing that can go stale. This is the only engine change of this change, and
+it touches no `RenderingServer` API. A global counter is not enough for that
+window: with a snapshot of a counter in every slot, one region update anywhere
+resolves every entry, which costs a 9.7 ms frame on the benchmark scene, and a
+mesh that is updated on every frame costs it on every frame.
 
 ### The filter stage reads the eligibility from the entry
 
@@ -239,6 +335,13 @@ surface behave the same.
 seeding of that map for unchanged instances, it reads the eligibility values
 from the entry of the instance. The per-view resolution of the 48 CPU fallback
 draws stays as it is.
+
+The filter stage has to pass the entry to the call. With the frame map cleared
+on every frame, a reused instance has no entry in that map, so without the
+entry every one of its surfaces is `gpu_eligible = false`
+(`custom_shadow_renderer.cpp:1292-1305`) and goes on the CPU draw list of every
+view (`:3669`) next to its GPU indirect draw. An instance whose surfaces are
+all drawn by the GPU path is not in the fallback list and is not affected.
 
 ### The caster list is emitted every frame in store index order
 
@@ -305,6 +408,15 @@ Its per-pass lists differ per view and are not candidates of the scene. It keeps
   the statistics of the frame are restored after the resolution. Both are
   read only while diagnostics are enabled.
 
+The fresh resolution of the self-test calls `ensure_surface()` and
+`write_caster()` for every candidate. It rewrites the records of the frame it
+checks and can queue a conversion, so it turns a stale entry into a current one
+in the frame that would show it. Timings and image comparisons therefore run
+with the self-test off. The main scene image comparison of
+`docs/benchmarks/gpu_scene_validation.md` has no moving caster and cannot show
+a stale caster; the reference for that is the shadow depth comparison of a
+moving caster in `docs/benchmarks/gpu_shadow_validation.md`.
+
 The self-test walks the candidate list, so it does not see the entry of an
 instance that is not a candidate. Such an entry is checked by its stamps on
 the frame the instance returns, and the acceptance covers that case.
@@ -327,6 +439,12 @@ instance loop, so their rows measured other intervals.
 The placement was verified by making one segment at a time about 1 ms slower
 and checking that only its row grew.
 
+The marker has to precede everything the candidate pass does. The material
+registry and the mesh change window are read before the walk, and a first
+version emitted `Shadow: Candidate Pass` after them, so their cost was
+measured in `Build Shadow Views` and the row of the candidate pass was too
+low by that amount.
+
 ## Data Flow
 
 ```
@@ -335,11 +453,14 @@ RendererSceneCull::_render_scene()
         |
         v
 CustomShadowRenderer::render()
+  MeshStorage change window, cursor  ->  list of the meshes changed
+  material registry, once per frame  ->  list of the materials whose values differ
   for each candidate:                   entry = instance->shadow_entry
-    stamps equal and casters current ->  touch casters
+    stamps equal, mesh and materials not on the lists,
+    casters current               ->  touch casters
     else                              ->  resolve: _append_surface_draws()
-                                          caster slots, eligibility values
-  once per frame: material shadow info ->  mark entries whose values differ
+                                          caster slots, eligibility values,
+                                          material RIDs, registry entries
   every frame: emit the caster list in store index order; the list revision
                rises only when that list differs from the previous frame
         |
@@ -370,9 +491,30 @@ CustomShadowRenderer::render()
   are listed in a table, the self-test compares against a full resolution on
   every frame, and the switch restores the full rebuild. The self-test has to
   prove that it detects a deliberately removed source.
-- **Material changes now reach GPU-drawn casters.** This is a behaviour change
-  and an improvement. A material that becomes alpha-scissor moves its caster to
-  the CPU path in the next frame.
+- **Polling the engine per slot.** A first version read the generation of every
+  surface and the shadow info of every material of every reused instance on
+  every frame and cost 0.97 ms on the benchmark scene. The specification
+  forbids an engine call for an unchanged instance for that reason.
+- **The dependency callbacks of a custom instance never run.** The first design
+  listed the dependency serial as the source for mesh and material changes. The
+  serial is removed with the dead code, and the two lists above are the source.
+- **Material changes now reach the shadow pass.** This is a behaviour change
+  and an improvement, and it covers the CPU path too. A material that becomes
+  alpha-scissor moves its caster to the CPU path in the next frame.
+- **A conversion completes in a frame without candidates.** The geometry pool
+  serves the main pass, so this is ordinary. The engine hands over no candidate
+  list in such a frame, and the first incremental pass dereferenced it in the
+  walk that marks the pending entries. Every walk over the scene candidates in
+  `render()` has to test the pointer.
+- **Mesh data updated in place is reported by nothing but the surface
+  generation.** The first incremental pass compared no generation, so the shadow
+  of such a surface kept the pooled range of the old data until something else
+  resolved the instance. Before the change every caster called
+  `ensure_surface()` on every frame, which saw the generation.
+- **The frame map is cleared, the filter stage is not told.** The first fix of
+  the surviving frame map cleared the map on every frame and left the filter
+  stage reading it. A reused instance with one CPU surface then had every
+  surface on the CPU draw list of every view.
 - **Memory per instance.** An entry with stamps and caster slots is larger than
   the cache entry it replaces, and it exists for every candidate, also for one
   that is not a candidate any more, until the instance is freed.
@@ -390,18 +532,47 @@ CustomShadowRenderer::render()
   restores the full rebuild on every frame through the same code.
 - `docs/gpu_scene_performance.md` is corrected with the new Collect rows. The
   old rows measured other intervals than their names.
-- No translation unit is added, no engine API changes, and the shadow images of
-  the earlier shadow changes have to pass unchanged.
+- One engine change: `MeshStorage` publishes a window of the meshes that
+  changed in place. No translation unit is added, no `RenderingServer` API
+  changes, and the shadow images of the earlier shadow changes have to pass
+  unchanged.
 
 ## Open Questions
 
-- How can the candidate pass get below 1.2 ms? A software prefetch of the
-  instances ahead of the loop is a cheap experiment (task 2.12). A copy of the
-  stamps in a contiguous array does not help, because the comparison still
-  reads the current values on the instances. Going further needs either a push
-  of the values out of the setters into a contiguous store, or a compact
-  candidate record written by the engine while it already touches every
-  instance for the candidate list. Both are a later change.
+- The candidate pass stays at about 1.3 ms, 0.6 us per candidate, and that is
+  the floor of this layout. A hit reads about a dozen cache lines that belong
+  to three heap objects: the instance (`transform`, `transformed_aabb`,
+  `layer_mask`, `mesh_instance`), its `data` object (mesh, skeleton, override,
+  overlay, double-sided flag) and its entry (the stamps and three heap arrays
+  for the slots). The store is not the cost: `is_record_current()` and
+  `touch_caster()` read three compact arrays, and the slot work measures
+  0.024 ms. A software prefetch reaches the first of these lines only, so the
+  experiment of task 2.12 was dropped. A copy of the stamps in a contiguous
+  array does not help either, because the comparison still reads the current
+  values on the instances.
+
+  The follow-up change `compact-shadow-heads` targets 0.2 ms in three steps
+  and without an engine change:
+
+  1. Each instance carries a head of at most 64 bytes: a 64-bit stamp that the
+     setter overrides maintain (the transform and the AABB in
+     `set_transform()`, the mesh, the mesh instance and the skeleton in
+     `set_mesh_instance()` and `set_skeleton()`, the override, the overlay and
+     the surface material fingerprint in the three material setters, the layer
+     mask and the double-sided flag in `set_layer_mask()` and
+     `set_cast_double_sided_shadows()`), the stamp of the last resolution, the
+     caster store indices of up to four surfaces and `requires_cpu`. The engine
+     calls all of these setters (`renderer_scene_cull.cpp:611`, `:775-788`).
+  2. Reverse indices from mesh id and from material RID to the instances that
+     hold an entry, so a mesh change, a pool release and a material change mark
+     their entries directly and the candidate walk tests no list.
+  3. A hit then reads one line of the instance and the three arrays of the
+     store per slot. The misses of consecutive candidates are independent, so
+     the processor overlaps them; the estimate is 0.05 to 0.15 ms.
+
+  The entry stays owned by the instance, so the first decision holds. The
+  self-test and the negative controls of this change are the guard against a
+  setter that is missed.
 - Should the engine keep a persistent pool of shadow casters instead of the
   AABB query? `Shadow Pool Query` costs 0.180 ms, so the gain is small. It is
   left for a later change.

@@ -14,13 +14,40 @@
 
 #include "gpu_shadow_caster_store.h"
 
+#include "servers/rendering/rendering_server_enums.h"
+
 #include "core/math/aabb.h"
 #include "core/math/transform_3d.h"
+
+// The parts of a material that change what its shadow caster looks like. It
+// lives here because the entry stores it and the renderer computes it.
+struct MaterialShadowInfo {
+	uint32_t alpha_mode = 0;
+	RSE::CullMode cull_mode = RSE::CULL_MODE_BACK;
+	RID texture;
+	uint32_t sampler_class = 5;
+	float alpha_threshold = 0.0f;
+	float albedo_alpha = 1.0f;
+	float alpha_hash_scale = 1.0f;
+
+	bool operator==(const MaterialShadowInfo &p_other) const {
+		return alpha_mode == p_other.alpha_mode &&
+				cull_mode == p_other.cull_mode &&
+				texture == p_other.texture &&
+				sampler_class == p_other.sampler_class &&
+				alpha_threshold == p_other.alpha_threshold &&
+				albedo_alpha == p_other.albedo_alpha &&
+				alpha_hash_scale == p_other.alpha_hash_scale;
+	}
+};
 
 // The shadow state an instance owns. The candidate pass reaches it without a
 // lookup and compares values instead of a list wide signature.
 
 struct ShadowCasterSlot {
+	// The material of this surface. The values are kept in the registry of the
+	// renderer, keyed by this RID, so the slot stores nothing that can go stale.
+	RID material;
 	bool resolved = false;
 	bool eligible = false;
 	bool written = false;

@@ -283,8 +283,48 @@ void MeshStorage::pop_surface_data_retention() {
 	surface_data_retention_users--;
 }
 
+// The window is process wide storage: a mesh can be published while the storage
+// object is being constructed or torn down, and a member would be used after its
+// destruction there.
+static uint64_t mesh_change_serial = 0;
+static uint64_t mesh_change_first_serial = 0;
+static Vector<uint64_t> recent_changed_meshes;
+
+uint64_t MeshStorage::get_mesh_change_serial() const {
+	return mesh_change_serial;
+}
+
+uint64_t MeshStorage::get_recent_mesh_change_first_serial() const {
+	return mesh_change_first_serial;
+}
+
+const Vector<uint64_t> &MeshStorage::get_recent_changed_meshes() const {
+	return recent_changed_meshes;
+}
+
+void MeshStorage::_publish_mesh_change(RID p_mesh) {
+	if (!p_mesh.is_valid()) {
+		return;
+	}
+	mesh_change_serial++;
+	if (recent_changed_meshes.size() >= MAX_RECENT_MESH_CHANGES) {
+		// Drop the oldest half at once: removing one entry per publish would move
+		// the rest of the window on every frame of a busy scene.
+		const uint32_t drop = MAX_RECENT_MESH_CHANGES / 2;
+		Vector<uint64_t> kept;
+		kept.resize(recent_changed_meshes.size() - drop);
+		for (uint32_t index = drop; index < recent_changed_meshes.size(); index++) {
+			kept.write[index - drop] = recent_changed_meshes[index];
+		}
+		recent_changed_meshes = kept;
+		mesh_change_first_serial += drop;
+	}
+	recent_changed_meshes.push_back(p_mesh.get_id());
+}
+
 /// Returns stride
 void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::SurfaceData &p_surface) {
+	_publish_mesh_change(p_mesh);
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL(mesh);
 
@@ -600,6 +640,7 @@ RSE::BlendShapeMode MeshStorage::mesh_get_blend_shape_mode(RID p_mesh) const {
 }
 
 void MeshStorage::mesh_surface_update_vertex_region(RID p_mesh, int p_surface, int p_offset, const Vector<uint8_t> &p_data) {
+	_publish_mesh_change(p_mesh);
 	ERR_FAIL_COND(p_data.is_empty());
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL(mesh);
@@ -620,6 +661,7 @@ void MeshStorage::mesh_surface_update_vertex_region(RID p_mesh, int p_surface, i
 }
 
 void MeshStorage::mesh_surface_update_attribute_region(RID p_mesh, int p_surface, int p_offset, const Vector<uint8_t> &p_data) {
+	_publish_mesh_change(p_mesh);
 	ERR_FAIL_COND(p_data.is_empty());
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL(mesh);
@@ -640,6 +682,7 @@ void MeshStorage::mesh_surface_update_attribute_region(RID p_mesh, int p_surface
 }
 
 void MeshStorage::mesh_surface_update_skin_region(RID p_mesh, int p_surface, int p_offset, const Vector<uint8_t> &p_data) {
+	_publish_mesh_change(p_mesh);
 	ERR_FAIL_COND(p_data.is_empty());
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL(mesh);
@@ -660,6 +703,7 @@ void MeshStorage::mesh_surface_update_skin_region(RID p_mesh, int p_surface, int
 }
 
 void RendererRD::MeshStorage::mesh_surface_update_index_region(RID p_mesh, int p_surface, int p_offset, const Vector<uint8_t> &p_data) {
+	_publish_mesh_change(p_mesh);
 	ERR_FAIL_COND(p_data.is_empty());
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL(mesh);
@@ -708,6 +752,7 @@ RID MeshStorage::mesh_surface_get_index_buffer_rd_rid(RID p_mesh, int p_surface)
 }
 
 void MeshStorage::mesh_surface_set_material(RID p_mesh, int p_surface, RID p_material) {
+	_publish_mesh_change(p_mesh);
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL(mesh);
 	ERR_FAIL_UNSIGNED_INDEX((uint32_t)p_surface, mesh->surface_count);
@@ -953,6 +998,7 @@ void MeshStorage::mesh_set_shadow_mesh(RID p_mesh, RID p_shadow_mesh) {
 }
 
 void MeshStorage::mesh_clear(RID p_mesh) {
+	_publish_mesh_change(p_mesh);
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL(mesh);
 
@@ -984,6 +1030,7 @@ void MeshStorage::mesh_clear(RID p_mesh) {
 }
 
 void MeshStorage::mesh_surface_remove(RID p_mesh, int p_surface) {
+	_publish_mesh_change(p_mesh);
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL(mesh);
 	ERR_FAIL_UNSIGNED_INDEX((uint32_t)p_surface, mesh->surface_count);

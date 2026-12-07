@@ -382,6 +382,17 @@ public:
 
 	bool owns_mesh(RID p_rid) { return mesh_owner.owns(p_rid); }
 
+	// Window of the meshes that changed in a way a cached conversion or a cached
+	// material of a consumer has to notice: surface data updated in place, a
+	// surface material set, and surfaces added, cleared or removed. The form is
+	// the release window of the batching geometry pool: newest last, with a
+	// serial, and bounded, so a consumer that falls behind resolves everything.
+	static constexpr uint32_t MAX_RECENT_MESH_CHANGES = 4096;
+	uint64_t get_mesh_change_serial() const;
+	uint64_t get_recent_mesh_change_first_serial() const;
+	const Vector<uint64_t> &get_recent_changed_meshes() const;
+	void _publish_mesh_change(RID p_mesh);
+
 	virtual RID mesh_allocate() override;
 	virtual void mesh_initialize(RID p_mesh) override;
 	virtual void mesh_free(RID p_rid) override;

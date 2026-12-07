@@ -34,6 +34,8 @@ The engine creates `RenderBaseColor` through a factory registered by this module
 - Packs compatible albedo textures into bounded material pages.
 - Preserves per-surface fallback for transparent, skinned, incompatible and
   unavailable-pipeline content.
+- Shadow candidate resolution is incremental per instance; see
+  `docs/incremental-shadow-update.md`.
 - Renders directional CSM, point cube/dual-paraboloid, and spot shadow-depth
   targets with CPU fallback and Vulkan GPU caster culling.
 

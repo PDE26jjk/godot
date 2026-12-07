@@ -4288,7 +4288,13 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 		}
 		BatchGroupKey key;
 		key.pipeline_key = item.pipeline_key;
-		key.geometry_page = item.geometry_page;
+		// A surface whose conversion is still running has no page range: its
+		// geometry is the engine array of that surface alone, so it must not share
+		// the arrays of a group with another surface. A key of its own gives it a
+		// group that binds its own arrays and keeps the draw path unchanged.
+		key.geometry_page = item.pooled_geometry
+				? item.geometry_page
+				: UINT32_MAX - item_index;
 		key.pass_index = item.pass_index;
 		key.order_priority = item.order_priority;
 		HashMap<BatchGroupKey, uint32_t, BatchGroupKey>::Iterator existing = batch_group_indices.find(key);
@@ -4351,6 +4357,22 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 				item_index);
 	}
 	batch_groups.resize(next_group_index);
+
+	for (const BatchGroup &group : batch_groups) {
+		if (group.item_indices.size() <= 1) {
+			continue;
+		}
+		for (uint32_t member_index : group.item_indices) {
+			const DrawItem &member = draw_items[member_index];
+			if (!member.pooled_geometry) {
+				ERR_PRINT(vformat(
+						"[CustomRenderer] group of %d items holds an unpooled surface, "
+						"which would draw the geometry of the first member",
+						int(group.item_indices.size())));
+				break;
+			}
+		}
+	}
 
 	uint32_t batch_command_count = 0;
 	for (BatchGroup &group : batch_groups) {

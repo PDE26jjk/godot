@@ -792,8 +792,9 @@ void CustomShadowRenderer::_release() {
 	frame_gpu_candidates.clear();
 	frame_instance_candidates.clear();
 	frame_cpu_fallback_instances.clear();
-	frame_material_info.clear();
 	frame_mesh_signature_cache.clear();
+	// The shadow info of a material is cached per frame, so a parameter changed
+	// in place reaches the entries of that frame instead of the next restart.
 	cached_gpu_caster_indices.clear();
 	cached_gpu_caster_keys.clear();
 	cached_gpu_caster_page_indices.clear();
@@ -938,7 +939,58 @@ RID CustomShadowRenderer::_get_indirect_uniform_set(
 	return uniform_set;
 }
 
-CustomShadowRenderer::MaterialShadowInfo
+RID CustomShadowRenderer::_surface_material(
+		const CustomGeometryInstance &p_instance, uint32_t p_surface_index) {
+	const CustomGeometryInstance::Data *data = p_instance.data;
+	if (!data) {
+		return RID();
+	}
+	if (data->material_override.is_valid()) {
+		return data->material_override;
+	}
+	if (p_surface_index < uint32_t(data->surface_materials.size()) &&
+			data->surface_materials[p_surface_index].is_valid()) {
+		return data->surface_materials[p_surface_index];
+	}
+	// Third fallback: the material the mesh surface itself carries.
+	RendererRD::MeshStorage *mesh_storage =
+			RendererRD::MeshStorage::get_singleton();
+	if (mesh_storage && data->base.is_valid()) {
+		return mesh_storage->mesh_surface_get_material(data->base, p_surface_index);
+	}
+	return RID();
+}
+
+MaterialShadowInfo CustomShadowRenderer::_surface_material_shadow_info(
+		const CustomGeometryInstance &p_instance, uint32_t p_surface_index) {
+	const CustomGeometryInstance::Data *data = p_instance.data;
+	if (!data) {
+		return MaterialShadowInfo();
+	}
+	RID material;
+	if (data->material_override.is_valid()) {
+		material = data->material_override;
+	} else if (p_surface_index < uint32_t(data->surface_materials.size()) &&
+			data->surface_materials[p_surface_index].is_valid()) {
+		material = data->surface_materials[p_surface_index];
+	} else {
+		// Third fallback, the material the mesh surface itself carries. The
+		// instance has no override then, which is the common case.
+		RendererRD::MeshStorage *mesh_storage =
+				RendererRD::MeshStorage::get_singleton();
+		if (mesh_storage && data->base.is_valid()) {
+			material = mesh_storage->mesh_surface_get_material(data->base,
+					p_surface_index);
+		}
+	}
+	if (material.is_null()) {
+		return MaterialShadowInfo();
+	}
+	// _get_material_shadow_info caches per material for the frame.
+	return _get_material_shadow_info(material);
+}
+
+MaterialShadowInfo
 CustomShadowRenderer::_get_material_shadow_info(RID p_material) {
 	HashMap<RID, MaterialShadowInfo>::Iterator existing =
 			frame_material_info.find(p_material);
@@ -1321,6 +1373,18 @@ bool CustomShadowRenderer::_append_surface_draws(
 				static const String watch_instance =
 						OS::get_singleton()->get_environment(
 								"CUSTOM_RENDERER_SHADOW_WATCH_INSTANCE");
+				static const bool watch_first =
+						OS::get_singleton()->get_environment(
+								"CUSTOM_RENDERER_SHADOW_WATCH_FIRST") == "1";
+				if (watch_first) {
+					print_line(vformat(
+							"[ShadowFirst] instance=%d surface=%d eligible=%d "
+							"reason=%s",
+							int(p_instance->get_instance_id()),
+							int(surface_index),
+							int(candidate_cache.eligible ? 1 : 0),
+							gpu_geometry_reason));
+				}
 				if (!watch_instance.is_empty() &&
 						watch_instance.to_int() ==
 								int(p_instance->get_instance_id())) {
@@ -1334,11 +1398,19 @@ bool CustomShadowRenderer::_append_surface_draws(
 							int(gpu_geometry.range.first_index),
 							int(gpu_geometry.range.index_count)));
 				}
-				if (!candidate_cache.eligible &&
-						gpu_geometry_reason == "geometry_pending") {
-					// Only this instance's own surface is still converting, so
-					// only this entry is resolved again when it completes.
-					resolve_had_pending = true;
+				if (!candidate_cache.eligible) {
+					// A reason that a later frame can turn around is a state of the
+					// pool: a conversion in flight, a failed allocation it may
+					// recover from, or a page budget that frees up. A layout the
+					// pool will refuse again does not make the entry pending, or the
+					// entry would be resolved on every frame for nothing.
+					const bool pool_state =
+							gpu_geometry_reason == "geometry_pending" ||
+							gpu_geometry_reason == "geometry_allocation_failed" ||
+							gpu_geometry_reason == "geometry_budget";
+					if (pool_state) {
+						resolve_had_pending = true;
+					}
 				}
 				if (candidate_cache.eligible) {
 					candidate_cache.geometry_page = gpu_geometry.page;
@@ -1876,6 +1948,10 @@ void CustomShadowRenderer::_dump_shadow_depth(
 			directional_texture,
 			".directional.bin");
 	if (directional_texture.is_null() || directional_data.is_empty()) {
+		// A frame without a directional shadow still has a positional atlas,
+		// which the dump above already wrote: only the cascade comparison below
+		// needs the directional texture.
+		print_line("[CustomShadowDepth] no directional texture in this frame");
 		return;
 	}
 
@@ -2207,13 +2283,18 @@ void CustomShadowRenderer::render(
 		// A conversion completed. The entries that were resolved while one of
 		// their surfaces was still converting are resolved again; an entry whose
 		// surfaces were all ready is untouched.
-		for (RenderGeometryInstance *geometry_instance : *active_scene_candidates) {
-			CustomGeometryInstance *instance =
-					static_cast<CustomGeometryInstance *>(geometry_instance);
-			ShadowInstanceState &state = instance->get_shadow_state();
-			if (state.pending) {
-				state.pending = false;
-				state.conversion_invalidated = true;
+		// The engine passes no list when the scene has no caster, so the marks of
+		// the entries cannot be walked in that frame.
+		if (active_scene_candidates) {
+			for (RenderGeometryInstance *geometry_instance :
+					*active_scene_candidates) {
+				CustomGeometryInstance *instance =
+						static_cast<CustomGeometryInstance *>(geometry_instance);
+				ShadowInstanceState &state = instance->get_shadow_state();
+				if (state.pending) {
+					state.pending = false;
+					state.conversion_invalidated = true;
+				}
 			}
 		}
 		cached_gpu_caster_indices.clear();
@@ -2273,6 +2354,11 @@ void CustomShadowRenderer::render(
 	frame.scene_pass = p_scene_pass;
 	frame.revision = p_scene_pass;
 	frame.views.reserve(p_render_data->render_shadow_count);
+	// The material shadow info is per frame: a parameter changed in place has to
+	// reach the entries of this frame, not of the next renderer restart.
+	frame_material_info.clear();
+	frame_changed_materials.clear();
+	frame_changed_material_filter = 0;
 	// Every per frame container is cleared here. The candidate map in particular
 	// holds values that are only valid for one frame: `written` guards the store
 	// write and `eligible` is the result of ensure_surface(), so a stale entry
@@ -2494,6 +2580,70 @@ void CustomShadowRenderer::render(
 
 	view_draws.resize(views.size());
 	CUSTOM_RENDERER_PROFILE_STAGE("Shadow: Candidate Pass");
+	// Read the version of every registered material once per frame. Only a
+	// material whose version rose is read again, and only a material whose
+	// values differ is named on the list of the frame.
+	RendererRD::MaterialStorage *material_storage =
+			RendererRD::MaterialStorage::get_singleton();
+	if (material_storage) {
+		for (KeyValue<RID, MaterialRegistryEntry> &entry : material_registry) {
+			const uint64_t version = material_storage->material_get_version(entry.key);
+			if (version == entry.value.version) {
+				continue;
+			}
+			entry.value.version = version;
+			const MaterialShadowInfo info = _get_material_shadow_info(entry.key);
+			if (!(info == entry.value.info)) {
+				entry.value.info = info;
+				frame_changed_materials.insert(entry.key);
+				frame_changed_material_filter |=
+						1ULL << (entry.key.get_id() & 63);
+			}
+		}
+	}
+	// The meshes whose data changed in place since the previous shadow frame. A
+	// window that moved past the cursor names nothing, so every entry is
+	// resolved once in that frame.
+	frame_changed_meshes.clear();
+	frame_changed_mesh_filter = 0;
+	frame_all_meshes_changed = false;
+	static const bool watch_windows_flag =
+			OS::get_singleton()->get_environment(
+					"CUSTOM_RENDERER_SHADOW_WATCH_WINDOWS") == "1";
+	RendererRD::MeshStorage *mesh_storage_for_changes =
+			RendererRD::MeshStorage::get_singleton();
+	if (mesh_storage_for_changes) {
+		const uint64_t change_serial = mesh_storage_for_changes->get_mesh_change_serial();
+		if (change_serial != mesh_change_serial_seen) {
+			const uint64_t first_serial =
+					mesh_storage_for_changes->get_recent_mesh_change_first_serial();
+			const Vector<uint64_t> &changed =
+					mesh_storage_for_changes->get_recent_changed_meshes();
+			if (mesh_change_serial_seen < first_serial) {
+				frame_all_meshes_changed = true;
+			} else {
+				for (uint64_t entry_serial = mesh_change_serial_seen;
+						entry_serial < change_serial; entry_serial++) {
+					const int index = int(entry_serial - first_serial);
+					if (index < 0 || index >= changed.size()) {
+						frame_all_meshes_changed = true;
+						continue;
+					}
+					frame_changed_meshes.insert(changed[index]);
+					frame_changed_mesh_filter |= 1ULL << (changed[index] & 63);
+				}
+			}
+			mesh_change_serial_seen = change_serial;
+			if (watch_windows_flag) {
+				print_line(vformat(
+						"[ShadowWatch] window frame=%d serial=%d seen=%d count=%d all=%d",
+						int(p_scene_pass), int(change_serial),
+						int(mesh_change_serial_seen),
+						int(frame_changed_meshes.size()),
+						int(frame_all_meshes_changed)));
+			}
+		}
+	}
 	// Why an entry was resolved again, recorded per resolution so the
 	// diagnostics can name it instead of guessing.
 	enum ResolveReason {
@@ -2505,6 +2655,7 @@ void CustomShadowRenderer::render(
 		RESOLVE_MATERIAL,
 		RESOLVE_FLAGS,
 		RESOLVE_DEPENDENCY,
+		RESOLVE_MESH_DATA,
 		RESOLVE_SLOT_MISMATCH,
 		RESOLVE_RECYCLED_CASTER,
 		RESOLVE_POOL_CONVERSION,
@@ -2517,6 +2668,15 @@ void CustomShadowRenderer::render(
 			!views.is_empty()) {
 		frame_cpu_fallback_instances.clear();
 		ShadowView &primary_view = views.write[0];
+		RendererRD::MeshStorage *mesh_storage =
+				RendererRD::MeshStorage::get_singleton();
+		// Read once per frame, not once per candidate: get_stats() copies the
+		// whole statistics block.
+		const bool pool_idle = !p_geometry_pool ||
+				p_geometry_pool->get_stats().pending_conversions == 0;
+		static const bool watch_windows =
+				OS::get_singleton()->get_environment(
+						"CUSTOM_RENDERER_SHADOW_WATCH_WINDOWS") == "1";
 		uint32_t cache_hits = 0;
 		uint32_t cache_misses = 0;
 		uint32_t resolve_reason_counts[RESOLVE_REASON_COUNT] = {};
@@ -2525,9 +2685,6 @@ void CustomShadowRenderer::render(
 		cached_gpu_caster_indices.clear();
 		cached_gpu_caster_keys.clear();
 		cached_cpu_fallback_instances.clear();
-		Vector<uint32_t> &rebuilt_caster_indices = cached_gpu_caster_indices;
-		Vector<GPUShadowCasterStore::CasterKey> &rebuilt_caster_keys =
-				cached_gpu_caster_keys;
 		// CUSTOM_RENDERER_SHADOW_INCREMENTAL=0 resolves every entry again, which
 		// is the same code path and the "before" of the change.
 		static const bool shadow_incremental_selftest =
@@ -2566,8 +2723,6 @@ void CustomShadowRenderer::render(
 			// setters raise the serial for a repeated write of a value the
 			// instance already had. With the incremental pass switched off the
 			// entry is resolved again, which is the "before" of the change.
-			const bool pool_idle = !p_geometry_pool ||
-					p_geometry_pool->get_stats().pending_conversions == 0;
 			// Negative control for the self-test: the transform stamp of one
 			// instance is not compared, so a moved instance is reused wrongly.
 			static const String test_skip_transform =
@@ -2608,6 +2763,25 @@ void CustomShadowRenderer::render(
 				// epoch instead, so it is resolved once.
 				HashMap<uint64_t, uint64_t>::Iterator released =
 						shadow_mesh_release_serial.find(state.mesh.get_id());
+				if (watch_windows &&
+						(frame_all_meshes_changed ||
+								(frame_changed_mesh_filter != 0 &&
+										frame_changed_meshes.has(state.mesh.get_id())) ||
+								released != shadow_mesh_release_serial.end())) {
+					print_line(vformat(
+							"[ShadowWatch] frame=%d mesh=%d in_window=%d in_table=%d "
+							"entry_serial=%d published=%d epoch=%d state_epoch=%d reason=%d",
+							int(p_scene_pass),
+							int(state.mesh.get_id()),
+							int(frame_all_meshes_changed || (frame_changed_mesh_filter != 0 &&
+									frame_changed_meshes.has(state.mesh.get_id()))),
+							int(released != shadow_mesh_release_serial.end()),
+							int(state.mesh_release_serial),
+							int(released != shadow_mesh_release_serial.end() ? released->value : 0),
+							int(shadow_release_epoch),
+							int(state.release_epoch),
+							int(resolve_reason)));
+				}
 				if (state.release_epoch != shadow_release_epoch &&
 						released == shadow_mesh_release_serial.end()) {
 					// The window moved past the cursor: the released meshes of the
@@ -2647,11 +2821,24 @@ void CustomShadowRenderer::render(
 			} else if (state.caster_indices.size() != state.caster_keys.size()) {
 				resolve_reason = RESOLVE_SLOT_MISMATCH;
 			}
+			if (resolve_reason == RESOLVE_NONE && state.resolved &&
+					(frame_all_meshes_changed ||
+							(frame_changed_mesh_filter != 0 &&
+									frame_changed_meshes.has(state.mesh.get_id())))) {
+				resolve_reason = RESOLVE_MESH_DATA;
+			}
 			bool records_valid = resolve_reason == RESOLVE_NONE;
 			for (uint32_t caster_slot = 0;
 					records_valid &&
 					caster_slot < uint32_t(state.caster_indices.size());
 					caster_slot++) {
+				if (frame_changed_material_filter != 0 &&
+						frame_changed_materials.has(
+								state.candidate_values[caster_slot].material)) {
+					records_valid = false;
+					resolve_reason = RESOLVE_MATERIAL;
+					break;
+				}
 				if (!caster_store->is_record_current(
 							state.caster_indices[caster_slot],
 							state.caster_keys[caster_slot])) {
@@ -2666,9 +2853,6 @@ void CustomShadowRenderer::render(
 						caster_slot < uint32_t(state.caster_indices.size());
 						caster_slot++) {
 					caster_store->touch_caster(state.caster_indices[caster_slot]);
-					rebuilt_caster_indices.push_back(
-							state.caster_indices[caster_slot]);
-					rebuilt_caster_keys.push_back(state.caster_keys[caster_slot]);
 				}
 				if (state.requires_cpu) {
 					frame_cpu_fallback_instances.push_back(instance);
@@ -2728,6 +2912,14 @@ void CustomShadowRenderer::render(
 				state.caster_indices.push_back(candidate->value.caster_index);
 				state.caster_keys.push_back(caster_key);
 				ShadowCasterSlot slot;
+				slot.material = _surface_material(*instance, caster_key.surface_index);
+				if (slot.material.is_valid() && material_storage) {
+					MaterialRegistryEntry &registered =
+							material_registry[slot.material];
+					registered.version =
+							material_storage->material_get_version(slot.material);
+					registered.info = _get_material_shadow_info(slot.material);
+				}
 				slot.resolved = candidate->value.resolved;
 				slot.eligible = candidate->value.eligible;
 				slot.written = candidate->value.written;
@@ -2742,18 +2934,8 @@ void CustomShadowRenderer::render(
 				frame_cpu_fallback_instances.push_back(instance);
 			}
 			instance->clear_dirty();
-			for (uint32_t caster_slot = 0;
-					caster_slot < uint32_t(state.caster_indices.size());
-					caster_slot++) {
-				rebuilt_caster_indices.push_back(
-						state.caster_indices[caster_slot]);
-				rebuilt_caster_keys.push_back(state.caster_keys[caster_slot]);
-			}
 		}
 
-		// Self-test: resolve every candidate again and compare the slots with the
-		// entries. It runs after the pass, so the frame it measures is the one
-		// the entries describe.
 		// Self-test: resolve every candidate again and compare what the entry
 		// claims with what the fresh resolution produces, including the semantic
 		// fields of the caster records the slots point at.
@@ -2867,8 +3049,22 @@ void CustomShadowRenderer::render(
 					if (before_index < 0) {
 						continue;
 					}
+					// Compare against the record the fresh resolution wrote, which may
+					// sit at a different store index than the one the entry keeps.
+					HashMap<GPUShadowCasterStore::CasterKey, GPUCandidateCache,
+							GPUShadowCasterStore::CasterKey>::Iterator fresh_candidate =
+							frame_gpu_candidates.find(state.caster_keys[slot_index]);
+					if (fresh_candidate == frame_gpu_candidates.end()) {
+						mismatches++;
+						if (mismatches <= 8) {
+							ERR_PRINT(vformat(
+									"[CustomShadowSelftest] instance=%d surface=%d field=fresh_slot_missing",
+									int(instance->get_instance_id()), int(surface)));
+						}
+						continue;
+					}
 					const GPUShadow::CasterRecord *record_after =
-							caster_store->get_record(state.caster_indices[slot_index]);
+							caster_store->get_record(fresh_candidate->value.caster_index);
 					if (!record_after) {
 						mismatches++;
 						if (mismatches <= 8) {
@@ -2899,12 +3095,41 @@ void CustomShadowRenderer::render(
 				print_line("[CustomShadowSelftest] no difference");
 			}
 		}
+		// Emit the casters in store index order. The order of the old list followed
+		// the candidate sequence, which the paged array changes on every frame, so
+		// the list was never equal between two frames even when nothing moved.
+		if (caster_store) {
+			cached_gpu_caster_indices.clear();
+			cached_gpu_caster_keys.clear();
+			const uint32_t used_records = caster_store->get_used_record_count();
+			for (uint32_t record_index = 0; record_index < used_records;
+					record_index++) {
+				if (!caster_store->is_record_used_this_frame(record_index)) {
+					continue;
+				}
+				cached_gpu_caster_indices.push_back(record_index);
+				cached_gpu_caster_keys.push_back(
+						caster_store->get_record_key(record_index));
+			}
+		}
+		if (shadow_diagnostics_enabled) {
+			// A value a test can compare between frames: two frames of a scene in
+			// which nothing moved have to emit the same list.
+			uint64_t list_hash = 0xCBF29CE484222325ULL;
+			for (uint32_t caster_index : cached_gpu_caster_indices) {
+				list_hash = mix_cache_value(list_hash, caster_index);
+			}
+			stats.caster_list_hash = list_hash;
+		}
 		cached_cpu_fallback_instances = frame_cpu_fallback_instances;
 		if (shadow_diagnostics_enabled) {
 			stats.cache_state = vformat(
-					"hits=%d misses=%d new=%d transform=%d mesh=%d "
+					"list=%s rebuilds=%d hits=%d misses=%d new=%d transform=%d mesh=%d "
 					"mesh_instance=%d material=%d flags=%d dependency=%d "
-					"slots=%d recycled=%d conversion=%d release=%d forced=%d",
+					"mesh_data=%d slots=%d recycled=%d conversion=%d "
+					"release=%d forced=%d",
+					String::num_uint64(stats.caster_list_hash, 16),
+					int(gpu_metadata_rebuilds),
 					int(cache_hits), int(cache_misses),
 					int(resolve_reason_counts[RESOLVE_NEW]),
 					int(resolve_reason_counts[RESOLVE_TRANSFORM]),
@@ -2913,6 +3138,7 @@ void CustomShadowRenderer::render(
 					int(resolve_reason_counts[RESOLVE_MATERIAL]),
 					int(resolve_reason_counts[RESOLVE_FLAGS]),
 					int(resolve_reason_counts[RESOLVE_DEPENDENCY]),
+					int(resolve_reason_counts[RESOLVE_MESH_DATA]),
 					int(resolve_reason_counts[RESOLVE_SLOT_MISMATCH]),
 					int(resolve_reason_counts[RESOLVE_RECYCLED_CASTER]),
 					int(resolve_reason_counts[RESOLVE_POOL_CONVERSION]),
@@ -2943,7 +3169,9 @@ void CustomShadowRenderer::render(
 						view,
 						p_geometry_pool,
 						draws,
-						true);
+						true,
+						nullptr,
+						&instance->get_shadow_state());
 			}
 			allow_gpu_candidates = previous_allow_gpu_candidates;
 		} else {
@@ -3031,84 +3259,29 @@ void CustomShadowRenderer::render(
 			}
 		}
 
-		uint64_t caster_list_signature = 0xE7037ED1A0B428DBULL;
-		uint64_t caster_state_signature = 0x8EBC6AF09C88C6E3ULL;
+		// Only the emitted list is summarised here. The content of the records is
+		// covered by the write revision of the store, so nothing reads a record
+		// per caster on this path.
+		uint64_t caster_list_signature = 0x2F6B4E1D8A3C5E71ULL;
 		caster_list_signature = mix_cache_value(
 				caster_list_signature, gpu_caster_indices.size());
 		for (uint32_t caster_index : gpu_caster_indices) {
 			caster_list_signature = mix_cache_value(
 					caster_list_signature, caster_index);
-			const GPUShadow::CasterRecord *caster =
-					caster_store->get_record(caster_index);
-			if (!caster) {
-				caster_state_signature = mix_cache_value(
-						caster_state_signature, UINT64_MAX);
-				continue;
-			}
-			const GPUShadow::CasterRevisions revisions =
-					GPUShadow::get_caster_revisions(*caster);
-			caster_state_signature = mix_cache_value(
-					caster_state_signature, revisions.transform);
-			caster_state_signature = mix_cache_value(
-					caster_state_signature, revisions.visibility);
-			caster_state_signature = mix_cache_value(
-					caster_state_signature, revisions.mask);
-			caster_state_signature = mix_cache_value(
-					caster_state_signature, revisions.light);
-			caster_state_signature = mix_cache_value(
-					caster_state_signature, revisions.mesh);
-			caster_state_signature = mix_cache_value(
-					caster_state_signature, revisions.surface);
-			caster_state_signature = mix_cache_value(
-					caster_state_signature, revisions.material);
-			caster_state_signature = mix_cache_value(
-					caster_state_signature, revisions.geometry);
-			caster_state_signature = mix_cache_value(
-					caster_state_signature, revisions.pipeline);
-			caster_state_signature = mix_cache_value(
-					caster_state_signature, caster->flags);
-			caster_state_signature = mix_cache_value(
-					caster_state_signature, caster->layer_mask);
-			caster_state_signature = mix_cache_value(
-					caster_state_signature, caster->caster_mask);
-			caster_state_signature = mix_cache_value(
-					caster_state_signature, caster->geometry_page);
-			caster_state_signature = mix_cache_value(
-					caster_state_signature, caster->first_index);
-			caster_state_signature = mix_cache_value(
-					caster_state_signature, caster->index_count);
-			caster_state_signature = mix_cache_value(
-					caster_state_signature, caster->pipeline_class);
-			caster_state_signature = mix_cache_value(
-					caster_state_signature,
-					float_bits(caster->bounds_center[0]));
-			caster_state_signature = mix_cache_value(
-					caster_state_signature,
-					float_bits(caster->bounds_center[1]));
-			caster_state_signature = mix_cache_value(
-					caster_state_signature,
-					float_bits(caster->bounds_center[2]));
-			caster_state_signature = mix_cache_value(
-					caster_state_signature,
-					float_bits(caster->bounds_extent[0]));
-			caster_state_signature = mix_cache_value(
-					caster_state_signature,
-					float_bits(caster->bounds_extent[1]));
-			caster_state_signature = mix_cache_value(
-					caster_state_signature,
-					float_bits(caster->bounds_extent[2]));
 		}
+		// The input of the GPU metadata is the view, the emitted caster list and
+		// the content of the store. Both are summarised by a revision that the
+		// producer raises on a real change, so nothing is scanned per caster here.
 		const uint64_t gpu_input_signature = mix_cache_value(
 				mix_cache_value(view_signature, caster_list_signature),
-				mix_cache_value(
-						CustomGeometryInstance::get_global_revision(),
-						caster_state_signature));
+				caster_store ? caster_store->get_write_revision() : 0);
 		const bool reuse_gpu_metadata = supported &&
 				cached_gpu_input_signature == gpu_input_signature &&
 				cached_gpu_view_pipeline_remaps.size() ==
 						int(views.size() * 3);
 
 		if (supported && !reuse_gpu_metadata) {
+			gpu_metadata_rebuilds++;
 			for (uint32_t caster_index : gpu_caster_indices) {
 				const GPUShadow::CasterRecord *caster =
 						caster_store->get_record(caster_index);
@@ -3850,14 +4023,11 @@ void CustomShadowRenderer::render(
 
 		print_line(vformat(
 				"[CustomShadowCache] revision_rise=%d dirty_marks=%d "
-				"transform_calls=%d transform_unchanged=%d "
-				"order_changed=%d membership_changed=%d reuse=%s",
+				"transform_calls=%d transform_unchanged=%d reuse=%s",
 				int(diagnostic_revision_rise),
 				int(diagnostic_dirty_marks),
 				int(diagnostic_transform_calls),
 				int(diagnostic_transform_unchanged),
-				int(stats.order_changed),
-				int(stats.membership_changed),
 				stats.cache_state));
 	}
 }

@@ -40,6 +40,17 @@
 
 #include <atomic>
 
+// The instance counters of the shadow diagnostics cost a load and a store in
+// every setter, so they are compiled in but only counted when switched on. The
+// flag is read on first use: a namespace scope initialization would call into
+// the engine before it exists.
+static bool shadow_counters_enabled() {
+	static const bool enabled =
+			OS::get_singleton()->get_environment(
+					"CUSTOM_RENDERER_SHADOW_DIAGNOSTICS") == "1";
+	return enabled;
+}
+
 class CustomGeometryInstance : public RenderGeometryInstanceBase {
 	static std::atomic<uint64_t> next_instance_id;
 	static std::atomic<uint64_t> global_revision;

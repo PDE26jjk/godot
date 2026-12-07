@@ -61,7 +61,9 @@ void CustomGeometryInstance::_mark_dirty() {
 	dirty = true;
 	dirty_serial++;
 	global_revision.fetch_add(1, std::memory_order_release);
-	get_shadow_diagnostics().dirty_marks++;
+	if (shadow_counters_enabled()) {
+		get_shadow_diagnostics().dirty_marks++;
+	}
 }
 
 uint32_t CustomGeometryInstance::take_scene_change_mask() {
@@ -71,10 +73,14 @@ uint32_t CustomGeometryInstance::take_scene_change_mask() {
 }
 
 void CustomGeometryInstance::set_transform(const Transform3D &p_transform, const AABB &p_aabb, const AABB &p_transformed_aabb) {
-	ShadowDiagnostics &diagnostics = get_shadow_diagnostics();
-	diagnostics.transform_calls++;
-	if (data && transform == p_transform) {
-		diagnostics.transform_unchanged++;
+	if (shadow_counters_enabled()) {
+		// The counters are read once per frame and written from the setters, so
+		// they are kept out of the path unless diagnostics are switched on.
+		ShadowDiagnostics &diagnostics = get_shadow_diagnostics();
+		diagnostics.transform_calls++;
+		if (data && transform == p_transform) {
+			diagnostics.transform_unchanged++;
+		}
 	}
 	RenderGeometryInstanceBase::set_transform(p_transform, p_aabb, p_transformed_aabb);
 	mark_scene_change(SCENE_CHANGE_TRANSFORM);

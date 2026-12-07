@@ -139,7 +139,131 @@ cannot reach. Reaching it needs the stamps of all candidates in one contiguous
 array that the pass walks in order, while the entry stays owned by the instance
 for the resolve path.
 
-## Tasks 2.6 and 2.8 Are Not Done
+## Final Segment Values
 
-- 2.6, one shadow info per material per frame: not started.
-- 2.8, the incremental self-test against a full resolution: not started.
+| Segment | Before | After |
+|---|---:|---:|
+| `Shadow: Candidate Pass` | 3.476 | 1.347 |
+| `Shadow: GPU Setup` | 1.025 | 0.203 |
+| `Record Shadow Views` | 0.640 | 0.656 |
+| Total CPU per frame | 10.88 | 7.65 |
+
+The caster list is emitted in caster store index order, which keeps the list equal
+between two frames of a scene in which nothing changed: the hash of the list was
+`1a68231061886a72` on all 447 measured frames of the benchmark scene. That is what
+lets the GPU metadata be reused instead of rebuilt, which is where the 0.82 ms of
+`Shadow: GPU Setup` went.
+
+## What Is Still Open
+
+- 2.16, the release fixture: an instance that owns a UV bearing `ArrayMesh` and
+  clears and re-adds its surface in place. The first attempt broke the fixture
+  scene and was reverted, so the release path of the entry is still not
+  exercised by a test.
+- 3.3 has its mechanism in place (`rebuilds` in the diagnostics line) but the
+  acceptance of "one rebuild in a static scene" is only shown indirectly, by the
+  constant list hash of the benchmark scene.
+- The remaining 1.35 ms of the candidate pass is the scattered read of the
+  per-instance entry, which the separate `compact-shadow-heads` change addresses.
+
+## Shadow Depth Comparison
+
+One run per configuration with `CUSTOM_RENDERER_SHADOW_DEPTH_DUMP`, dump frame 100,
+fixed 60 FPS, self-test off.
+
+| Case | Files | Incremental == full | CPU reference == incremental |
+|---|---|---|---|
+| Moving caster, directional CSM | 6 | 6 / 6 | 0 / 6 |
+| Moving light | 2 | 2 / 2 | 2 / 2 |
+| Static probe, positional atlas | 1 | 1 / 1 | 0 / 1 |
+
+The incremental path and the forced full resolution produce byte identical depth
+textures, which is the property this change has to hold.
+
+The CPU reference path (`CUSTOM_RENDERER_DISABLE_GPU_SHADOW_CULLING=1`) differs on
+the directional cascade textures only, and it differs the same way under the
+forced full resolution, so the difference is in the reference path and not in the
+incremental one.
+
+The dual paraboloid and spot cases produce no dump: the dump returns when the
+frame has no directional shadow texture, and those modes run without one.
+
+## GPU Metadata Reuse
+
+`rebuilds` in the diagnostics line counts the frames that built the GPU metadata
+instead of reusing it.
+
+| Scene | Frames | `rebuilds` |
+|---|---|---|
+| Benchmark | 447 | 1 (the first frame) |
+| `shadow_static_probe` | 120 | 2 (the second when a surface finishes converting) |
+| `gpu_scene_matrix` | 120 | 13 (each one a lifecycle event of the fixture) |
+
+The first row is the acceptance of 3.3: a scene in which nothing changes builds
+the metadata once and reuses it afterwards.
+
+## Both Scene Paths
+
+MSAA off, benchmark scene, 400 warm-up frames.
+
+| Segment | GPU path | CPU path |
+|---|---:|---:|
+| `Shadow: Candidate Pass` | 1.347 | 1.270 |
+| `Collect: Instance Loop` | 1.650 | 2.941 |
+| `Record Shadow Views` | 0.656 | 0.639 |
+| Total CPU per frame | 7.65 | 10.70 |
+
+The candidate pass is the same work on both paths: the entry and the caster
+store do not depend on which path feeds the geometry. The CPU path keeps its own
+cost in the collect segments, which this change does not touch.
+
+The rows for the CPU path are measured on the current tree only. The change
+targets the GPU path, and the CPU path was not rebuilt from the parent commit to
+record a before number.
+
+## The 0.2 ms Target
+
+The proposal estimated 0.2 ms for the candidate pass. The measured value is
+1.347 ms. A reused candidate costs about 0.6 us because it reads about a dozen
+cache lines across the instance, its data and its entry, and that is the floor of
+this layout, not a regression. `compact-shadow-heads` is the change that targets
+0.2 ms by packing the head of the entry into one cache line.
+
+## 5.1 Case Coverage
+
+One run per configuration with `CUSTOM_RENDERER_SHADOW_DEPTH_DUMP`, dump frame 45
+(145 for `long_hidden`), fixed frame rate, self-test off. The scene holds the
+directional cascades, an omni light in dual paraboloid mode, an omni light in cube
+mode and a spot light, so each hash compares every view type of that case. The
+pool converts the surfaces of the scene in frame 2, so the mutation at frame 20 and
+the dump at frame 45 sit well inside the settled state.
+
+| Case | Files | Incremental == full |
+|---|---|---|
+| Caster moves | 6 | 6 / 6 |
+| Instance hidden and shown again | 6 | 6 / 6 |
+| Material override changed | 6 | 6 / 6 |
+| Surface material changed | 6 | 6 / 6 |
+| Mesh reloaded | 6 | 6 / 6 |
+| Mesh surface updated in place | 6 | 6 / 6 |
+| Layer mask changed | 6 | 6 / 6 |
+| Cast shadows switched off | 6 | 6 / 6 |
+| Instance freed | 6 | 6 / 6 |
+| Instance made hidden | 6 | 6 / 6 |
+| Instance changed while hidden, then shown | 6 | 6 / 6 |
+| Stops casting shadows for 120 frames and returns | 6 | 6 / 6 |
+
+72 of 72 depth files are byte identical between the incremental path and the
+forced full resolution, which is stronger than the image tolerance the task asks
+for.
+
+The CPU reference path (`CUSTOM_RENDERER_DISABLE_GPU_SHADOW_CULLING=1`) matches the
+incremental hash in one case of twelve (the surface material change). Its
+difference in the other cases is the one recorded above: the reference path
+differs from both GPU paths, under the incremental and the forced full resolution
+alike, so it is a property of the reference path.
+
+`shadow_static_probe` creates its nodes in `_ready()`; the pool converts them in
+the frame they first become candidates, so from frame 2 the scene reports
+`gpu_casters=6` and `gpu_reason=selected`. A snapshot of the first frame shows
+`no_gpu_casters`, which is only the state before that conversion.

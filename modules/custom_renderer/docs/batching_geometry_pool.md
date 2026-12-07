@@ -2,7 +2,9 @@
 
 The first geometry-pool milestone converts supported static opaque surfaces to
 one canonical layout and retains those ranges across frames. Conversion runs on
-worker threads, while pending surfaces continue through the direct path.
+worker threads. A surface that is still converting keeps the engine arrays of
+that surface alone: it forms a geometry group of its own, so it can never share
+the vertex and index arrays of another surface.
 
 ## Canonical Layout
 

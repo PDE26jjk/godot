@@ -3530,55 +3530,119 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 	if (p_using_shadows &&
 			RendererSceneRenderShadowHandoff::are_scene_candidates_required()) {
 		RENDER_TIMESTAMP("CR: Shadow Pool Query");
-		instance_shadow_cull_result.clear();
 
-		struct CullAABB {
-			PagedArray<Instance *> *result;
+		// The filter runs inside the query, so the list of the frame is built in
+		// one pass and no second array of instances is kept. The indexer holds an
+		// instance once, so the deduplication set of the old path is not needed.
+		const bool compare_candidates =
+				OS::get_singleton()->get_environment(
+						"CUSTOM_RENDERER_SHADOW_COMPARE_CANDIDATES") == "1";
+
+		struct CullShadowCandidate {
+			Vector<RenderGeometryInstance *> *result;
+			uint32_t visible_layers;
 			_FORCE_INLINE_ bool operator()(void *p_data) {
-				result->push_back(static_cast<Instance *>(p_data));
+				Instance *instance = static_cast<Instance *>(p_data);
+				const bool is_inactive_particle =
+						instance->base_type == RSE::INSTANCE_PARTICLES &&
+						RSG::particles_storage->particles_is_inactive(
+								instance->base);
+				if (!instance->visible ||
+						!((1 << instance->base_type) &
+								RSE::INSTANCE_GEOMETRY_MASK) ||
+						!static_cast<InstanceGeometryData *>(instance->base_data)
+								 ->can_cast_shadows ||
+						(visible_layers & instance->layer_mask) == 0 ||
+						is_inactive_particle) {
+					return false;
+				}
+				InstanceGeometryData *geometry_data =
+						static_cast<InstanceGeometryData *>(instance->base_data);
+				if (geometry_data->material_is_animated) {
+					scene_shadow_material_animated = true;
+				}
+				if (instance->mesh_instance.is_valid()) {
+					RSG::mesh_storage->mesh_instance_check_for_update(
+							instance->mesh_instance);
+				}
+				if (result) {
+					result->push_back(geometry_data->geometry_instance);
+				}
 				return false;
 			}
 		};
 
-		CullAABB cull_aabb;
-		cull_aabb.result = &instance_shadow_cull_result;
+		CullShadowCandidate cull_candidate;
+		cull_candidate.result = &scene_shadow_candidates;
+		cull_candidate.visible_layers = p_visible_layers;
 		const AABB all_scene_bounds(
 				Vector3(-1.0e9, -1.0e9, -1.0e9),
 				Vector3(2.0e9, 2.0e9, 2.0e9));
 		scenario->indexers[Scenario::INDEXER_GEOMETRY].aabb_query(
-				all_scene_bounds, cull_aabb);
+				all_scene_bounds, cull_candidate);
 
-		RENDER_TIMESTAMP("CR: Shadow Pool Filter");
-		for (int i = 0; i < int(instance_shadow_cull_result.size()); i++) {
-			Instance *instance = instance_shadow_cull_result[i];
-			const bool is_inactive_particle =
-					instance->base_type == RSE::INSTANCE_PARTICLES &&
-					RSG::particles_storage->particles_is_inactive(instance->base);
-			if (!instance->visible ||
-					!((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) ||
-					!static_cast<InstanceGeometryData *>(instance->base_data)
-							->can_cast_shadows ||
-					(p_visible_layers & instance->layer_mask) == 0 ||
-					is_inactive_particle) {
-				continue;
+		if (compare_candidates) {
+			// Debug run of 4.1: build the old list as well and compare the two.
+			// The array is filled here only, so the release path never touches it.
+			instance_shadow_cull_result.clear();
+			scene_shadow_candidate_set.clear();
+			Vector<RenderGeometryInstance *> reference;
+			struct CullAABB {
+				PagedArray<Instance *> *result;
+				_FORCE_INLINE_ bool operator()(void *p_data) {
+					result->push_back(static_cast<Instance *>(p_data));
+					return false;
+				}
+			};
+			CullAABB cull_aabb;
+			cull_aabb.result = &instance_shadow_cull_result;
+			scenario->indexers[Scenario::INDEXER_GEOMETRY].aabb_query(
+					all_scene_bounds, cull_aabb);
+			for (int i = 0; i < int(instance_shadow_cull_result.size()); i++) {
+				Instance *instance = instance_shadow_cull_result[i];
+				const bool is_inactive_particle =
+						instance->base_type == RSE::INSTANCE_PARTICLES &&
+						RSG::particles_storage->particles_is_inactive(
+								instance->base);
+				if (!instance->visible ||
+						!((1 << instance->base_type) &
+								RSE::INSTANCE_GEOMETRY_MASK) ||
+						!static_cast<InstanceGeometryData *>(instance->base_data)
+								 ->can_cast_shadows ||
+						(p_visible_layers & instance->layer_mask) == 0 ||
+						is_inactive_particle) {
+					continue;
+				}
+				InstanceGeometryData *geometry_data =
+						static_cast<InstanceGeometryData *>(instance->base_data);
+				if (!scene_shadow_candidate_set.has(
+							geometry_data->geometry_instance)) {
+					scene_shadow_candidate_set.insert(
+							geometry_data->geometry_instance);
+					reference.push_back(geometry_data->geometry_instance);
+				}
 			}
-
-			InstanceGeometryData *geometry_data =
-					static_cast<InstanceGeometryData *>(instance->base_data);
-			if (geometry_data->material_is_animated) {
-				scene_shadow_material_animated = true;
+			HashSet<RenderGeometryInstance *> built;
+			for (RenderGeometryInstance *candidate : scene_shadow_candidates) {
+				built.insert(candidate);
 			}
-			if (instance->mesh_instance.is_valid()) {
-				RSG::mesh_storage->mesh_instance_check_for_update(
-						instance->mesh_instance);
+			uint32_t only_in_reference = 0;
+			uint32_t only_in_built = 0;
+			for (RenderGeometryInstance *candidate : reference) {
+				if (!built.has(candidate)) {
+					only_in_reference++;
+				}
 			}
-			if (!scene_shadow_candidate_set.has(
-						geometry_data->geometry_instance)) {
-				scene_shadow_candidate_set.insert(
-						geometry_data->geometry_instance);
-				scene_shadow_candidates.push_back(
-						geometry_data->geometry_instance);
+			for (RenderGeometryInstance *candidate : scene_shadow_candidates) {
+				if (!scene_shadow_candidate_set.has(candidate)) {
+					only_in_built++;
+				}
 			}
+			print_line(vformat(
+					"[CustomShadowCandidates] built=%d reference=%d "
+					"only_reference=%d only_built=%d",
+					int(scene_shadow_candidates.size()), int(reference.size()),
+					int(only_in_reference), int(only_in_built)));
 		}
 	}
 
