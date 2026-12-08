@@ -292,6 +292,11 @@ changes do not enable this logging by default.
   tracked by `renderer-editor-overlay-skinned-forward`.
 - Skinned and blend-shape forward surfaces use MeshStorage's active deformed
   buffers and decode its packed octahedral axis/tangent vertex attribute. The
+  forward shader exists in two variants for this reason: the pool layout reads
+  SNORM normals and tangents, the packed layout decodes the axis and the tangent,
+  and a draw picks the variant by where its vertices come from. A surface that is
+  both deformed and transparent therefore takes the packed variant and keeps the
+  blend state of its pipeline. The
   custom PBR path also converts authored albedo and emission colors to linear
   before writing material records. The fixed-phase image path and shadow
   revision checks are covered by the `skinned-deformation-consistency` change.
