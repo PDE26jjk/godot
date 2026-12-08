@@ -36,11 +36,18 @@ static const char clustered_forward_pbr_shader_glsl[] = R"glsl(
 #version 450
 #VERSION_DEFINES
 
-// Matches the canonical vertex format of the geometry pool: position, then the
-// normal and the tangent as SNORM bytes, with the binormal sign in tangent.w.
+#ifdef CUSTOM_RENDERER_PACKED_VERTEX
+// MeshStorage's deformed buffers pack the axis and the tangent into one
+// attribute and carry the angle that orients the tangent in position.w.
+layout(location = 0) in vec4 vertex_angle_attrib;
+layout(location = 1) in vec4 axis_tangent_attrib;
+#else
+// The geometry pool writes position, then the normal and the tangent as SNORM
+// bytes, with the binormal sign in tangent.w.
 layout(location = 0) in vec3 vertex_position_attrib;
 layout(location = 1) in vec4 vertex_normal_attrib;
 layout(location = 2) in vec4 vertex_tangent_attrib;
+#endif
 layout(location = 4) in vec2 vertex_uv;
 layout(location = 0) out vec3 world_position_interp;
 layout(location = 1) out vec3 normal_interp;
@@ -71,6 +78,64 @@ struct InstanceData {
 	uint padding;
 };
 
+
+#ifdef CUSTOM_RENDERER_PACKED_VERTEX
+const float VERTEX_PI = 3.14159265359;
+
+vec3 oct_to_vec3(vec2 p_octahedral) {
+	vec3 value = vec3(
+			p_octahedral,
+			1.0 - abs(p_octahedral.x) - abs(p_octahedral.y));
+	float mirror = max(-value.z, 0.0);
+	value.xy += mirror * -sign(value.xy);
+	return normalize(value);
+}
+
+void axis_angle_to_tbn(
+		vec3 p_axis,
+		float p_angle,
+		out vec3 r_tangent,
+		out vec3 r_binormal,
+		out vec3 r_normal) {
+	float cosine = cos(p_angle);
+	float sine = sin(p_angle);
+	vec3 one_minus_cosine_axis = (1.0 - cosine) * p_axis;
+	vec3 sine_axis = sine * p_axis;
+	r_tangent =
+			one_minus_cosine_axis.xxx * p_axis +
+			vec3(cosine, -sine_axis.z, sine_axis.y);
+	r_binormal =
+			one_minus_cosine_axis.yyy * p_axis +
+			vec3(sine_axis.z, cosine, -sine_axis.x);
+	r_normal =
+			one_minus_cosine_axis.zzz * p_axis +
+			vec3(-sine_axis.y, sine_axis.x, cosine);
+}
+
+void unpack_tbn(
+		vec4 p_axis_tangent,
+		float p_position_angle,
+		out vec3 r_normal,
+		out vec3 r_tangent,
+		out float r_binormal_sign) {
+	r_normal = oct_to_vec3(p_axis_tangent.xy * 2.0 - 1.0);
+	if (p_axis_tangent.z > 0.0 || p_axis_tangent.w < 1.0) {
+		vec2 signed_tangent = p_axis_tangent.zw * 2.0 - 1.0;
+		r_tangent = oct_to_vec3(vec2(
+				signed_tangent.x,
+				abs(signed_tangent.y) * 2.0 - 1.0));
+		r_binormal_sign = sign(signed_tangent.y);
+	} else {
+		r_binormal_sign = p_position_angle > 0.5 ? 1.0 : -1.0;
+		float angle =
+				abs(p_position_angle * 2.0 - 1.0) * VERTEX_PI;
+		vec3 binormal;
+		axis_angle_to_tbn(
+				r_normal, angle, r_tangent, binormal, r_normal);
+	}
+}
+#endif // CUSTOM_RENDERER_PACKED_VERTEX
+
 layout(set = 0, binding = 17, std430) readonly buffer Instances {
 	InstanceData records[];
 } instances;
@@ -82,10 +147,26 @@ void main() {
 			instance.transform_1,
 			instance.transform_2,
 			vec4(0.0, 0.0, 0.0, 1.0)));
+#ifdef CUSTOM_RENDERER_PACKED_VERTEX
+	vec3 unpacked_normal;
+	vec3 unpacked_tangent;
+	float binormal_sign;
+	unpack_tbn(
+			axis_tangent_attrib,
+			vertex_angle_attrib.w,
+			unpacked_normal,
+			unpacked_tangent,
+			binormal_sign);
+#else
 	const vec3 unpacked_normal = normalize(vertex_normal_attrib.xyz);
 	const vec3 unpacked_tangent = normalize(vertex_tangent_attrib.xyz);
 	const float binormal_sign = sign(vertex_tangent_attrib.w);
+#endif
+#ifdef CUSTOM_RENDERER_PACKED_VERTEX
+	vec4 world_position = model * vec4(vertex_angle_attrib.xyz, 1.0);
+#else
 	vec4 world_position = model * vec4(vertex_position_attrib, 1.0);
+#endif
 	mat3 normal_matrix = transpose(inverse(mat3(model)));
 	world_position_interp = world_position.xyz;
 	normal_interp = normalize(normal_matrix * unpacked_normal);

@@ -136,6 +136,9 @@ class ClusteredShadingStrategy : public CustomShadingStrategy {
 		bool page_rendering = false;
 		bool deferred_eligible = false;
 		bool forward_pbr_eligible = false;
+		// true when the vertices come from MeshStorage's deformed buffer, which
+		// packs the axis and the tangent instead of writing SNORM attributes
+		bool packed_vertex = false;
 		bool point_size_emulated = false;
 		uint32_t geometry_page = UINT32_MAX;
 		GPUBatching::GeometryRange geometry_range;
@@ -296,6 +299,9 @@ class ClusteredShadingStrategy : public CustomShadingStrategy {
 	RID page_shader;
 	RID batch_shader;
 	RID forward_pbr_shader;
+	// second variant of the same shader, for surfaces whose vertices come from
+	// MeshStorage's deformed buffers and carry the packed axis and tangent
+	RID forward_pbr_packed_shader;
 	RID deferred_surface_shader;
 	// Variant of the deferred surface shader that reads the persistent scene
 	// record at gl_InstanceIndex.
@@ -324,6 +330,7 @@ class ClusteredShadingStrategy : public CustomShadingStrategy {
 	RID batch_uniform_sets[GPUBatching::Budgets::FRAMES_IN_FLIGHT];
 	uint32_t batch_uniform_set_page_counts[GPUBatching::Budgets::FRAMES_IN_FLIGHT] = {};
 	RID forward_pbr_uniform_sets[GPUBatching::Budgets::FRAMES_IN_FLIGHT];
+	RID forward_pbr_packed_uniform_sets[GPUBatching::Budgets::FRAMES_IN_FLIGHT];
 	uint32_t forward_pbr_uniform_set_page_counts[GPUBatching::Budgets::FRAMES_IN_FLIGHT] = {};
 	uint32_t forward_pbr_uniform_set_generations[GPUBatching::Budgets::FRAMES_IN_FLIGHT] = {};
 	RID forward_pbr_directional_shadows[GPUBatching::Budgets::FRAMES_IN_FLIGHT];
@@ -405,6 +412,7 @@ class ClusteredShadingStrategy : public CustomShadingStrategy {
 	uint64_t page_shader_semantic_hash = 0;
 	uint64_t batch_shader_semantic_hash = 0;
 	uint64_t forward_pbr_shader_semantic_hash = 0;
+	uint64_t forward_pbr_packed_shader_semantic_hash = 0;
 	uint64_t deferred_surface_shader_semantic_hash = 0;
 	uint64_t scene_surface_shader_semantic_hash = 0;
 	uint64_t deferred_lighting_shader_semantic_hash = 0;
@@ -479,7 +487,7 @@ class ClusteredShadingStrategy : public CustomShadingStrategy {
 	RID _get_deferred_page_uniform_set(uint32_t p_frame_slot);
 	RID _get_page_uniform_set(uint32_t p_frame_slot);
 	RID _get_batch_uniform_set(uint32_t p_frame_slot);
-	RID _get_forward_pbr_uniform_set(uint32_t p_frame_slot);
+	RID _get_forward_pbr_uniform_set(uint32_t p_frame_slot, bool p_packed);
 	bool _create_deferred_lighting_uniform_set(RenderDataRD *p_render_data);
 	Color _get_material_color(RID p_material) const;
 	Color _get_material_color_param(RID p_material, const StringName &p_name, const Color &p_default) const;

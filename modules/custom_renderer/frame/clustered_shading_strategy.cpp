@@ -173,6 +173,38 @@ void ClusteredShadingStrategy::_initialize() {
 	forward_pbr_shader_semantic_hash =
 			material_shader_semantic_hash(clustered_forward_pbr_shader_glsl);
 
+	// The same shader compiled for surfaces whose vertices come from MeshStorage's
+	// deformed buffers: those carry a packed axis and tangent instead of the SNORM
+	// attributes the geometry pool writes.
+	// A shader section has to start with its own tag, so the define goes into each
+	// section instead of in front of the file.
+	String packed_forward_source;
+	{
+		const String source = clustered_forward_pbr_shader_glsl;
+		const Vector<String> source_lines = source.split("\n");
+		for (const String &line : source_lines) {
+			packed_forward_source += line + "\n";
+			// the version and the defines Godot injects have to stay first
+			if (line.begins_with("#VERSION_DEFINES")) {
+				packed_forward_source += "#define CUSTOM_RENDERER_PACKED_VERTEX 1\n";
+			}
+		}
+	}
+	Ref<RDShaderFile> forward_pbr_packed_file;
+	forward_pbr_packed_file.instantiate();
+	err = forward_pbr_packed_file->parse_versions_from_text(packed_forward_source);
+	if (err != OK) {
+		forward_pbr_packed_file->print_errors("ClusteredForwardPBRPacked");
+	}
+	ERR_FAIL_COND_MSG(
+			err != OK, "Unable to parse the clustered forward PBR shader.");
+	forward_pbr_packed_shader = rd->shader_create_from_spirv(
+			forward_pbr_packed_file->get_spirv_stages(),
+			"ClusteredForwardPBRPacked");
+	ERR_FAIL_COND(forward_pbr_packed_shader.is_null());
+	forward_pbr_packed_shader_semantic_hash =
+			material_shader_semantic_hash(packed_forward_source.utf8().get_data());
+
 	bool deferred_shaders_valid = true;
 	Ref<RDShaderFile> deferred_surface_shader_file;
 	deferred_surface_shader_file.instantiate();
@@ -1398,6 +1430,7 @@ bool ClusteredShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 					material_resolution.deferred_textures_paged &&
 					material_resolution.deferred_compatible &&
 					tangent_space_compatible;
+			item.packed_vertex = skinned || blend_shape;
 			item.forward_pbr_eligible =
 					storage_records_valid && page_rendering &&
 					material_resolution.deferred_compatible &&
@@ -1794,7 +1827,11 @@ bool ClusteredShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 	CUSTOM_RENDERER_PROFILE_STAGE("Upload Camera Data");
 	const RID forward_pbr_uniform_set =
 			deferred_active && forward_pbr_enabled
-			? _get_forward_pbr_uniform_set(frame_slot)
+			? _get_forward_pbr_uniform_set(frame_slot, false)
+			: RID();
+	const RID forward_pbr_packed_uniform_set =
+			deferred_active && forward_pbr_enabled
+			? _get_forward_pbr_uniform_set(frame_slot, true)
 			: RID();
 	if (forward_pbr_uniform_set.is_valid()) {
 		for (DrawItem &item : draw_items) {
@@ -1802,10 +1839,15 @@ bool ClusteredShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 				continue;
 			}
 			item.pipeline_key.shader_mode = SHADER_MODE_FORWARD_LIT;
-			item.shader = forward_pbr_shader;
-			item.shader_semantic_hash =
-					forward_pbr_shader_semantic_hash;
-			item.material_uniform_set = forward_pbr_uniform_set;
+			const bool packed_forward = item.packed_vertex;
+			item.shader = packed_forward ? forward_pbr_packed_shader
+										 : forward_pbr_shader;
+			item.shader_semantic_hash = packed_forward
+					? forward_pbr_packed_shader_semantic_hash
+					: forward_pbr_shader_semantic_hash;
+			item.material_uniform_set = packed_forward
+					? forward_pbr_packed_uniform_set
+					: forward_pbr_uniform_set;
 		}
 	}
 	if (material_resolution_frame % 120 == 0) {
@@ -1877,16 +1919,20 @@ bool ClusteredShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 	auto set_item_mode = [&](DrawItem &item, ShaderMode p_mode) {
 		item.pipeline_key.shader_mode = p_mode;
 		item.page_rendering = p_mode != SHADER_MODE_FALLBACK;
+		const bool packed_forward =
+				p_mode == SHADER_MODE_FORWARD_LIT && item.packed_vertex;
 		item.shader = p_mode == SHADER_MODE_BATCHED
 				? batch_shader
 				: p_mode == SHADER_MODE_MATERIAL_PAGE		? page_shader
-				: p_mode == SHADER_MODE_FORWARD_LIT ? forward_pbr_shader
-													: shader;
+				: p_mode == SHADER_MODE_FORWARD_LIT
+				? (packed_forward ? forward_pbr_packed_shader : forward_pbr_shader)
+				: shader;
 		item.shader_semantic_hash = p_mode == SHADER_MODE_BATCHED
 				? batch_shader_semantic_hash
 				: p_mode == SHADER_MODE_MATERIAL_PAGE ? page_shader_semantic_hash
 				: p_mode == SHADER_MODE_FORWARD_LIT
-				? forward_pbr_shader_semantic_hash
+				? (packed_forward ? forward_pbr_packed_shader_semantic_hash
+								  : forward_pbr_shader_semantic_hash)
 				: shader_semantic_hash;
 	};
 
@@ -3155,6 +3201,10 @@ void ClusteredShadingStrategy::release() {
 	if (forward_pbr_shader.is_valid()) {
 		rd->free_rid(forward_pbr_shader);
 		forward_pbr_shader = RID();
+	}
+	if (forward_pbr_packed_shader.is_valid()) {
+		rd->free_rid(forward_pbr_packed_shader);
+		forward_pbr_packed_shader = RID();
 	}
 	if (deferred_surface_shader.is_valid()) {
 		rd->free_rid(deferred_surface_shader);

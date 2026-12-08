@@ -332,7 +332,7 @@ RID ClusteredShadingStrategy::_get_page_uniform_set(uint32_t p_frame_slot) {
 }
 
 RID ClusteredShadingStrategy::_get_forward_pbr_uniform_set(
-		uint32_t p_frame_slot) {
+		uint32_t p_frame_slot, bool p_packed) {
 	RenderingDevice *rd = RD::get_singleton();
 	ERR_FAIL_NULL_V(rd, RID());
 	ERR_FAIL_COND_V(
@@ -348,7 +348,7 @@ RID ClusteredShadingStrategy::_get_forward_pbr_uniform_set(
 			: RID();
 	const RID positional_shadow_texture =
 			deferred_positional_shadow_texture;
-	if (forward_pbr_uniform_sets[p_frame_slot].is_valid() &&
+	if ((p_packed ? forward_pbr_packed_uniform_sets : forward_pbr_uniform_sets)[p_frame_slot].is_valid() &&
 			forward_pbr_uniform_set_page_counts[p_frame_slot] == page_count &&
 			forward_pbr_uniform_set_generations[p_frame_slot] == generation &&
 			forward_pbr_directional_shadows[p_frame_slot] ==
@@ -356,13 +356,13 @@ RID ClusteredShadingStrategy::_get_forward_pbr_uniform_set(
 			forward_pbr_positional_shadows[p_frame_slot] ==
 					positional_shadow_texture &&
 			rd->uniform_set_is_valid(
-					forward_pbr_uniform_sets[p_frame_slot])) {
-		return forward_pbr_uniform_sets[p_frame_slot];
+					(p_packed ? forward_pbr_packed_uniform_sets : forward_pbr_uniform_sets)[p_frame_slot])) {
+		return (p_packed ? forward_pbr_packed_uniform_sets : forward_pbr_uniform_sets)[p_frame_slot];
 	}
-	if (forward_pbr_uniform_sets[p_frame_slot].is_valid() &&
+	if ((p_packed ? forward_pbr_packed_uniform_sets : forward_pbr_uniform_sets)[p_frame_slot].is_valid() &&
 			rd->uniform_set_is_valid(
-					forward_pbr_uniform_sets[p_frame_slot])) {
-		rd->free_rid(forward_pbr_uniform_sets[p_frame_slot]);
+					(p_packed ? forward_pbr_packed_uniform_sets : forward_pbr_uniform_sets)[p_frame_slot])) {
+		rd->free_rid((p_packed ? forward_pbr_packed_uniform_sets : forward_pbr_uniform_sets)[p_frame_slot]);
 	}
 
 	Vector<RD::Uniform> uniforms;
@@ -463,15 +463,17 @@ RID ClusteredShadingStrategy::_get_forward_pbr_uniform_set(
 	cluster_runtime.append_id(
 			clustered_light_builder->get_runtime_state_buffer());
 	uniforms.push_back(cluster_runtime);
-	forward_pbr_uniform_sets[p_frame_slot] = rd->uniform_set_create(
-			uniforms, forward_pbr_shader, 0);
+	(p_packed ? forward_pbr_packed_uniform_sets : forward_pbr_uniform_sets)[p_frame_slot] = rd->uniform_set_create(
+			uniforms,
+			p_packed ? forward_pbr_packed_shader : forward_pbr_shader,
+			0);
 	forward_pbr_uniform_set_page_counts[p_frame_slot] = page_count;
 	forward_pbr_uniform_set_generations[p_frame_slot] = generation;
 	forward_pbr_directional_shadows[p_frame_slot] =
 			directional_shadow_texture;
 	forward_pbr_positional_shadows[p_frame_slot] =
 			positional_shadow_texture;
-	return forward_pbr_uniform_sets[p_frame_slot];
+	return (p_packed ? forward_pbr_packed_uniform_sets : forward_pbr_uniform_sets)[p_frame_slot];
 }
 
 RID ClusteredShadingStrategy::_get_batch_uniform_set(uint32_t p_frame_slot) {
