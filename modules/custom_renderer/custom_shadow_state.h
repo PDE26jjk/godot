@@ -74,7 +74,6 @@ struct ShadowInstanceState {
 	uint32_t surface_material_count = 0;
 	uint32_t layer_mask = 0;
 	bool double_sided = false;
-	uint64_t dependency_serial = 0;
 
 	// The resolved slots, sorted by surface index.
 	Vector<uint32_t> caster_indices;

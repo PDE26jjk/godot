@@ -157,7 +157,7 @@ the whole candidate set for that decision.
 ### Requirement: GPU shadow metadata is reused while its inputs are unchanged
 
 The renderer SHALL decide whether the GPU shadow metadata and the cull result
-are reused from the view description, a revision of the caster list and a write
+are reused from the view description, a signature of the caster list and a write
 revision of the caster store. The store SHALL raise its write revision when the
 content of a record changes and when a record is recycled, and SHALL NOT raise
 it when a record is rewritten with equal content.

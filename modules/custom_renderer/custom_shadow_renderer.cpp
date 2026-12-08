@@ -802,7 +802,6 @@ void CustomShadowRenderer::_release() {
 	cached_gpu_geometry_pages.clear();
 	cached_gpu_pipeline_classes.clear();
 	cached_gpu_view_pipeline_remaps.clear();
-	cached_cpu_fallback_instances.clear();
 	reported_gpu_path_reasons.clear();
 	standard_shader = RID();
 	dual_paraboloid_shader = RID();
@@ -1404,10 +1403,12 @@ bool CustomShadowRenderer::_append_surface_draws(
 					// recover from, or a page budget that frees up. A layout the
 					// pool will refuse again does not make the entry pending, or the
 					// entry would be resolved on every frame for nothing.
+					// The pool reports a state of the pool with a sentence of its own
+					// ("Vertex geometry budget exceeded."), so the test is on what
+					// cannot change rather than on an exact string: only the layout
+					// refusals are permanent.
 					const bool pool_state =
-							gpu_geometry_reason == "geometry_pending" ||
-							gpu_geometry_reason == "geometry_allocation_failed" ||
-							gpu_geometry_reason == "geometry_budget";
+							!gpu_geometry_reason.begins_with("unsupported_");
 					if (pool_state) {
 						resolve_had_pending = true;
 					}
@@ -2299,7 +2300,6 @@ void CustomShadowRenderer::render(
 		}
 		cached_gpu_caster_indices.clear();
 		cached_gpu_caster_keys.clear();
-		cached_cpu_fallback_instances.clear();
 		if (shadow_diagnostics_enabled &&
 				!reported_gpu_path_reasons.has("geometry_cache_invalidated")) {
 			reported_gpu_path_reasons.insert(
@@ -2326,6 +2326,7 @@ void CustomShadowRenderer::render(
 				// gap are unknown and every entry is invalidated by the epoch.
 				shadow_release_epoch++;
 				shadow_mesh_release_serial.clear();
+				shadow_mesh_release_filter = 0;
 			}
 			for (uint64_t entry_serial = shadow_release_serial_seen;
 					entry_serial < release_serial; entry_serial++) {
@@ -2335,6 +2336,8 @@ void CustomShadowRenderer::render(
 				}
 				shadow_mesh_release_serial.insert(
 						releases[index].mesh_id, entry_serial + 1);
+				shadow_mesh_release_filter |=
+						1ULL << (releases[index].mesh_id & 63);
 			}
 			shadow_release_serial_seen = release_serial;
 		}
@@ -2580,6 +2583,27 @@ void CustomShadowRenderer::render(
 
 	view_draws.resize(views.size());
 	CUSTOM_RENDERER_PROFILE_STAGE("Shadow: Candidate Pass");
+	// A material the storage no longer holds leaves the registry, or a scene that
+	// streams materials would keep every one of them for the lifetime of the
+	// renderer. The test is on the version the refresh loop already reads, so it
+	// costs one pass over the registry and nothing per caster slot: a material a
+	// static caster still depends on keeps its entry, whether or not that caster
+	// is ever resolved again.
+	{
+		Vector<RID> pruned;
+		for (const KeyValue<RID, MaterialRegistryEntry> &entry : material_registry) {
+			if (entry.value.version == 0) {
+				pruned.push_back(entry.key);
+			}
+		}
+		for (const RID &rid : pruned) {
+			HashMap<RID, MaterialRegistryEntry>::Iterator entry =
+					material_registry.find(rid);
+			if (entry != material_registry.end()) {
+				material_registry.remove(entry);
+			}
+		}
+	}
 	// Read the version of every registered material once per frame. Only a
 	// material whose version rose is read again, and only a material whose
 	// values differ is named on the list of the frame.
@@ -2654,7 +2678,6 @@ void CustomShadowRenderer::render(
 		RESOLVE_MESH_INSTANCE,
 		RESOLVE_MATERIAL,
 		RESOLVE_FLAGS,
-		RESOLVE_DEPENDENCY,
 		RESOLVE_MESH_DATA,
 		RESOLVE_SLOT_MISMATCH,
 		RESOLVE_RECYCLED_CASTER,
@@ -2684,7 +2707,6 @@ void CustomShadowRenderer::render(
 		// their capacity survives the frame and no copy is made per frame.
 		cached_gpu_caster_indices.clear();
 		cached_gpu_caster_keys.clear();
-		cached_cpu_fallback_instances.clear();
 		// CUSTOM_RENDERER_SHADOW_INCREMENTAL=0 resolves every entry again, which
 		// is the same code path and the "before" of the change.
 		static const bool shadow_incremental_selftest =
@@ -2754,13 +2776,16 @@ void CustomShadowRenderer::render(
 				resolve_reason = RESOLVE_POOL_CONVERSION;
 			} else if (state.resolved &&
 					(state.release_epoch != shadow_release_epoch ||
-							!shadow_mesh_release_serial.is_empty())) {
+							(shadow_mesh_release_filter != 0 &&
+									(shadow_mesh_release_filter &
+											(1ULL << (state.mesh.get_id() & 63))) != 0))) {
 				// A release invalidates only the entries of the released meshes.
-				// The per mesh table is empty except in a frame that released a
-				// range, so the lookup costs nothing on the frames that matter.
-				// An entry that missed a release while it was hidden finds an
-				// empty table when it returns and compares its serial against the
-				// epoch instead, so it is resolved once.
+				// The table keeps the serial of the last release of every mesh that
+				// was released since the beginning, so it is not empty on the frames
+				// that follow one; the bit filter keeps an entry from looking up a
+				// mesh that cannot be in it. An entry that missed a release while it
+				// was hidden finds no serial of its mesh and compares its epoch
+				// instead, so it is resolved once.
 				HashMap<uint64_t, uint64_t>::Iterator released =
 						shadow_mesh_release_serial.find(state.mesh.get_id());
 				if (watch_windows &&
@@ -2815,9 +2840,6 @@ void CustomShadowRenderer::render(
 					state.double_sided !=
 							instance->data->cast_double_sided_shadows) {
 				resolve_reason = RESOLVE_FLAGS;
-			} else if (state.dependency_serial !=
-					instance->get_dependency_serial()) {
-				resolve_reason = RESOLVE_DEPENDENCY;
 			} else if (state.caster_indices.size() != state.caster_keys.size()) {
 				resolve_reason = RESOLVE_SLOT_MISMATCH;
 			}
@@ -2880,7 +2902,6 @@ void CustomShadowRenderer::render(
 			state.surface_material_count = instance->get_surface_material_count();
 			state.layer_mask = instance->layer_mask;
 			state.double_sided = instance->data->cast_double_sided_shadows;
-			state.dependency_serial = instance->get_dependency_serial();
 			state.pending = resolve_had_pending;
 			state.conversion_invalidated = false;
 			state.release_epoch = shadow_release_epoch;
@@ -2987,18 +3008,24 @@ void CustomShadowRenderer::render(
 				ShadowInstanceState &state = instance->get_shadow_state();
 				Vector<GPUShadow::CasterRecord> records_before;
 				Vector<uint32_t> surfaces_before;
+				bool missing_record = false;
 				for (uint32_t slot_index = 0;
 						slot_index < uint32_t(state.caster_indices.size());
 						slot_index++) {
 					const GPUShadow::CasterRecord *record =
 							caster_store->get_record(state.caster_indices[slot_index]);
 					if (!record) {
+						// A slot whose record the store no longer returns is a
+						// mismatch of its own: skipping it would hide the case the
+						// self-test exists for.
+						missing_record = true;
 						continue;
 					}
 					records_before.push_back(*record);
 					surfaces_before.push_back(
 							state.caster_keys[slot_index].surface_index);
 				}
+				const bool requires_cpu_before = state.requires_cpu;
 				Vector<ShadowDraw> scratch_draws;
 				Vector<GPUShadowCasterStore::CasterKey> fresh_keys;
 				HashMap<uint64_t, InstanceCandidateSummary>::Iterator stale_summary =
@@ -3009,6 +3036,33 @@ void CustomShadowRenderer::render(
 				_append_surface_draws(instance, primary_view, p_geometry_pool,
 						scratch_draws, false, &fresh_keys);
 
+				if (missing_record) {
+					mismatches++;
+					if (mismatches <= 8) {
+						ERR_PRINT(vformat(
+								"[CustomShadowSelftest] instance=%d field=record_missing",
+								int(instance->get_instance_id())));
+					}
+				}
+				// The fresh resolution writes its own summary, not the entry, so the
+				// comparison has to read that summary: `state.requires_cpu` is still
+				// the value the entry held.
+				HashMap<uint64_t, InstanceCandidateSummary>::Iterator fresh_summary =
+						frame_instance_candidates.find(instance->get_instance_id());
+				const bool requires_cpu_fresh = fresh_summary !=
+						frame_instance_candidates.end();
+				if (requires_cpu_fresh &&
+						requires_cpu_before != fresh_summary->value.requires_cpu) {
+					mismatches++;
+					if (mismatches <= 8) {
+						ERR_PRINT(vformat(
+								"[CustomShadowSelftest] instance=%d field=requires_cpu "
+								"entry=%d fresh=%d",
+								int(instance->get_instance_id()),
+								int(requires_cpu_before ? 1 : 0),
+								int(fresh_summary->value.requires_cpu ? 1 : 0)));
+					}
+				}
 				uint32_t expected = 0;
 				for (const GPUShadowCasterStore::CasterKey &caster_key : fresh_keys) {
 					HashMap<GPUShadowCasterStore::CasterKey, GPUCandidateCache,
@@ -3121,11 +3175,10 @@ void CustomShadowRenderer::render(
 			}
 			stats.caster_list_hash = list_hash;
 		}
-		cached_cpu_fallback_instances = frame_cpu_fallback_instances;
-		if (shadow_diagnostics_enabled) {
+				if (shadow_diagnostics_enabled) {
 			stats.cache_state = vformat(
 					"list=%s rebuilds=%d hits=%d misses=%d new=%d transform=%d mesh=%d "
-					"mesh_instance=%d material=%d flags=%d dependency=%d "
+					"mesh_instance=%d material=%d flags=%d "
 					"mesh_data=%d slots=%d recycled=%d conversion=%d "
 					"release=%d forced=%d",
 					String::num_uint64(stats.caster_list_hash, 16),
@@ -3137,7 +3190,6 @@ void CustomShadowRenderer::render(
 					int(resolve_reason_counts[RESOLVE_MESH_INSTANCE]),
 					int(resolve_reason_counts[RESOLVE_MATERIAL]),
 					int(resolve_reason_counts[RESOLVE_FLAGS]),
-					int(resolve_reason_counts[RESOLVE_DEPENDENCY]),
 					int(resolve_reason_counts[RESOLVE_MESH_DATA]),
 					int(resolve_reason_counts[RESOLVE_SLOT_MISMATCH]),
 					int(resolve_reason_counts[RESOLVE_RECYCLED_CASTER]),
@@ -3244,9 +3296,6 @@ void CustomShadowRenderer::render(
 			!views.is_empty() &&
 			p_geometry_pool->get_canonical_vertex_format() != UINT64_MAX) {
 		bool supported = true;
-		for (const ShadowView &view : views) {
-		}
-
 		if (supported) {
 			gpu_caster_indices = cached_gpu_caster_indices;
 			if (gpu_caster_indices.is_empty() ||
@@ -3275,7 +3324,12 @@ void CustomShadowRenderer::render(
 		const uint64_t gpu_input_signature = mix_cache_value(
 				mix_cache_value(view_signature, caster_list_signature),
 				caster_store ? caster_store->get_write_revision() : 0);
-		const bool reuse_gpu_metadata = supported &&
+		// Control: the reuse of the metadata and of the cull result is switched off
+		// so a comparison against the CPU reference is not affected by it.
+		static const bool disable_reuse =
+				OS::get_singleton()->get_environment(
+						"CUSTOM_RENDERER_SHADOW_NO_REUSE") == "1";
+		const bool reuse_gpu_metadata = supported && !disable_reuse &&
 				cached_gpu_input_signature == gpu_input_signature &&
 				cached_gpu_view_pipeline_remaps.size() ==
 						int(views.size() * 3);
@@ -3440,7 +3494,7 @@ void CustomShadowRenderer::render(
 			if (shadow_diagnostics_enabled) {
 				rd->capture_timestamp("CR: Shadow GPU Cull Begin");
 			}
-			const bool reuse_static_result =
+			const bool reuse_static_result = !disable_reuse &&
 					cached_gpu_result_signature == gpu_input_signature &&
 					gpu_culling->has_cached_result(
 							gpu_max_view_casters,
@@ -3939,6 +3993,7 @@ void CustomShadowRenderer::render(
 			OS::get_singleton()->get_ticks_usec();
 	stats.submit_usec = submit_end_usec - gpu_setup_end_usec;
 	stats.cpu_usec = submit_end_usec - start_usec;
+	stats.scene_pass = p_scene_pass;
 	_dump_shadow_depth(p_render_data, light_storage, views);
 	const bool continuous_diagnostics =
 			OS::get_singleton()->get_environment(
@@ -3947,7 +4002,7 @@ void CustomShadowRenderer::render(
 			OS::get_singleton()->get_environment("CUSTOM_RENDERER_SHADOW_DIAGNOSTICS") == "1") {
 		diagnostics_printed = true;
 		print_line(vformat(
-				"[CustomShadow] views=%d directional=%d cube=%d dual_paraboloid=%d spot=%d "
+				"[CustomShadow] frame=%d views=%d directional=%d cube=%d dual_paraboloid=%d spot=%d "
 				"instances=%d draws=%d skipped=%d opaque=%d alpha_scissor=%d "
 				"alpha_hash=%d depth_prepass=%d double_sided=%d reverse_cull=%d "
 				"mesh_instance=%d gpu_writes=%d "
@@ -3964,6 +4019,7 @@ void CustomShadowRenderer::render(
 				"caster_active=%d caster_free=%d caster_stale=%d "
 				"view_usec=%d primary_view_usec=%d reuse_view_usec=%d "
 				"gpu_setup_usec=%d submit_usec=%d cpu_usec=%d",
+				int(stats.scene_pass),
 				int(stats.views),
 				int(stats.directional_views),
 				int(stats.cube_views),

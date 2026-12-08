@@ -152,6 +152,8 @@ public:
 		uint64_t gpu_shadow_usec = 0;
 		uint64_t submit_usec = 0;
 		uint64_t cpu_usec = 0;
+		// The scene pass this line describes, so a log can be read frame by frame.
+		uint64_t scene_pass = 0;
 		// Hash of the emitted caster list, so two frames can be compared.
 		uint64_t caster_list_hash = 0;
 	};
@@ -295,7 +297,6 @@ private:
 	HashMap<uint64_t, InstanceCandidateSummary> frame_instance_candidates;
 	HashMap<RID, uint64_t> frame_mesh_signature_cache;
 	Vector<CustomGeometryInstance *> frame_cpu_fallback_instances;
-	Vector<CustomGeometryInstance *> cached_cpu_fallback_instances;
 	HashMap<RID, MaterialShadowInfo> frame_material_info;
 	HashMap<RID, RID> indirect_uniform_sets;
 	HashMap<RID, RID> indirect_dual_paraboloid_uniform_sets;
@@ -357,6 +358,8 @@ private:
 	// Release serial of each mesh the pool released, so an entry can tell that
 	// its mesh was released while the instance was not a candidate.
 	HashMap<uint64_t, uint64_t> shadow_mesh_release_serial;
+	// One bit per mesh in that table, so an entry skips the lookup.
+	uint64_t shadow_mesh_release_filter = 0;
 	// Rises when the release window of the pool moved past the cursor, which
 	// invalidates every entry regardless of its mesh.
 	uint32_t shadow_release_epoch = 0;

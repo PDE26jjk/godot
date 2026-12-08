@@ -13,6 +13,16 @@ on both paths. That is not caused by this change.
 Bistro orthogonal view, 1,280x720, 2,025 visible surfaces. Median of the measured
 frames, one run per path.
 
+The `Shadow Pool Filter` segment no longer exists: the filter of the shadow
+candidates runs inside the whole scene query, so the timestamp that used to
+separate it was removed. `Shadow Pool Query` remains, and it measures the query
+itself: 0.918 ms on the CPU path and 0.919 ms on the GPU path (benchmark scene,
+MSAA off, 400 warm-up frames, 120 measured frames on the GPU path).
+
+| Stage (cpu_msec) | CPU path | GPU path |
+|---|---:|---:|
+| Shadow Pool Query | 0.918 | 0.919 |
+
 | Stage (cpu_msec) | CPU path | GPU path | Delta |
 |---|---:|---:|---:|
 | Collect Draw Items | 3.863 | 2.717 | -1.146 |
@@ -47,7 +57,6 @@ the numbers below come from markers at the head of their segments.
 | Build Shadow Views | 3.381 | 3.315 | -0.066 |
 | Filter Shadow Draws | 1.097 | 1.108 | +0.011 |
 | Record Opaque Surface Pass | 1.059 | 0.006 | **-1.053** |
-| Shadow Pool Filter | 0.893 | 0.940 | +0.047 |
 | Record Shadow Views | 0.635 | 0.629 | -0.006 |
 | Record Transparent Lighting | 0.567 | 0.540 | -0.027 |
 | Sort Draw Items | 0.520 | 0.128 | -0.392 |

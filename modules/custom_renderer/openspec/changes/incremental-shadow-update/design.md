@@ -355,9 +355,10 @@ records of the store are exactly the casters of the frame, and the store can
 hand them out in index order with one sequential scan.
 
 The emission performs no hash table operation and no allocation after its
-first frame, because the vectors keep their capacity. A list revision rises
-when an emitted list differs from the previous one, which in a static scene it
-does not.
+first frame, because the vectors keep its capacity. The list is summarised in a
+signature that is computed once per frame from the emitted indices
+(`custom_shadow_renderer.cpp:3265-3271`). It differs exactly when the list
+differs, which in a static scene it does not.
 
 `cached_cpu_fallback_instances` keeps the candidate order. It only feeds the
 per-view filter, and the order of the shadow draws in a view has no effect.
@@ -367,10 +368,11 @@ per-view filter, and the order of the shadow draws in a view has no effect.
 `GPUShadowCasterStore` gets a `write_revision` that `write_caster()` raises when
 the content of the record differs from the stored content, and that
 `_expire_unused_records()` raises when it recycles a record. The shadow
-renderer adds a list revision that rises when an emitted list differs from the
-previous one. `gpu_input_signature` is built from the view signature, the list
-revision and the store revision. The per-caster signature loop and the global
-revision are removed.
+renderer adds the signature of the emitted caster list. `gpu_input_signature`
+is built from the view signature, the list signature and the store revision.
+The per-caster signature loop and the global revision are removed from it; the
+walk over the records that remains rebuilds the metadata only when the
+signature changed, and the diagnostics count those frames in `rebuilds`.
 
 Without the content comparison, an instance that is resolved again with the
 same result would raise the store revision, rebuild the metadata and dispatch
@@ -461,14 +463,14 @@ CustomShadowRenderer::render()
     else                              ->  resolve: _append_surface_draws()
                                           caster slots, eligibility values,
                                           material RIDs, registry entries
-  every frame: emit the caster list in store index order; the list revision
-               rises only when that list differs from the previous frame
+  every frame: emit the caster list in store index order; the signature of
+               the list differs only when the list differs
         |
         v
   for each view: resolve the CPU fallback instances (unchanged, 0.067 ms)
         |
         v
-  store.write_revision, list revision, view signature
+  store.write_revision, list signature, view signature
     unchanged -> reuse metadata and cull result
     changed   -> rebuild metadata, dispatch cull
         |
@@ -491,6 +493,24 @@ CustomShadowRenderer::render()
   are listed in a table, the self-test compares against a full resolution on
   every frame, and the switch restores the full rebuild. The self-test has to
   prove that it detects a deliberately removed source.
+- **The CPU reference path differs from the GPU paths.** The committed depth
+  comparisons are byte identical between the incremental path and the forced
+  full resolution, in all 72 files. The CPU reference
+  (`CUSTOM_RENDERER_DISABLE_GPU_SHADOW_CULLING=1`) differs in 11 of the 12
+  cases and in the dumps of the moving caster and of the static probe. That
+  both GPU variants agree proves nothing about the reuse of the metadata and of
+  the cull result, because the forced full resolution takes the same reuse: its
+  records are written again with equal content, which leaves the write revision
+  alone. The one dump that matches is the one of the moving light, where the
+  view changes on every frame and nothing is reused. Two control runs settle
+  the cause. With `CUSTOM_RENDERER_SHADOW_NO_REUSE=1`, which switches off
+  both, the current tree produces the bytes of `ab2f43c44f`, the commit
+  before this change, and that commit differs from the CPU reference by the
+  same texels and the same maximum. The reuse does not change the result, and
+  the difference is not a defect of this change. It belongs to the two shadow
+  paths of the renderer on this scene and is to be investigated on its own;
+  the record of 2026-11-27 (`docs/benchmarks/gpu_shadow_validation.md`) shows
+  the two paths byte identical on a smaller scene.
 - **Polling the engine per slot.** A first version read the generation of every
   surface and the shadow info of every material of every reused instance on
   every frame and cost 0.97 ms on the benchmark scene. The specification

@@ -339,7 +339,13 @@ bool GPUShadowCasterStore::run_self_test(String &r_error) {
 	GPUShadow::CasterRecord first_record;
 	first_record.transform_revision = 1;
 	const uint32_t first_index = store.write_caster(first_key, first_record);
+	const uint64_t revision_after_first = store.get_write_revision();
 	const uint32_t repeated_index = store.write_caster(first_key, first_record);
+	if (store.get_write_revision() != revision_after_first) {
+		r_error = "A rewrite with equal content raised the write revision.";
+		store.release();
+		return false;
+	}
 	const uint32_t second_index = store.write_caster(second_surface, first_record);
 	if (first_index == INVALID_RECORD_INDEX || repeated_index != first_index ||
 			second_index == INVALID_RECORD_INDEX || second_index == first_index) {
@@ -366,8 +372,15 @@ bool GPUShadowCasterStore::run_self_test(String &r_error) {
 		return false;
 	}
 	first_record.transform_revision = 2;
+	first_record.transform[3] = 1.5f;
+	const uint64_t revision_before_change = store.get_write_revision();
 	if (store.write_caster(first_key, first_record) != first_index) {
 		r_error = "Updated caster changed its stable index.";
+		store.release();
+		return false;
+	}
+	if (store.get_write_revision() <= revision_before_change) {
+		r_error = "A changed transform did not raise the write revision.";
 		store.release();
 		return false;
 	}

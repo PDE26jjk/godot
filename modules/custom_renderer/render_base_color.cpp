@@ -66,20 +66,6 @@ public:
 
 } // namespace
 
-void RenderBaseColor::_geometry_instance_dependency_changed(Dependency::DependencyChangedNotification p_notification, DependencyTracker *p_tracker) {
-	CustomGeometryInstance *instance = static_cast<CustomGeometryInstance *>(p_tracker->userdata);
-	ERR_FAIL_NULL(instance);
-	instance->mark_dependency_changed();
-	instance->data->dirty_dependencies = true;
-}
-
-void RenderBaseColor::_geometry_instance_dependency_deleted(const RID &p_dependency, DependencyTracker *p_tracker) {
-	CustomGeometryInstance *instance = static_cast<CustomGeometryInstance *>(p_tracker->userdata);
-	ERR_FAIL_NULL(instance);
-	instance->mark_dependency_changed();
-	instance->data->dirty_dependencies = true;
-}
-
 void RenderBaseColor::_report_unsupported_once(const StringName &p_reason, const String &p_detail) {
 	if (reported_unsupported.has(p_reason)) {
 		return;
@@ -760,9 +746,6 @@ RenderGeometryInstance *RenderBaseColor::geometry_instance_create(RID p_base) {
 	CustomGeometryInstance *instance = memnew(CustomGeometryInstance);
 	instance->data->base = p_base;
 	instance->data->base_type = type;
-	instance->data->dependency_tracker.userdata = instance;
-	instance->data->dependency_tracker.changed_callback = _geometry_instance_dependency_changed;
-	instance->data->dependency_tracker.deleted_callback = _geometry_instance_dependency_deleted;
 	instance->_mark_dirty();
 	return instance;
 }

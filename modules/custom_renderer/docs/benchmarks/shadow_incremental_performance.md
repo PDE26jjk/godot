@@ -143,10 +143,10 @@ for the resolve path.
 
 | Segment | Before | After |
 |---|---:|---:|
-| `Shadow: Candidate Pass` | 3.476 | 1.347 |
-| `Shadow: GPU Setup` | 1.025 | 0.203 |
+| `Shadow: Candidate Pass` | 3.476 | 1.332 |
+| `Shadow: GPU Setup` | 1.025 | 0.199 |
 | `Record Shadow Views` | 0.640 | 0.656 |
-| Total CPU per frame | 10.88 | 7.65 |
+| Total CPU per frame | 10.88 | 7.66 |
 
 The caster list is emitted in caster store index order, which keeps the list equal
 between two frames of a scene in which nothing changed: the hash of the list was
@@ -156,13 +156,14 @@ lets the GPU metadata be reused instead of rebuilt, which is where the 0.82 ms o
 
 ## What Is Still Open
 
-- 2.16, the release fixture: an instance that owns a UV bearing `ArrayMesh` and
-  clears and re-adds its surface in place. The first attempt broke the fixture
-  scene and was reverted, so the release path of the entry is still not
-  exercised by a test.
-- 3.3 has its mechanism in place (`rebuilds` in the diagnostics line) but the
-  acceptance of "one rebuild in a static scene" is only shown indirectly, by the
-  constant list hash of the benchmark scene.
+- The release path of an entry is exercised by `shadow_invalidation_test.gd
+  --release-event=1`, whose four phases are a clear at frame 30, a re-add at 35, a
+  vertex region at 40, and hide at 45 with a clear at 50 and a new surface at 55.
+  `release=` rises on frames 20 and 22, which the window log identifies as the
+  range the pool held provisionally being released when the conversion of that
+  surface completes. The fixture events themselves produce no resolution with
+  that reason: around the clear the counters read `transform=2` and
+  `mesh_data=0`, and `mesh_data` and `recycled` stay zero from frame 26 to 44.
 - The remaining 1.35 ms of the candidate pass is the scattered read of the
   per-instance entry, which the separate `compact-shadow-heads` change addresses.
 
@@ -208,10 +209,11 @@ MSAA off, benchmark scene, 400 warm-up frames.
 
 | Segment | GPU path | CPU path |
 |---|---:|---:|
-| `Shadow: Candidate Pass` | 1.347 | 1.270 |
-| `Collect: Instance Loop` | 1.650 | 2.941 |
-| `Record Shadow Views` | 0.656 | 0.639 |
-| Total CPU per frame | 7.65 | 10.70 |
+| `Shadow: Candidate Pass` | 1.332 | 1.331 |
+| `Collect: Instance Loop` | 1.716 | 2.990 |
+| `Record Shadow Views` | 0.630 | 0.639 |
+| `Shadow Pool Query` | 0.923 | 0.918 |
+| Total CPU per frame | 7.66 | 10.70 |
 
 The candidate pass is the same work on both paths: the entry and the caster
 store do not depend on which path feeds the geometry. The CPU path keeps its own
@@ -224,7 +226,7 @@ record a before number.
 ## The 0.2 ms Target
 
 The proposal estimated 0.2 ms for the candidate pass. The measured value is
-1.347 ms. A reused candidate costs about 0.6 us because it reads about a dozen
+1.332 ms. A reused candidate costs about 0.6 us because it reads about a dozen
 cache lines across the instance, its data and its entry, and that is the floor of
 this layout, not a regression. `compact-shadow-heads` is the change that targets
 0.2 ms by packing the head of the entry into one cache line.

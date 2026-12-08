@@ -75,8 +75,6 @@ class RenderBaseColor : public RendererSceneRenderRD {
 	bool shadow_recreate_test_done = false;
 	bool indirect_count_test_done = false;
 
-	static void _geometry_instance_dependency_changed(Dependency::DependencyChangedNotification p_notification, DependencyTracker *p_tracker);
-	static void _geometry_instance_dependency_deleted(const RID &p_dependency, DependencyTracker *p_tracker);
 
 	void _report_unsupported_once(const StringName &p_reason, const String &p_detail = String());
 	void _apply_shadow_lifecycle_test_hooks();

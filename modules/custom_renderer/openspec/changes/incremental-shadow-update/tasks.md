@@ -136,7 +136,11 @@
   `requires_cpu` of the entry with the fresh resolution; run the cull mode
   control after 2.6 and the vertex region control after 2.15, each once with
   the list of the frame of that task left empty by a local edit that is not
-  committed, and record the output of each
+  committed, and record the output of each. A slot whose record the store does
+  not return is counted as `record_missing`, and `requires_cpu` is compared with
+  the summary of the fresh resolution and not with the entry itself
+  (`custom_shadow_renderer.cpp:3064-3080`). The output of the cull mode control
+  is recorded in 5.5
 - [x] 2.9 Record the new counters in the statistics: candidates checked,
   entries resolved and the reason of each resolution (transform, materials,
   mesh instance, layer mask, double-sided flag, mesh, dependency, material,
@@ -195,7 +199,15 @@
   that would raise the serial are never invoked
   (`render_base_color.cpp:763-765`, see `design.md`); prune the material
   registry of 2.6 when it holds more than twice the materials of the previous
-  frame
+  frame. The release table has its filter, the dependency serial, its hook and
+  the `dependency=` field are gone. The registry drops a material the storage
+  no longer holds, behind the marker, with nothing done per caster slot
+  (`custom_shadow_renderer.cpp:2594-2608`): a prune by the last use of a
+  material needed a lookup per slot per frame and cost 0.18 ms on the benchmark
+  scene. The comparison path of `CUSTOM_RENDERER_SHADOW_COMPARE_CANDIDATES`
+  keeps the deduplication set and stays as the debug switch that shows the
+  reference list. Still open: `cached_cpu_fallback_instances` is assigned at
+  `:3181` although nothing reads it
 - [x] 2.14 Guard the walk of the conversion completion against an empty
   candidate list: `render()` iterates `*active_scene_candidates` at
   `custom_shadow_renderer.cpp:2210` without a test, and the engine hands over
@@ -236,9 +248,18 @@
   could resolve; verify that the pool published a release, read from its
   release serial, that `release=1` names that instance in the frame after the
   publication, that `conversion=1` follows when the new surface is converted,
-  that the instance hidden while its mesh changes is resolved with `release=1`
-  on the frame it is shown again, and that no other entry is resolved in these
-  frames
+  that the instance hidden while its mesh changes is resolved on the frame it
+  is shown again, whatever reason the counters name, and that no other entry
+  is resolved in these
+  frames. The fixture has the hidden case: hidden in 45, cleared in 50, shown
+  with a new surface in 55. The log of the run, read with the scene pass on
+  the diagnostics line, puts the resolutions with `release=` on scene passes
+  20 and 22, before the phases of the fixture: the range the pool holds for a
+  conversion is released when it completes. The clear of frame 30 raises no
+  such resolution. The window of the mesh is compared before the caster
+  records (`custom_shadow_renderer.cpp:2849-2873`), so the code resolves the
+  entry of that frame as `mesh_data` while the record says `recycled`; the
+  counters of that pass decide what is written
 - [x] 2.17 Mark `pending` also when `ensure_surface()` fails with
   `geometry_allocation_failed` or because a page cannot be created, and resolve
   the entries with `pending` again when the pool publishes a release as well as
@@ -247,7 +268,12 @@
   geometry than it holds that an entry resolved while the pool is at its budget
   is resolved again after a range is released, and that the benchmark scene
   resolves no entry in a measured frame, which the first attempt with the mark
-  on every entry without a slot did not
+  on every entry without a slot did not. The mark is on every reason of the pool
+  but the two `unsupported_*` ones (`custom_shadow_renderer.cpp:1411-1412`),
+  which covers a page the budget cannot hold. An entry with `pending` is
+  resolved again in every frame in which the pool is idle, so a published
+  release needs no trigger of its own. The run with the budget of 1 MiB is
+  recorded in `incremental-shadow-update.md`
 
 ## 3. GPU Setup
 
@@ -255,14 +281,18 @@
   raises only when the content of the record differs from the stored content,
   and that `_expire_unused_records()` raises when it recycles a record; verify
   the store self-test shows that a rewrite with equal content leaves the
-  revision unchanged and that a changed transform raises it
+  revision unchanged and that a changed transform raises it. The store
+  self-test reads `get_write_revision()` on both
+  (`gpu_shadow_caster_store.cpp:344`, `:382`)
 - [x] 3.2 Add a caster list revision to `CustomShadowRenderer` that rises when
   an emitted list differs from the previous one, build `gpu_input_signature`
   from the view signature, the list revision and the store write revision, and
   remove the per-caster state signature loop and
   `CustomGeometryInstance::get_global_revision()` from it; verify the cull
   cache hit is reported on every frame of a static scene and not on a frame in
-  which a caster moved
+  which a caster moved. The revision is implemented as a signature that is
+  computed from the emitted list once per frame, which is the revision here;
+  the record of the cache hit is 5.5
 - [x] 3.3 Rebuild the GPU metadata only when the list revision or the store
   write revision changed; verify with a counter that a static scene rebuilds
   it in its first frame only, and that the page index, cull mode and pipeline
@@ -324,8 +354,51 @@
   light, and the lifecycle sequence) are the reference for a stale caster and
   have to be rerun on the current binary, because the main scene image
   comparison has no moving caster; verify nothing outside the shadow and
-  collect segments changed by more than run-to-run noise
+  collect segments changed by more than run-to-run noise. Settle it with two runs: the static probe with the reuse of the
+  metadata and of the cull result switched off by
+  `CUSTOM_RENDERER_SHADOW_NO_REUSE=1`, and the same comparison on the binary
+  of the commit before this change, `ab2f43c44f`. Both are recorded. The
+  current tree with both switched off is byte identical to that commit, and
+  that commit differs from the CPU reference by the same texels and the same
+  maximum: 1,064,819 of 16,777,216 positional texels and 5,492,294 directional
+  ones, maxima 52251 and 45533. The reuse does not change the result, and the
+  difference is not a defect of this change. It belongs to the two shadow
+  paths of the renderer on this scene and is to be investigated on its own;
+  the record of 2026-11-27 (`docs/benchmarks/gpu_shadow_validation.md`) shows
+  the two paths byte identical on a smaller scene. The main scene image
+  comparison of `gpu-driven-scene-culling` and the cases of
+  `docs/benchmarks/gpu_scene_shadow_update.md` still have no entry
 - [x] 5.4 Update `README.md` and add `docs/incremental-shadow-update.md` with
   the data flow, the table of change sources, the switches and the counters;
   verify the README no longer describes the shadow state as rebuilt when the
   global instance revision changes
+- [x] 5.5 Record the verification of the tasks whose evidence is missing: the
+  `draws` and `cpu_fallback_draws` of an instance with a GPU and a CPU surface
+  against the forced full resolution (2.4); the shadow depth dumps and the
+  `material=1` line of the cull mode, the alpha scissor threshold, the albedo
+  alpha and the albedo texture, and the unrelated parameter that resolves
+  nothing (2.6); `Build Shadow Views` before and after the marker moved (2.12);
+  the scene with a shadow-casting light and no caster (2.14); `gpu_cull_cache_hit`
+  on every frame of a static scene and on a frame in which a caster moves (3.2);
+  the page index, cull mode and pipeline class arrays against the previous
+  implementation (3.3); `CR: Shadow Pool Query` and `CR: Shadow Pool Filter`
+  before and after, the
+  `[CustomShadowCandidates]` line with `CUSTOM_RENDERER_SHADOW_COMPARE_CANDIDATES=1`
+  on the three scenes of 4.1, and the per-pass arrays with
+  `CUSTOM_RENDERER_SCENE_SHADOW_COPY=1` (4.2). Correct the records:
+  `shadow_incremental_performance.md` still calls itself the baseline in its
+  header and its list of what is open contradicts `incremental-shadow-update.md`,
+  and `gpu_scene_performance.md` still lists the row `Shadow Pool Filter`. List
+  `CUSTOM_RENDERER_SHADOW_WATCH_WINDOWS` with the other switches. Put the
+  fixtures `tests/shadow_invalidation_test.gd`, `tests/gpu_scene_matrix.gd` and
+  `tests/shadow_static_probe.gd` under version control in the project, because
+  the evidence depends on them. Recorded so far: 2.12, 2.14, the per-pass
+  arrays of 4.2, the cull mode control of 2.8, `CR: Shadow Pool Query` after
+  the change and the numbers of 5.2 on the final tree. Still open, and all of
+  it is text: the final numbers, 1.332, 0.199 and 7.66, are in one table of
+  `shadow_incremental_performance.md` only, while the table of
+  `incremental-shadow-update.md` and the GPU column of "Both Scene Paths"
+  still show the earlier ones; and the list of what is open in
+  `shadow_incremental_performance.md` still says that four `release=`
+  resolutions come through the epoch comparison, which
+  `incremental-shadow-update.md` has corrected

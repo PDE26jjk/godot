@@ -57,7 +57,6 @@ class CustomGeometryInstance : public RenderGeometryInstanceBase {
 	uint64_t instance_id = 0;
 	bool dirty = true;
 	uint64_t dirty_serial = 0;
-	uint64_t dependency_serial = 0;
 	uint64_t surface_material_fingerprint = 0;
 	uint32_t surface_material_count = 0;
 
@@ -145,20 +144,6 @@ public:
 
 	bool is_dirty() const { return dirty; }
 	uint64_t get_instance_id() const { return instance_id; }
-	// Raised by the two dependency callbacks when a mesh, material or shader the
-	// instance depends on changes. The shadow candidate pass compares it instead
-	// of the dirty flag, which the setters raise for an unchanged value too.
-	void mark_dependency_changed() {
-		static const bool skip = OS::get_singleton()->get_environment(
-				"CUSTOM_RENDERER_TEST_SKIP_DEPENDENCY_SERIAL") == "1";
-		if (!skip) {
-			dependency_serial++;
-		}
-		_mark_dirty();
-	}
-	uint64_t get_dependency_serial() const {
-		return dependency_serial;
-	}
 	// Order sensitive fingerprint of the surface material array, computed by the
 	// setter so the candidate pass compares two integers instead of the array.
 	uint64_t get_surface_material_fingerprint() const {
