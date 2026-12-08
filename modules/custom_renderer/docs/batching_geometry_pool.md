@@ -66,7 +66,7 @@ Run it with:
 $env:CUSTOM_RENDERER_GEOMETRY_POOL_SELFTEST = "1"
 & R:\git\godot\bin\godot.windows.editor.dev.x86_64.console.exe `
   --path R:\git\godot_projects\orthographic-1 `
-  --rendering-method custom_base_color `
+  --rendering-method custom_clustered `
   --rendering-driver vulkan `
   --resolution 1280x720 `
   --position -32000,-32000 `

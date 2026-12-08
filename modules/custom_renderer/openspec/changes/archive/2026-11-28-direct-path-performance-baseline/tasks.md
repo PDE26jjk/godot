@@ -4,7 +4,7 @@
   viewport, MSAA, warmup frame count, measured frame count, repeat count,
   unstable threshold and output paths, and verify defaults and overrides with a
   focused test
-- [x] 1.2 Validate that benchmark mode is running with `custom_base_color` on
+- [x] 1.2 Validate that benchmark mode is running with `custom_clustered` on
   Vulkan and emit an explicit failure result when the requested backend or
   renderer is unavailable
 - [x] 1.3 Record the forced orthographic scene, fixed camera pose, viewport

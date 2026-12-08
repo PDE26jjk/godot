@@ -8,7 +8,7 @@ pipeline caching, batching or warmup changes.
 The default configuration is in
 `benchmarks/direct_path_benchmark_config.json`:
 
-- Vulkan with `custom_base_color`
+- Vulkan with `custom_clustered`
 - 1280x720
 - MSAA 4x
 - 300 warmup frames
@@ -165,7 +165,7 @@ $env:CUSTOM_RENDERER_BENCHMARK_FRAMES = "120"
 $env:CUSTOM_RENDERER_BENCHMARK_OUTPUT_JSON = "R:/Temp/renderdoc_run.json"
 $env:CUSTOM_RENDERER_BENCHMARK_OUTPUT_REPORT = "R:/Temp/renderdoc_run.md"
 $env:CUSTOM_RENDERER_BENCHMARK_OUTPUT_IMAGE = "R:/Temp/renderdoc_run.png"
-$arguments = "--path R:\git\godot_projects\orthographic-1 --rendering-method custom_base_color --rendering-driver vulkan --resolution 1280x720 --position -32000,-32000 --disable-vsync --audio-driver Dummy res://tests/direct_path_benchmark.tscn"
+$arguments = "--path R:\git\godot_projects\orthographic-1 --rendering-method custom_clustered --rendering-driver vulkan --resolution 1280x720 --position -32000,-32000 --disable-vsync --audio-driver Dummy res://tests/direct_path_benchmark.tscn"
 
 R:\git\renderdoc-mcp\build\renderdoc-cli.exe capture `
   R:\git\godot\bin\godot.windows.editor.dev.x86_64.exe `

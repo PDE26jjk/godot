@@ -4,13 +4,13 @@ This module contains the first milestone of the custom renderer branch.
 
 ## Renderer Method
 
-Select `rendering/renderer/rendering_method = custom_base_color` in Project Settings, or start the engine with:
+Select `rendering/renderer/rendering_method = custom_clustered` in Project Settings, or start the engine with:
 
 ```text
---rendering-method custom_base_color
+--rendering-method custom_clustered
 ```
 
-The engine creates `RenderBaseColor` through a factory registered by this module. The renderer consumes the normal culled scene instance list from `RendererSceneCull` and writes directly into Godot's render buffers.
+The engine creates `CustomSceneRenderer` through a factory registered by this module. The renderer consumes the normal culled scene instance list from `RendererSceneCull` and writes directly into Godot's render buffers.
 
 ## Current Scope
 
@@ -41,26 +41,18 @@ The engine creates `RenderBaseColor` through a factory registered by this module
 
 The module does not yet implement:
 
-- Lighting or shadow sampling in the base-color shading pass; the shadow-depth
-  targets are not yet consumed by the current albedo-only shader.
-- GI, normal mapping or clustered visibility.
+- GI.
 - Multimesh and particle geometry.
 - Renderer-specific pipeline specialization or mobile GPU tuning.
 
 ## Main Class
 
-`BaseColorRenderer` is a scene node registered by the module.
+`ClusteredShadingStrategy` is the shading strategy of the `custom_clustered`
+renderer method: it collects the surfaces of the scene, resolves the material
+records, and records the deferred, forward and fallback passes.
 
-`RenderBaseColor` is the renderer-method scene implementation. `BaseColorRenderer` is an independent diagnostic scene node; it is not an automatic fallback for the `custom_base_color` method.
-
-Properties:
-
-- `render_root_path`: Root node containing the scene meshes.
-- `camera_path`: Camera used for the custom view and projection.
-- `render_scale`: Internal render resolution multiplier.
-- `clear_color`: Background color.
-- `hide_source_3d`: Disables source Forward+ scene rendering for the selected camera.
-- `show_statistics`: Prints surface and target information during rebuild.
+`CustomSceneRenderer` is the renderer-method scene implementation that owns the
+strategy.
 
 ## Minimal Verification Scene
 
@@ -69,13 +61,11 @@ Use a simple test scene containing:
 1. A `Node3D` scene root.
 2. A current `Camera3D`.
 3. One or more `MeshInstance3D` nodes with `BaseMaterial3D` materials.
-4. A `BaseColorRenderer` node pointing to the scene root and camera.
-
-Diagnostic `BaseColorRenderer` nodes create their output `TextureRect` automatically. This is not used by the `custom_base_color` renderer method.
+4. A `WorldEnvironment` and at least one `Light3D`.
 
 ## Editor and Renderer-Method Limitations
 
-The `custom_base_color` renderer is expected to render the main test scene in
+The `custom_clustered` renderer is expected to render the main test scene in
 both game mode and the editor 3D viewport. Editor viewport rendering, selection,
 resize and scene reload are part of the foundation acceptance criteria.
 
@@ -87,7 +77,7 @@ identify Forward+.
 ## File Layout
 
 - `render_base_color.h/.cpp`: renderer-method implementation and render-buffer integration.
-- `shaders/base_color.glsl`: vertex and fragment shader stages; SCons generates `base_color.glsl.gen.h`.
+- `shaders/surface_fallback.glsl`: vertex and fragment shader stages; SCons generates `surface_fallback.glsl.gen.h`.
 - `base_color_renderer.h/.cpp`: standalone diagnostic scene node.
 - `batching_feasibility_spike.h/.cpp`: opt-in Vulkan indirect and geometry
   conversion validation.
@@ -99,8 +89,8 @@ identify Forward+.
   reuse and delayed invalidation.
 - `batching_material_pages.h/.cpp`: compatible texture-array pages, layer
   assignment and memory budgets.
-- `shaders/page_base_color.glsl`: per-surface material-page shader.
-- `shaders/batch_base_color.glsl`: indirect batch shader using
+- `shaders/page_surface_fallback.glsl`: per-surface material-page shader.
+- `shaders/batch_surface_fallback.glsl`: indirect batch shader using
   `gl_InstanceIndex`.
 - `register_types.cpp`: class registration and renderer factory registration.
 

@@ -9,7 +9,7 @@ be evaluated against stable evidence.
 ### Requirement: Deterministic benchmark scenario
 
 The renderer SHALL provide a benchmark mode that runs the orthographic Bistro
-test scene with `custom_base_color` on Vulkan using a fixed camera, viewport,
+test scene with `custom_clustered` on Vulkan using a fixed camera, viewport,
 MSAA level and steady-state frame window.
 
 #### Scenario: Reproducible launch

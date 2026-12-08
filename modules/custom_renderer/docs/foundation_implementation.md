@@ -123,7 +123,7 @@ Game-mode capture:
 ```text
 bin\godot.windows.editor.dev.x86_64.console.exe
     --path R:\git\godot_projects\orthographic-1
-    --rendering-method custom_base_color
+    --rendering-method custom_clustered
     --rendering-driver vulkan
     res://tests/main_capture.tscn
     -- --custom-renderer-main-capture
@@ -154,7 +154,7 @@ sets the no-focus window flag.
 
 ## Renderer-method integration effects
 
-- `custom_base_color` is checked in three startup locations.
+- `custom_clustered` is checked in three startup locations.
 - User shaders currently resolve the Compatibility renderer branch.
 - FSR and TAA settings are rejected by engine startup validation.
 - The startup banner and editor theme fallback may still identify Forward+.

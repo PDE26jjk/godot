@@ -2,7 +2,7 @@
   "schema_version": 1,
   "status": "structural_success",
   "scene": "orthographic-1/main.tscn",
-  "renderer": "custom_base_color",
+  "renderer": "custom_clustered",
   "backend": "Vulkan",
   "runs": 3,
   "comparable": true,

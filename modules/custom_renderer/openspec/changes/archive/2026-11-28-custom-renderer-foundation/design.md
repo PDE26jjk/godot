@@ -159,7 +159,7 @@ Alternative considered:
 ### Decision: Support the editor 3D viewport in the foundation
 
 The custom renderer is the acceptance path in both game mode and the editor 3D
-viewport. Opening the main test scene with `custom_base_color` selected SHALL
+viewport. Opening the main test scene with `custom_clustered` selected SHALL
 render through the custom renderer. Basic selection, viewport movement and
 resize operations must not require switching to Forward+.
 
@@ -167,7 +167,7 @@ The editor's existing overlays and gizmos remain editor-owned. This change
 requires the 3D scene output and viewport interaction to remain usable; it does
 not add renderer-specific editor UI.
 
-The existing `custom_base_color` string remains an engine integration
+The existing `custom_clustered` string remains an engine integration
 constraint: it is checked in three startup locations, user shaders receive the
 Compatibility renderer branch, FSR and TAA are rejected, and the startup banner
 may still identify Forward+.

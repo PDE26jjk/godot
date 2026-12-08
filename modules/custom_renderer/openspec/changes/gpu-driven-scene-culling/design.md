@@ -2,7 +2,7 @@
 
 See `proposal.md` for the motivation and the measured cost.
 
-The opaque path today. `BaseColorShadingStrategy::prepare()` builds one
+The opaque path today. `ClusteredShadingStrategy::prepare()` builds one
 `DrawItem` per visible surface. For each surface it looks up
 `cached_surface_inputs`, calls `geometry_pool->ensure_surface()`, resolves the
 material, evaluates the eligibility flags and fills the item. The items are

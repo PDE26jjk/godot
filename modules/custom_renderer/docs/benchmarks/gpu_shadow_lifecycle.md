@@ -7,7 +7,7 @@ development build.
 
 | Check | Result |
 |---|---|
-| Editor 3D viewport using `custom_base_color` | Pass |
+| Editor 3D viewport using `custom_clustered` | Pass |
 | Scene reload while shadow work is active | Pass |
 | `noop` strategy launch | Pass |
 | In-place shadow renderer reset | Pass |

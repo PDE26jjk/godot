@@ -55,7 +55,7 @@ contracts, but there is not yet an archived batching capability in
 
 ## Impact
 
-- `RenderBaseColor`, `RenderDataRD`, scene shadow-data handoff, and custom
+- `CustomSceneRenderer`, `RenderDataRD`, scene shadow-data handoff, and custom
   shadow-pass ownership.
 - `RendererSceneCull`, directional CSM setup, positional-light shadow setup,
   and custom shadow rendering.

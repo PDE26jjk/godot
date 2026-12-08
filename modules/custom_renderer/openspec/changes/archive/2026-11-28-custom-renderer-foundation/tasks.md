@@ -52,13 +52,13 @@
   document allowed flat-lighting differences
 - [x] 3.5 Verify unsupported GI, normal-mapping, metallic-roughness and shadow
   contributions are reported without affecting renderer stability
-- [x] 3.6 Open the main scene in the editor with `custom_base_color` selected and
+- [x] 3.6 Open the main scene in the editor with `custom_clustered` selected and
   verify the 3D viewport renders through the custom renderer
 - [x] 3.7 Verify object selection, viewport camera movement and viewport resize
   continue to update the custom-rendered scene
 - [x] 3.8 Reload and reopen the main scene in the editor and verify renderer
   resources are recreated without restarting the editor
-- [x] 3.9 Document the `custom_base_color` engine integration effects, including
+- [x] 3.9 Document the `custom_clustered` engine integration effects, including
   user-shader renderer branching, FSR/TAA rejection and startup-banner output
 
 ## 4. Resource Lifecycle

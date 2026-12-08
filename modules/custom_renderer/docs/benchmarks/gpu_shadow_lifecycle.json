@@ -9,7 +9,7 @@
     {
       "name": "editor_viewport",
       "scene": "res://main.tscn",
-      "rendering_method": "custom_base_color",
+      "rendering_method": "custom_clustered",
       "rendering_driver": "Vulkan",
       "viewport_size": [1698, 1271],
       "output": "R:/git/godot_projects/orthographic-1/tests/editor_viewport_current.png",

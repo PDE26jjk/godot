@@ -6,7 +6,7 @@
   "benchmark_viewport_path": "Viewport",
   "camera_path": "Viewport/Main/Camera3D",
   "animation_path": "Viewport/Main/Player/AnimationTree",
-  "renderer_method": "custom_base_color",
+  "renderer_method": "custom_clustered",
   "rendering_driver": "vulkan",
   "viewport": [1280, 720],
   "msaa": 4,

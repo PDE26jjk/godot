@@ -30,28 +30,26 @@
 
 #include "register_types.h"
 
-#include "base_color_renderer.h"
-#include "custom_renderer_diagnostics.h"
-#include "direct_path_benchmark.h"
-#include "render_base_color.h"
+#include "core/custom_renderer_diagnostics.h"
+#include "tools/direct_path_benchmark.h"
+#include "core/custom_scene_renderer.h"
 #include "core/config/engine.h"
 #include "core/object/class_db.h"
 #include "servers/rendering/renderer_rd/renderer_compositor_rd.h"
 
-static RendererSceneRenderRD *create_render_base_color() {
-	return memnew(RenderBaseColor);
+static RendererSceneRenderRD *create_custom_scene_renderer() {
+	return memnew(CustomSceneRenderer);
 }
 
 static CustomRendererDiagnostics *custom_renderer_diagnostics = nullptr;
 
 void initialize_custom_renderer_module(ModuleInitializationLevel p_level) {
 	if (p_level == MODULE_INITIALIZATION_LEVEL_SERVERS) {
-		RendererCompositorRD::set_custom_scene_render_factory(create_render_base_color);
+		RendererCompositorRD::set_custom_scene_render_factory(create_custom_scene_renderer);
 		return;
 	}
 
 	if (p_level == MODULE_INITIALIZATION_LEVEL_SCENE) {
-		GDREGISTER_CLASS(BaseColorRenderer);
 		GDREGISTER_CLASS(DirectPathBenchmarkConfig);
 		GDREGISTER_CLASS(DirectPathBenchmark);
 		GDREGISTER_CLASS(CustomRendererDiagnostics);

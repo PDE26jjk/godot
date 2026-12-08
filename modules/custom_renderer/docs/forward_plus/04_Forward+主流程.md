@@ -6,7 +6,7 @@
 
 - 上游：`RendererSceneRenderRD::render_scene()`（见第 03 章）把剔除结果打包成 `RenderDataRD`，填好 `RenderSceneDataRD`（相机矩阵、视口尺寸等），再调用纯虚函数 `_render_scene(RenderDataRD *, const Color &)`。
 - `RenderForwardClustered::_render_scene()`（`FC:1782-2674`）是 Forward+ 的**全部**场景绘制编排：SDFGI 更新、聚簇、深度 prepass、阴影、不透明、天空、透明、SS 效果（含 4.8 新增的 SSCS 接触阴影）、时间升采样，最后调 `_render_buffers_post_process_and_tonemap()`（见第 12 章）。
-- 你的 `RenderBaseColor`（`modules/custom_renderer/render_base_color.h:56`）覆写的正是 `_render_scene`。这意味着从这一行开始的所有 GPU 工作（阴影、聚簇、prepass、天空、合成器效果回调、后处理）都由你接管；基类在 `render_scene()` 里做的准备工作（渲染缓冲创建与配置、`RenderSceneDataRD` 填充、反射探针/体素 GI 的外部循环）仍然照常发生。
+- 你的 `CustomSceneRenderer`（`modules/custom_renderer/render_base_color.h:56`）覆写的正是 `_render_scene`。这意味着从这一行开始的所有 GPU 工作（阴影、聚簇、prepass、天空、合成器效果回调、后处理）都由你接管；基类在 `render_scene()` 里做的准备工作（渲染缓冲创建与配置、`RenderSceneDataRD` 填充、反射探针/体素 GI 的外部循环）仍然照常发生。
 
 ## 常量与枚举
 

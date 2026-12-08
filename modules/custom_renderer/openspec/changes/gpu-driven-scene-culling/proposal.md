@@ -1,7 +1,7 @@
 ## Why
 
 The main-camera path is CPU-driven from beginning to end. Every frame
-`BaseColorShadingStrategy::prepare()` walks each visible instance and each of
+`ClusteredShadingStrategy::prepare()` walks each visible instance and each of
 its surfaces, resolves the pooled geometry allocation and the material, builds
 one `DrawItem` per surface, sorts the items, resolves pipelines, groups them
 into indirect batches and uploads the commands. The GPU only executes what the

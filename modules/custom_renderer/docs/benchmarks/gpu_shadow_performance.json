@@ -8,7 +8,7 @@
   "environment": {
     "platform": "Windows",
     "rendering_driver": "Vulkan",
-    "rendering_method": "custom_base_color",
+    "rendering_method": "custom_clustered",
     "gpu": "NVIDIA GeForce RTX 3070 Laptop GPU",
     "build": "editor_dev_x86_64",
     "viewport": "320x180"

@@ -37,7 +37,7 @@ pipeline and geometry page are submitted through indirect draws, preserving
 back-to-front order while reducing descriptor and draw submission overhead.
 
 The deferred strategy is enabled by default when the renderer method is
-`custom_base_color`. Set `CUSTOM_RENDERER_DEFERRED=0` to retain the previous
+`custom_clustered`. Set `CUSTOM_RENDERER_DEFERRED=0` to retain the previous
 base-color path for comparison.
 
 ## Input Contract
@@ -332,7 +332,7 @@ Geometry and compressed-source self-test:
 $env:CUSTOM_RENDERER_GEOMETRY_POOL_SELFTEST = "1"
 & R:\git\godot\bin\godot.windows.editor.dev.x86_64.console.exe `
   --path R:\git\godot_projects\orthographic-1 `
-  --rendering-method custom_base_color `
+  --rendering-method custom_clustered `
   --rendering-driver vulkan `
   --resolution 320x180 `
   --position -32000,-32000 `
@@ -353,7 +353,7 @@ The game capture can exercise deferred rendering and a mid-run viewport resize:
 ```powershell
 & R:\git\godot\bin\godot.windows.editor.dev.x86_64.console.exe `
   --path R:\git\godot_projects\orthographic-1 `
-  --rendering-method custom_base_color `
+  --rendering-method custom_clustered `
   --rendering-driver vulkan `
   --resolution 320x180 `
   --position -32000,-32000 `

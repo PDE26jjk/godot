@@ -10,7 +10,7 @@
     "benchmark_viewport_path": "Viewport",
     "camera_path": "Viewport/Main/Camera3D",
     "animation_path": "Viewport/Main/Player/AnimationTree",
-    "renderer_method": "custom_base_color",
+    "renderer_method": "custom_clustered",
     "rendering_driver": "vulkan",
     "viewport": [
       1280,
@@ -27,9 +27,9 @@
   "comparability": {
     "comparable": true,
     "signatures": [
-      "{\"engine_version\":\"4.8.beta.custom_build\",\"engine_hash\":\"f854d224560dc3ab470da4ef003b12cbfd657a8a\",\"gpu_vendor\":\"NVIDIA\",\"gpu\":\"NVIDIA GeForce RTX 3070 Laptop GPU\",\"graphics_api\":\"Vulkan\",\"graphics_api_version\":\"1.4.357\",\"scene\":\"orthographic-1/main.tscn\",\"scene_hash\":\"3fec730e259d489b47328b2bcc514ea7\",\"renderer_method\":\"custom_base_color\",\"rendering_driver\":\"vulkan\",\"viewport\":[1280,720],\"msaa\":4,\"warmup_frames\":300,\"measured_frames\":120}",
-      "{\"engine_version\":\"4.8.beta.custom_build\",\"engine_hash\":\"f854d224560dc3ab470da4ef003b12cbfd657a8a\",\"gpu_vendor\":\"NVIDIA\",\"gpu\":\"NVIDIA GeForce RTX 3070 Laptop GPU\",\"graphics_api\":\"Vulkan\",\"graphics_api_version\":\"1.4.357\",\"scene\":\"orthographic-1/main.tscn\",\"scene_hash\":\"3fec730e259d489b47328b2bcc514ea7\",\"renderer_method\":\"custom_base_color\",\"rendering_driver\":\"vulkan\",\"viewport\":[1280,720],\"msaa\":4,\"warmup_frames\":300,\"measured_frames\":120}",
-      "{\"engine_version\":\"4.8.beta.custom_build\",\"engine_hash\":\"f854d224560dc3ab470da4ef003b12cbfd657a8a\",\"gpu_vendor\":\"NVIDIA\",\"gpu\":\"NVIDIA GeForce RTX 3070 Laptop GPU\",\"graphics_api\":\"Vulkan\",\"graphics_api_version\":\"1.4.357\",\"scene\":\"orthographic-1/main.tscn\",\"scene_hash\":\"3fec730e259d489b47328b2bcc514ea7\",\"renderer_method\":\"custom_base_color\",\"rendering_driver\":\"vulkan\",\"viewport\":[1280,720],\"msaa\":4,\"warmup_frames\":300,\"measured_frames\":120}"
+      "{\"engine_version\":\"4.8.beta.custom_build\",\"engine_hash\":\"f854d224560dc3ab470da4ef003b12cbfd657a8a\",\"gpu_vendor\":\"NVIDIA\",\"gpu\":\"NVIDIA GeForce RTX 3070 Laptop GPU\",\"graphics_api\":\"Vulkan\",\"graphics_api_version\":\"1.4.357\",\"scene\":\"orthographic-1/main.tscn\",\"scene_hash\":\"3fec730e259d489b47328b2bcc514ea7\",\"renderer_method\":\"custom_clustered\",\"rendering_driver\":\"vulkan\",\"viewport\":[1280,720],\"msaa\":4,\"warmup_frames\":300,\"measured_frames\":120}",
+      "{\"engine_version\":\"4.8.beta.custom_build\",\"engine_hash\":\"f854d224560dc3ab470da4ef003b12cbfd657a8a\",\"gpu_vendor\":\"NVIDIA\",\"gpu\":\"NVIDIA GeForce RTX 3070 Laptop GPU\",\"graphics_api\":\"Vulkan\",\"graphics_api_version\":\"1.4.357\",\"scene\":\"orthographic-1/main.tscn\",\"scene_hash\":\"3fec730e259d489b47328b2bcc514ea7\",\"renderer_method\":\"custom_clustered\",\"rendering_driver\":\"vulkan\",\"viewport\":[1280,720],\"msaa\":4,\"warmup_frames\":300,\"measured_frames\":120}",
+      "{\"engine_version\":\"4.8.beta.custom_build\",\"engine_hash\":\"f854d224560dc3ab470da4ef003b12cbfd657a8a\",\"gpu_vendor\":\"NVIDIA\",\"gpu\":\"NVIDIA GeForce RTX 3070 Laptop GPU\",\"graphics_api\":\"Vulkan\",\"graphics_api_version\":\"1.4.357\",\"scene\":\"orthographic-1/main.tscn\",\"scene_hash\":\"3fec730e259d489b47328b2bcc514ea7\",\"renderer_method\":\"custom_clustered\",\"rendering_driver\":\"vulkan\",\"viewport\":[1280,720],\"msaa\":4,\"warmup_frames\":300,\"measured_frames\":120}"
     ]
   },
   "structural_counters_identical": true,
