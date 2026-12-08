@@ -331,10 +331,19 @@ class ClusteredShadingStrategy : public CustomShadingStrategy {
 	uint32_t batch_uniform_set_page_counts[GPUBatching::Budgets::FRAMES_IN_FLIGHT] = {};
 	RID forward_pbr_uniform_sets[GPUBatching::Budgets::FRAMES_IN_FLIGHT];
 	RID forward_pbr_packed_uniform_sets[GPUBatching::Budgets::FRAMES_IN_FLIGHT];
-	uint32_t forward_pbr_uniform_set_page_counts[GPUBatching::Budgets::FRAMES_IN_FLIGHT] = {};
-	uint32_t forward_pbr_uniform_set_generations[GPUBatching::Budgets::FRAMES_IN_FLIGHT] = {};
-	RID forward_pbr_directional_shadows[GPUBatching::Budgets::FRAMES_IN_FLIGHT];
-	RID forward_pbr_positional_shadows[GPUBatching::Budgets::FRAMES_IN_FLIGHT];
+	// Each variant carries its own dependencies: the two uniform sets are created
+	// from the same layout but not at the same time, so sharing the bookkeeping
+	// let one variant accept a set built from older pages.
+	struct ForwardPBRUniformSetState {
+		uint32_t page_count = 0;
+		uint32_t generation = 0;
+		RID directional_shadow;
+		RID positional_shadow;
+	};
+	ForwardPBRUniformSetState
+			forward_pbr_uniform_set_states[GPUBatching::Budgets::FRAMES_IN_FLIGHT];
+	ForwardPBRUniformSetState
+			forward_pbr_packed_uniform_set_states[GPUBatching::Budgets::FRAMES_IN_FLIGHT];
 	RID deferred_page_uniform_sets[GPUBatching::Budgets::FRAMES_IN_FLIGHT];
 	uint32_t deferred_page_uniform_set_page_counts[GPUBatching::Budgets::FRAMES_IN_FLIGHT] = {};
 	RID deferred_position_texture;

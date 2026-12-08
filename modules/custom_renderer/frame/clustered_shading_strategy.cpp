@@ -3056,17 +3056,18 @@ void ClusteredShadingStrategy::release() {
 		}
 		uniform_set = RID();
 	}
-	for (uint32_t &page_count : forward_pbr_uniform_set_page_counts) {
-		page_count = 0;
+	for (RID &uniform_set : forward_pbr_packed_uniform_sets) {
+		if (uniform_set.is_valid() && rd->uniform_set_is_valid(uniform_set)) {
+			rd->free_rid(uniform_set);
+		}
+		uniform_set = RID();
 	}
-	for (uint32_t &generation : forward_pbr_uniform_set_generations) {
-		generation = 0;
+	for (ForwardPBRUniformSetState &state : forward_pbr_uniform_set_states) {
+		state = ForwardPBRUniformSetState();
 	}
-	for (RID &texture : forward_pbr_directional_shadows) {
-		texture = RID();
-	}
-	for (RID &texture : forward_pbr_positional_shadows) {
-		texture = RID();
+	for (ForwardPBRUniformSetState &state :
+			forward_pbr_packed_uniform_set_states) {
+		state = ForwardPBRUniformSetState();
 	}
 	for (RID &uniform_set : deferred_page_uniform_sets) {
 		if (uniform_set.is_valid() && rd->uniform_set_is_valid(uniform_set)) {

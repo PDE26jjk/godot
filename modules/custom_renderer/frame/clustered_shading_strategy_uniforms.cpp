@@ -339,6 +339,9 @@ RID ClusteredShadingStrategy::_get_forward_pbr_uniform_set(
 			p_frame_slot >= GPUBatching::Budgets::FRAMES_IN_FLIGHT, RID());
 	RendererRD::LightStorage *light_storage =
 			RendererRD::LightStorage::get_singleton();
+	ForwardPBRUniformSetState &state = p_packed
+			? forward_pbr_packed_uniform_set_states[p_frame_slot]
+			: forward_pbr_uniform_set_states[p_frame_slot];
 	const uint32_t page_count = material_page_pool->get_page_count();
 	const uint32_t generation = clustered_light_builder
 			? clustered_light_builder->get_resource_generation()
@@ -349,11 +352,11 @@ RID ClusteredShadingStrategy::_get_forward_pbr_uniform_set(
 	const RID positional_shadow_texture =
 			deferred_positional_shadow_texture;
 	if ((p_packed ? forward_pbr_packed_uniform_sets : forward_pbr_uniform_sets)[p_frame_slot].is_valid() &&
-			forward_pbr_uniform_set_page_counts[p_frame_slot] == page_count &&
-			forward_pbr_uniform_set_generations[p_frame_slot] == generation &&
-			forward_pbr_directional_shadows[p_frame_slot] ==
+			state.page_count == page_count &&
+			state.generation == generation &&
+			state.directional_shadow ==
 					directional_shadow_texture &&
-			forward_pbr_positional_shadows[p_frame_slot] ==
+			state.positional_shadow ==
 					positional_shadow_texture &&
 			rd->uniform_set_is_valid(
 					(p_packed ? forward_pbr_packed_uniform_sets : forward_pbr_uniform_sets)[p_frame_slot])) {
@@ -467,11 +470,11 @@ RID ClusteredShadingStrategy::_get_forward_pbr_uniform_set(
 			uniforms,
 			p_packed ? forward_pbr_packed_shader : forward_pbr_shader,
 			0);
-	forward_pbr_uniform_set_page_counts[p_frame_slot] = page_count;
-	forward_pbr_uniform_set_generations[p_frame_slot] = generation;
-	forward_pbr_directional_shadows[p_frame_slot] =
+	state.page_count = page_count;
+	state.generation = generation;
+	state.directional_shadow =
 			directional_shadow_texture;
-	forward_pbr_positional_shadows[p_frame_slot] =
+	state.positional_shadow =
 			positional_shadow_texture;
 	return (p_packed ? forward_pbr_packed_uniform_sets : forward_pbr_uniform_sets)[p_frame_slot];
 }
