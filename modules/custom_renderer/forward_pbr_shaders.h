@@ -36,8 +36,11 @@ static const char clustered_forward_pbr_shader_glsl[] = R"glsl(
 #version 450
 #VERSION_DEFINES
 
-layout(location = 0) in vec4 vertex_angle_attrib;
-layout(location = 1) in vec4 axis_tangent_attrib;
+// Matches the canonical vertex format of the geometry pool: position, then the
+// normal and the tangent as SNORM bytes, with the binormal sign in tangent.w.
+layout(location = 0) in vec3 vertex_position_attrib;
+layout(location = 1) in vec4 vertex_normal_attrib;
+layout(location = 2) in vec4 vertex_tangent_attrib;
 layout(location = 4) in vec2 vertex_uv;
 layout(location = 0) out vec3 world_position_interp;
 layout(location = 1) out vec3 normal_interp;
@@ -134,16 +137,10 @@ void main() {
 			instance.transform_1,
 			instance.transform_2,
 			vec4(0.0, 0.0, 0.0, 1.0)));
-	vec3 unpacked_normal;
-	vec3 unpacked_tangent;
-	float binormal_sign;
-	unpack_tbn(
-			axis_tangent_attrib,
-			vertex_angle_attrib.w,
-			unpacked_normal,
-			unpacked_tangent,
-			binormal_sign);
-	vec4 world_position = model * vec4(vertex_angle_attrib.xyz, 1.0);
+	const vec3 unpacked_normal = normalize(vertex_normal_attrib.xyz);
+	const vec3 unpacked_tangent = normalize(vertex_tangent_attrib.xyz);
+	const float binormal_sign = sign(vertex_tangent_attrib.w);
+	vec4 world_position = model * vec4(vertex_position_attrib, 1.0);
 	mat3 normal_matrix = transpose(inverse(mat3(model)));
 	world_position_interp = world_position.xyz;
 	normal_interp = normalize(normal_matrix * unpacked_normal);
@@ -280,9 +277,19 @@ const uint PLACEMENT_BITS = 9U;
 const uint PLACEMENT_MASK = (1U << PLACEMENT_BITS) - 1U;
 const uint PAGE_MASK = 0x0FU;
 const uint LAYER_SHIFT = 4U;
+// LOCAL: encodes shadow, ndotl and attenuation into the frame for one read-back.
+const bool OS_FORWARD_PBR_DEBUG = false;
+float debug_shadow = -1.0;
+float debug_ndotl = -1.0;
+float debug_attenuation = -1.0;
 const uint MATERIAL_FLAG_HAS_ALBEDO_TEXTURE = 1U << 0;
-const uint MATERIAL_FLAG_DOUBLE_SIDED = 1U << 1;
-const uint MATERIAL_FLAG_HAS_NORMAL_TEXTURE = 1U << 2;
+// These two have to match `MaterialFlags` in `gpu_batching_abi.h` and the
+// constants in `clustered_deferred_shaders.h`. They were swapped until now: a
+// double sided material without a normal texture was read as single sided with
+// one, so its back faces kept the front normal and the shader sampled the white
+// fallback page as a normal map.
+const uint MATERIAL_FLAG_HAS_NORMAL_TEXTURE = 1U << 1;
+const uint MATERIAL_FLAG_DOUBLE_SIDED = 1U << 2;
 const uint MATERIAL_FLAG_HAS_ROUGHNESS_TEXTURE = 1U << 3;
 const uint MATERIAL_FLAG_HAS_METALLIC_TEXTURE = 1U << 4;
 const uint MATERIAL_FLAG_HAS_AO_TEXTURE = 1U << 5;
@@ -695,11 +702,15 @@ void main() {
 		discard;
 	}
 	vec3 normal = normalize(normal_interp);
+	vec3 tangent = tangent_interp.xyz;
 	if (!gl_FrontFacing &&
 			(material.flags & MATERIAL_FLAG_DOUBLE_SIDED) != 0U) {
+		// Both have to flip. Flipping only the normal mirrors the basis the
+		// normal map is applied in, so the green channel of the map pushes the
+		// shaded normal to the wrong side of the surface on every back face.
 		normal = -normal;
+		tangent = -tangent;
 	}
-	vec3 tangent = tangent_interp.xyz;
 	if ((material.flags & MATERIAL_FLAG_HAS_NORMAL_TEXTURE) != 0U) {
 		vec2 normal_xy = sample_material_page(
 				material, MATERIAL_TEXTURE_NORMAL, uv).xy * 2.0 - 1.0;
@@ -798,6 +809,11 @@ void main() {
 			continue;
 		}
 		LightData light = lights.records[slot];
+		if (OS_FORWARD_PBR_DEBUG) {
+			debug_attenuation = light.attenuation;
+			debug_shadow = light.range;
+			debug_ndotl = light.color.a;
+		}
 		vec3 light_direction;
 		float attenuation = light.attenuation;
 		if (light.type == 1U) {
@@ -830,6 +846,11 @@ void main() {
 			}
 		}
 		float ndotl = dot(normal, light_direction);
+		if (OS_FORWARD_PBR_DEBUG) {
+			debug_ndotl = ndotl;
+			debug_shadow = normal.z;
+			debug_attenuation = attenuation;
+		}
 		if (ndotl <= 0.0 || attenuation <= 0.000001) {
 			continue;
 		}
@@ -861,6 +882,12 @@ void main() {
 	}
 	diffuse_light *= (1.0 - metallic) * ao;
 	specular_light *= ao;
+	if (OS_FORWARD_PBR_DEBUG) {
+		frag_color = vec4(clamp(debug_ndotl, 0.0, 1.0),
+				clamp(debug_attenuation, 0.0, 1.0),
+				clamp(debug_shadow, 0.0, 1.0), 1.0);
+		return;
+	}
 	frag_color = vec4(
 			emission + diffuse_light + specular_light,
 			albedo.a);

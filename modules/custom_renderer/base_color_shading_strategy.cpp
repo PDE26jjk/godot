@@ -1937,19 +1937,27 @@ const BaseColorShadingStrategy::MaterialResolution &BaseColorShadingStrategy::_r
 			0.0f, 1.0f);
 	resolution.ao = 1.0f;
 	resolution.alpha_scissor_threshold = 0.0f;
-	const float cull_mode = _get_material_float_param(
-			p_material, SNAME("cull_mode"), 0.0f);
-	resolution.cull_mode = int(cull_mode) == 2
+	// The cull mode is a fixed pipeline state of the standard material, not a
+	// shader uniform, and its enum is not the BaseMaterial3D property order:
+	// RSE::CullMode is disabled/front/back. Reading the parameter returned NIL
+	// and every surface ended up back face culled.
+	const RSE::CullMode cull_mode =
+			p_material.is_valid()
+			? RendererRD::MaterialStorage::get_singleton()
+					->material_get_cull_mode(p_material)
+			: RSE::CULL_MODE_BACK;
+	resolution.cull_mode = cull_mode == RSE::CULL_MODE_DISABLED
 			? RD::POLYGON_CULL_DISABLED
-			: int(cull_mode) == 1 ? RD::POLYGON_CULL_FRONT
-								  : RD::POLYGON_CULL_BACK;
+			: cull_mode == RSE::CULL_MODE_FRONT
+			? RD::POLYGON_CULL_FRONT
+			: RD::POLYGON_CULL_BACK;
 	resolution.material_flags = resolution.texture.is_valid()
 			? GPUBatching::MATERIAL_FLAG_HAS_ALBEDO_TEXTURE
 			: 0;
 	resolution.material_flags |= resolution.normal_texture.is_valid()
 			? GPUBatching::MATERIAL_FLAG_HAS_NORMAL_TEXTURE
 			: 0;
-	resolution.material_flags |= int(cull_mode) == 2
+	resolution.material_flags |= cull_mode == RSE::CULL_MODE_DISABLED
 			? GPUBatching::MATERIAL_FLAG_DOUBLE_SIDED
 			: 0;
 	resolution.material_flags |= resolution.roughness_texture.is_valid()
@@ -2543,11 +2551,18 @@ void BaseColorShadingStrategy::_collect_deferred_lights(RenderDataRD *p_render_d
 				record.type = ClusteredDeferred::LIGHT_TYPE_OMNI;
 				record.range = light_storage->light_get_param(
 						light, RSE::LIGHT_PARAM_RANGE);
+				// The shaders start from `light.attenuation` and multiply the
+				// distance falloff into it, so leaving it at zero dropped every
+				// punctual light before it could contribute.
+				record.attenuation = light_storage->light_get_param(
+						light, RSE::LIGHT_PARAM_ATTENUATION);
 				break;
 			case RSE::LIGHT_SPOT:
 				record.type = ClusteredDeferred::LIGHT_TYPE_SPOT;
 				record.range = light_storage->light_get_param(
 						light, RSE::LIGHT_PARAM_RANGE);
+				record.attenuation = light_storage->light_get_param(
+						light, RSE::LIGHT_PARAM_ATTENUATION);
 				break;
 			default:
 				deferred_unsupported_light_count++;
@@ -4185,7 +4200,12 @@ bool BaseColorShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 			}
 		}
 	}
-	if (deferred_item_count == 0) {
+	// Surfaces that moved into the GPU scene table leave the draw item list, so
+	// "no deferred draw items" no longer means "nobody renders through the
+	// deferred targets": the scene records are drawn and composited inside the
+	// same branch. Turning it off here emptied every frame whose opaque geometry
+	// was all registered with the scene.
+	if (deferred_item_count == 0 && scene_entries.is_empty()) {
 		deferred_active = false;
 	}
 	if (deferred_pipeline_failures > 0 && !deferred_fallback_diagnostic_printed) {
