@@ -844,5 +844,5 @@ void CustomSceneRenderer::enable_features(BitField<RenderingShaderLibrary::Featu
 }
 
 String CustomSceneRenderer::get_name() const {
-	return "CustomBaseColor";
+	return "custom_clustered";
 }

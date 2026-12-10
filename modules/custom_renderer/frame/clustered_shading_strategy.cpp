@@ -30,11 +30,13 @@
 
 #include "frame/clustered_shading_strategy.h"
 
-#include "shaders/clustered_deferred_shaders.h"
 #include "core/custom_geometry_instance.h"
 #include "frame/custom_renderer_profiling.h"
 #include "tools/direct_path_statistics.h"
-#include "shaders/forward_pbr_shaders.h"
+#include "shaders/clustered_deferred_dfg.glsl.gen.h"
+#include "shaders/clustered_deferred_lighting.glsl.gen.h"
+#include "shaders/clustered_deferred_surface.glsl.gen.h"
+#include "shaders/clustered_forward_pbr.glsl.gen.h"
 #include "gpu/gpu_scene_culling.h"
 #include "shaders/surface_fallback.glsl.gen.h"
 #include "shaders/surface_batched.glsl.gen.h"
@@ -135,25 +137,25 @@ void ClusteredShadingStrategy::_initialize() {
 	Ref<RDShaderFile> shader_file;
 	shader_file.instantiate();
 	Error err = shader_file->parse_versions_from_text(surface_fallback_shader_glsl);
-	ERR_FAIL_COND_MSG(err != OK, "Unable to parse the custom base color shader.");
+	ERR_FAIL_COND_MSG(err != OK, "Unable to parse the clustered surface fallback shader.");
 
-	shader = rd->shader_create_from_spirv(shader_file->get_spirv_stages(), "CustomBaseColorStrategy");
+	shader = rd->shader_create_from_spirv(shader_file->get_spirv_stages(), "ClusteredSurfaceFallback");
 	ERR_FAIL_COND(shader.is_null());
 	shader_semantic_hash = material_shader_semantic_hash(surface_fallback_shader_glsl);
 
 	Ref<RDShaderFile> page_shader_file;
 	page_shader_file.instantiate();
 	err = page_shader_file->parse_versions_from_text(surface_material_page_shader_glsl);
-	ERR_FAIL_COND_MSG(err != OK, "Unable to parse the material-page base color shader.");
-	page_shader = rd->shader_create_from_spirv(page_shader_file->get_spirv_stages(), "CustomBaseColorPageStrategy");
+	ERR_FAIL_COND_MSG(err != OK, "Unable to parse the clustered material-page shader.");
+	page_shader = rd->shader_create_from_spirv(page_shader_file->get_spirv_stages(), "ClusteredSurfaceMaterialPage");
 	ERR_FAIL_COND(page_shader.is_null());
 	page_shader_semantic_hash = material_shader_semantic_hash(surface_material_page_shader_glsl);
 
 	Ref<RDShaderFile> batch_shader_file;
 	batch_shader_file.instantiate();
 	err = batch_shader_file->parse_versions_from_text(surface_batched_shader_glsl);
-	ERR_FAIL_COND_MSG(err != OK, "Unable to parse the indirect batching base color shader.");
-	batch_shader = rd->shader_create_from_spirv(batch_shader_file->get_spirv_stages(), "CustomBaseColorBatchStrategy");
+	ERR_FAIL_COND_MSG(err != OK, "Unable to parse the clustered batched surface shader.");
+	batch_shader = rd->shader_create_from_spirv(batch_shader_file->get_spirv_stages(), "ClusteredSurfaceBatched");
 	ERR_FAIL_COND(batch_shader.is_null());
 	batch_shader_semantic_hash = material_shader_semantic_hash(surface_batched_shader_glsl);
 
@@ -208,13 +210,13 @@ void ClusteredShadingStrategy::_initialize() {
 	bool deferred_shaders_valid = true;
 	Ref<RDShaderFile> deferred_surface_shader_file;
 	deferred_surface_shader_file.instantiate();
-	err = deferred_surface_shader_file->parse_versions_from_text(clustered_deferred_surface_shader);
+	err = deferred_surface_shader_file->parse_versions_from_text(clustered_deferred_surface_shader_glsl);
 	if (err == OK) {
 		deferred_surface_shader = rd->shader_create_from_spirv(
 				deferred_surface_shader_file->get_spirv_stages(),
 				"CustomClusteredDeferredSurface");
 		deferred_surface_shader_semantic_hash =
-				material_shader_semantic_hash(clustered_deferred_surface_shader);
+				material_shader_semantic_hash(clustered_deferred_surface_shader_glsl);
 	} else {
 		deferred_shaders_valid = false;
 	}
@@ -228,7 +230,7 @@ void ClusteredShadingStrategy::_initialize() {
 	// The version marker of the shared source is where the variant define has to
 	// land, before any declaration of the stage.
 	const String scene_surface_source =
-			String(clustered_deferred_surface_shader).replace(
+			String(clustered_deferred_surface_shader_glsl).replace(
 					"#VERSION_DEFINES", "#define GPU_SCENE_RECORDS");
 	err = scene_surface_shader_file->parse_versions_from_text(scene_surface_source);
 	if (err == OK) {
@@ -243,12 +245,12 @@ void ClusteredShadingStrategy::_initialize() {
 
 	Ref<RDShaderFile> deferred_lighting_shader_file;
 	deferred_lighting_shader_file.instantiate();
-	err = deferred_lighting_shader_file->parse_versions_from_text(clustered_deferred_lighting_shader);
+	err = deferred_lighting_shader_file->parse_versions_from_text(clustered_deferred_lighting_shader_glsl);
 	if (err == OK) {
 		deferred_lighting_shader = rd->shader_create_from_spirv(
 				deferred_lighting_shader_file->get_spirv_stages(),
 				"CustomClusteredDeferredLighting");
-		deferred_lighting_shader_semantic_hash = String(clustered_deferred_lighting_shader).hash64();
+		deferred_lighting_shader_semantic_hash = String(clustered_deferred_lighting_shader_glsl).hash64();
 	} else {
 		deferred_shaders_valid = false;
 	}
@@ -299,7 +301,7 @@ void ClusteredShadingStrategy::_initialize() {
 
 	Ref<RDShaderFile> dfg_shader_file;
 	dfg_shader_file.instantiate();
-	err = dfg_shader_file->parse_versions_from_text(clustered_deferred_dfg_shader);
+	err = dfg_shader_file->parse_versions_from_text(clustered_deferred_dfg_shader_glsl);
 	if (err == OK) {
 		deferred_dfg_shader = rd->shader_create_from_spirv(
 				dfg_shader_file->get_spirv_stages(), "CustomDeferredDFG");

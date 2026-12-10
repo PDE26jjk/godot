@@ -31,11 +31,9 @@
 #include "frame/clustered_shading_strategy.h"
 #include "frame/clustered_shading_strategy_internal.h"
 
-#include "shaders/clustered_deferred_shaders.h"
 #include "core/custom_geometry_instance.h"
 #include "frame/custom_renderer_profiling.h"
 #include "tools/direct_path_statistics.h"
-#include "shaders/forward_pbr_shaders.h"
 #include "gpu/gpu_scene_culling.h"
 #include "shaders/surface_fallback.glsl.gen.h"
 #include "shaders/surface_batched.glsl.gen.h"

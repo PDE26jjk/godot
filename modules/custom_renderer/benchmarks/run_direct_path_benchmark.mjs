@@ -134,8 +134,8 @@ export function normalizeConfig(baseConfig, overrides = {}) {
   if (![0, 2, 4, 8].includes(config.msaa)) {
     throw new Error("msaa must be 0, 2, 4 or 8");
   }
-  if (config.renderer_method !== "custom_base_color") {
-    throw new Error("The direct-path baseline requires custom_base_color");
+  if (config.renderer_method !== "custom_clustered") {
+    throw new Error("The direct-path baseline requires custom_clustered");
   }
   if (config.rendering_driver !== "vulkan") {
     throw new Error("The direct-path baseline requires Vulkan");

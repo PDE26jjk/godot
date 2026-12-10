@@ -31,6 +31,7 @@
 #include "gpu/batching_gpu_storage.h"
 
 #include "gpu/gpu_scene_culling.h"
+#include "shaders/gpu_scene_command.glsl.gen.h"
 
 #include "core/os/os.h"
 #include "servers/rendering/rendering_device.h"
@@ -1049,7 +1050,7 @@ bool GPUSceneCulling::_initialize() {
 	Ref<RDShaderFile> shader_file;
 	shader_file.instantiate();
 	const Error error = shader_file->parse_versions_from_text(
-			GPUScene::GPUSCENE_COMMAND_GLSL);
+			gpu_scene_command_shader_glsl);
 	if (error != OK) {
 		shader_file->print_errors("GPUSceneCulling");
 		return false;

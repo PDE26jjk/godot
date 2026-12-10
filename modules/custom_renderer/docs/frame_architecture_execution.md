@@ -1,0 +1,562 @@
+# Frame Architecture Execution Plan
+
+Working document for implementing
+`openspec/changes/custom-renderer-frame-architecture`.
+
+The change artifacts (`proposal.md`, `design.md`, `specs/`, `tasks.md`) are
+owned by the review agent. This file does not restate them. It records the
+decisions taken during the execution review, the build procedure that the
+implementation has to follow on this machine, the complete file manifest that is
+created in one pass, and the frame graph algorithm that is agreed before any of
+it is written.
+
+## 1. Decisions
+
+| Id | Decision |
+| --- | --- |
+| D1 | Every source file of the whole change is created before the first build graph regeneration. Files whose task has not started contain only the licence header and an `#ifndef` guard, or nothing for `.cpp`. No task creates a file later. |
+| D2 | The shader library keeps the semantics of today's shaders. Helpers are deduplicated where they are already equivalent, and the two that are not equivalent (`sample_shadow_pcf`, `sample_shadow_pcss`) keep their current behaviour per shader. Efficiency is preserved: no extra texture samples, no extra branches in the hot path. |
+| D3 | A uniform set cache is keyed by `(RID, generation)`. The transient pool increments the generation of a pooled resource each time it hands it out again. A cache entry of an older generation is never reused. |
+| D4 | The order of the two earlier changes (`clustered-deferred-lighting`, `pipeline-warmup`) is not a dependency of this work. They have fallen behind and are handled after this change. Their open tasks are expected to be rewritten against the new structure. |
+| D5 | The engine capability group (tasks 8.4-8.6: placed resources with aliasing, mesh shaders, bindless indexing) is deferred. Tasks 8.1-8.3 stay in scope only if they are reached. |
+| D6 | The light cluster build moves to the `PRE_OPAQUE` anchor as task 6.3 states. The recorded command order therefore changes: the cluster dispatch moves from `prepare()` to after the shadow views. The image must not change. The acceptance wording that requires the old command order is superseded by this decision. |
+| D7 | Stale `CustomBaseColor` references are found by searching `BaseColor` and the string `custom_base_color`, not by trusting line numbers. |
+| D8 | The frame graph algorithm is agreed in section 5 before the kernel is written. |
+| D9 | Every capture, benchmark and self-test runs with MSAA disabled (`msaa 0`). The deferred path requires one sample, so the committed baseline at `msaa 4` is not reproducible and is re-captured. |
+| D10 | This change does not merge the draw lists of adjacent raster passes. A merge needs the attachment set, which a pass record does not carry today; it becomes possible in 8.1, which adds it. Every pass records its own list. |
+| D11 | A frame without a schedule presents nothing. The early exits and a failed compilation of the graph follow one rule: no context, no graph, no pass, no present. |
+| D12 | `keep()` is explicit only, never a default. The dump marks a pass that was kept by it. |
+
+## 2. Build Procedure
+
+Three properties of this machine make the build order part of the work rather
+than an afterthought: a new `.cpp` requires a build graph regeneration, that
+regeneration has a known hang, and Rider's file list is generated separately
+from the Ninja graph.
+
+### 2.1 The single regeneration
+
+Because of D1 the change needs **one** graph regeneration for the whole
+implementation, not one per task.
+
+1. Create every file of section 3. Fill the licence header and the include
+   guard. Leave the body empty.
+2. Update `SCsub` in the same edit: add the `GLSL_HEADER` entries of section 4,
+   add `frame/features/*.cpp`, and extend the `Depends` line so that the shared
+   GLSL includes rebuild the shaders that use them.
+3. Stop the daemon, then regenerate the graph with the fixed argument list:
+
+```powershell
+R:\Tools\godot-ninja-rider-build.bat shutdown-ninja-scons-daemon
+
+R:\Tools\scons481\Scripts\scons.exe `
+  --directory=R:\git\godot `
+  progress=no `
+  platform=windows `
+  target=editor `
+  arch=x86_64 `
+  dev_build=yes `
+  d3d12=yes `
+  accesskit=no `
+  angle=no `
+  mesa_libs=R:\git\godot\bin\build_deps\mesa `
+  agility_sdk_path=R:\git\godot\bin\build_deps\agility_sdk `
+  ninja=yes `
+  ninja_auto_run=no `
+  ninja_file=build.ninja
+```
+
+4. Regenerate the Visual Studio project so that Rider can open the new files:
+
+```powershell
+R:\Tools\scons481\Scripts\scons.exe `
+  --directory=R:\git\godot `
+  progress=no `
+  platform=windows `
+  target=editor `
+  arch=x86_64 `
+  dev_build=yes `
+  d3d12=yes `
+  accesskit=no `
+  angle=no `
+  mesa_libs=R:\git\godot\bin\build_deps\mesa `
+  agility_sdk_path=R:\git\godot\bin\build_deps\agility_sdk `
+  vsproj=yes `
+  vsproj_gen_only=yes `
+  vsproj_name=godot
+```
+
+5. Check that `godot.vcxproj`, `godot.vcxproj.filters` and
+   `godot.windows.editor.x86_64.generated.props` list the new sources.
+6. Restore the three commands that the regeneration overwrites:
+
+```text
+Build:   R:\Tools\godot-ninja-rider-build.bat -j 16
+Rebuild: fixed argument list above, then the Ninja wrapper
+Clean:   R:\git\godot\run_ninja_env.bat -t clean
+```
+
+7. Converge once through the wrapper: `R:\Tools\godot-ninja-rider-build.bat -j 16`.
+8. Reload the solution in Rider.
+
+### 2.2 Daily build
+
+```powershell
+R:\Tools\godot-ninja-rider-build.bat -j 16
+```
+
+Rider's `Before launch -> Build` runs exactly this. With no change it finishes
+in one to two seconds and compiles nothing. `scons` is never run for an
+incremental build.
+
+Set `VSLANG=1033` for the build process when the MSVC output is localized,
+otherwise `Note: including file` lines can be missing from `.ninja_deps` and the
+target reports `#deps 0`.
+
+### 2.3 Graph regeneration hang
+
+The regeneration can stop after printing `Generating: build.ninja` and never
+finish. Three signals together mean it hung: no completion line for more than
+thirty seconds, the two `scons.exe` python processes stop consuming CPU, and
+`R:\git\godot\build.ninja` stops changing its length and timestamp.
+
+Terminate only the processes that match the full command line:
+
+```powershell
+Get-CimInstance Win32_Process |
+  Where-Object {
+    $_.Name -like 'python*.exe' -and
+    $_.CommandLine -match 'scons.exe' -and
+    $_.CommandLine -match '--directory=R:\\git\\godot'
+  } | Select-Object ProcessId, ParentProcessId, CommandLine
+```
+
+Never terminate by image name. Never retry in a loop.
+
+A build that stops at `Starting scons daemon...` with no CPU activity is a stale
+`.ninja\scons_daemon_dirty`. Confirm that no `ninja_scons_daemon.py` or
+`ninja_daemon_build.py` process exists, remove that one file, run the wrapper
+again.
+
+### 2.4 The daemon shutdown can hang on its own
+
+`shutdown-ninja-scons-daemon` hangs when the pid in `.ninja\scons_daemon_dirty`
+no longer exists. Two `ninja_daemon_build.py ... --exit` processes stay alive
+with no CPU use, and `ninja.exe -f build.ninja shutdown-ninja-scons-daemon`
+never returns, because the helper retries `getresponse()` on a socket timeout in
+an endless loop instead of failing.
+
+This is not the graph regeneration hang of 2.3: `build.ninja` keeps its old
+timestamp and the SCons step never starts. Signals:
+
+- `ninja.exe -f R:\git\godot\build.ninja shutdown-ninja-scons-daemon` alive for
+  minutes with CPU flat;
+- two `R:\Tools\scons481\Scripts\python.exe ... ninja_daemon_build.py <port>
+  R:\git\godot\.ninja --exit` children, CPU flat;
+- the number in `.ninja\scons_daemon_dirty` belongs to no process.
+
+Recovery: stop the wrapper run, stop only those two helper pids, then delete
+`.ninja\scons_daemon_dirty` and `.ninja\scons_daemon_portfile`. Leave the
+`.stale_<date>` copies, `.ninja_lock`, `.ninja_log` and `.ninja_deps` alone; the
+lock belongs to the OS handle, not to the file. A regeneration that follows does
+not need the daemon at all, so it can run directly.
+
+### 2.5 Header changes
+
+Task 3.1 and the frame graph move large member sets between objects. After a
+public header changes, verify that the target recorded its dependencies:
+
+```powershell
+R:\git\godot\run_ninja_env.bat -t deps `
+  'bin\obj\modules\custom_renderer\render_base_color.windows.editor.dev.x86_64.obj'
+```
+
+If the output reports `#deps 0`, do not run or debug that binary. Stop the
+daemon, delete only the module objects listed in `build.ninja` under
+`bin\obj\modules\custom_renderer\`, and rebuild through the wrapper. Never use
+`run_ninja_env.bat -t clean <target>`: the transitive clean removes the shared
+`.glsl.gen.h` files and the next parallel build starts before the daemon has
+regenerated them.
+
+### 2.6 Never delete
+
+`.ninja\`, `bin\obj`, `.sconsign.dblite`. Only the single
+`.ninja\scons_daemon_dirty` marker is removable, and only when no daemon runs.
+
+## 3. Source File Manifest
+
+All files are created in one pass (D1). "Filled at" names the task that gives the
+file its content; every other file stays an empty placeholder until then.
+
+### 3.1 Frame graph
+
+| File | Filled at |
+| --- | --- |
+| `frame/frame_graph_types.h` | 2.1 |
+| `frame/frame_graph.h` | 2.1 |
+| `frame/frame_graph.cpp` | 2.1, 2.2 |
+| `frame/frame_graph_compile.cpp` | 2.3 |
+| `frame/frame_graph_validation.cpp` | 2.3, 2.5, 2.11 |
+| `frame/frame_graph_dump.cpp` | 2.6 |
+| `frame/frame_graph_self_test.cpp` | 2.7, 2.8, 2.9, 2.10, 2.11 |
+| `frame/gpu_work_list.h` / `.cpp` | 2.8 |
+| `frame/history_resource.h` / `.cpp` | 2.4 |
+| `frame/async_readback.h` / `.cpp` | 2.4 |
+
+### 3.2 Context, features, shading
+
+| File | Filled at |
+| --- | --- |
+| `frame/scene_context.h` / `.cpp` | 4.1, 4.3, 4.4, 4.5 |
+| `frame/render_feature.h` / `.cpp` | 5.1 |
+| `frame/shading_bindings.h` / `.cpp` | 5.2, 5.3 |
+| `frame/surface_outputs.h` / `.cpp` | 5.4, 5.5, 5.6 |
+| `frame/simulation.h` / `.cpp` | 3.2 |
+| `frame/scene_host.h` | 6.5 |
+| `frame/clustered_shading_adapter.cpp` | 6.1 |
+
+### 3.3 Migrated features
+
+All under `frame/features/`.
+
+| File | Filled at |
+| --- | --- |
+| `surface_routing_feature.h` / `.cpp` | 6.2 |
+| `light_cluster_feature.h` / `.cpp` | 6.3 |
+| `gpu_scene_command_feature.h` / `.cpp` | 6.3 |
+| `opaque_gbuffer_feature.h` / `.cpp` | 6.3 |
+| `deferred_lighting_feature.h` / `.cpp` | 6.3 |
+| `forward_surface_feature.h` / `.cpp` | 6.4 |
+| `fallback_surface_feature.h` / `.cpp` | 6.4 |
+| `material_compatibility_feature.h` / `.cpp` | 6.4 |
+| `shadow_map_feature.h` / `.cpp` | 6.5 |
+| `present_feature.h` / `.cpp` | 6.5 |
+| `temporal_stand_in_feature.h` / `.cpp` | 7.3, test only, behind an environment switch |
+
+### 3.4 Existing files that change
+
+| File | Change | Task |
+| --- | --- | --- |
+| `SCsub` | `GLSL_HEADER` entries, `frame/features/*.cpp`, include dependency | 1.4 |
+| `frame/clustered_shading_strategy.h` / `.cpp` | shrink to the adapter, members leave | 3.1, 6.1 |
+| `core/custom_scene_renderer.cpp` | two host methods, hand the host over | 6.5 |
+| `core/custom_shading_strategy.h` | `set_scene_host` | 6.5 |
+| `core/custom_pipeline_cache.*` | `ShadingFeatureMask` in the key | 5.3 |
+| `gpu/batching_geometry_pool.*` | `frame_begin`, `frame_end`, `release` | 3.1 |
+| `gpu/batching_gpu_storage.*` | hooks | 3.1 |
+| `gpu/gpu_scene_culling.h` | GLSL text leaves, ABI stays | 1.4 |
+| `shadow/gpu_shadow_culling.h` | GLSL text leaves, ABI stays | 1.4 |
+| `lights/clustered_light_builder_shaders.h` | deleted, text moves to `.glsl` | 1.4 |
+| `shaders/forward_pbr_shaders.h` | deleted | 1.4 |
+| `shaders/clustered_deferred_shaders.h` | deleted | 1.4 |
+| `benchmarks/run_direct_path_benchmark.mjs` | accept `custom_clustered` | 1.1 |
+| `benchmarks/benchmark_runner.test.mjs` | same | 1.1 |
+| `benchmarks/run_batching_feasibility_spike.mjs` | same | 1.1 |
+| `README.md` | class list and file layout | 1.2 |
+
+## 4. Shader Files
+
+Nine sources, three shared includes. Every source keeps the text it has today;
+the includes only hold helpers that are already equivalent.
+
+| Source | Origin | Kind | Generated symbol |
+| --- | --- | --- | --- |
+| `shaders/clustered_forward_pbr.glsl` | `shaders/forward_pbr_shaders.h` | vertex + fragment | `clustered_forward_pbr_shader_glsl` (unchanged) |
+| `shaders/clustered_deferred_surface.glsl` | `shaders/clustered_deferred_shaders.h:34` | vertex + fragment | `clustered_deferred_surface_shader_glsl` |
+| `shaders/clustered_deferred_lighting.glsl` | `shaders/clustered_deferred_shaders.h:370` | vertex + fragment | `clustered_deferred_lighting_shader_glsl` |
+| `shaders/clustered_deferred_dfg.glsl` | `shaders/clustered_deferred_shaders.h:1213` | fragment | `clustered_deferred_dfg_shader_glsl` |
+| `shaders/clustered_light_builder.glsl` | `lights/clustered_light_builder_shaders.h` | compute | `clustered_light_builder_shader_glsl` (unchanged) |
+| `shaders/gpu_scene_command.glsl` | `gpu/gpu_scene_culling.h` | compute | `gpu_scene_command_shader_glsl` |
+| `shaders/gpu_shadow_caster_cull.glsl` | `shadow/gpu_shadow_culling.h:39` | compute | `gpu_shadow_caster_cull_shader_glsl` |
+| `shaders/gpu_shadow_indirect.glsl` | `shadow/gpu_shadow_culling.h:243` | vertex | `gpu_shadow_indirect_shader_glsl` |
+| `shaders/gpu_shadow_indirect_dual_paraboloid.glsl` | `shadow/gpu_shadow_culling.h:320` | vertex | `gpu_shadow_indirect_dual_paraboloid_shader_glsl` |
+
+The two sources whose generated name equals the name the code used before keep it,
+so only seven call sites change. `clustered_forward_pbr.glsl` carries the prefix
+for that reason alone; the text is the one of `forward_pbr_shaders.h`.
+
+Shared includes, expanded at build time:
+
+| Include | Content |
+| --- | --- |
+| `shaders/include/brdf.glsl` | `D_GGX`, `V_GGX`, `schlick_fresnel`, luminance helpers |
+| `shaders/include/shadow_sampling.glsl` | `sample_shadow_pcf`, `sample_shadow_pcss`, `sample_shadow_filtered`, `sample_omni_shadow` |
+| `shaders/include/light_shadow.glsl` | `sample_light_shadow` |
+
+### 4.1 Constraints of `GLSL_HEADER`
+
+`GLSL_HEADER` runs `build_raw_headers`, which writes one
+`static const char <basename>_shader_glsl[]` per source and expands `#include`
+at build time. Consequences that the extraction has to respect:
+
+- The symbol name follows the file name. Every consumer that names
+  `clustered_forward_pbr_shader_glsl`, `clustered_deferred_surface_shader`,
+  `clustered_deferred_lighting_shader`, `clustered_deferred_dfg_shader`,
+  `clustered_light_builder_shader_glsl`, `GPUScene::GPUSCENE_COMMAND_GLSL`,
+  `GPUSHADOW_CASTER_CULL_GLSL`, `GPUSHADOW_INDIRECT_GLSL` and
+  `GPUSHADOW_INDIRECT_DUAL_PARABOLOID_GLSL` is updated to the generated name, and
+  the generated header is included in the translation unit that uses it.
+- An `#include` is resolved relative to the including file only, and it must
+  stand on its own line: the parser consumes the line it finds the directive on.
+- An include has to sit after the `#[stage]` marker, `#version` and
+  `#VERSION_DEFINES`, otherwise the stage split breaks.
+- Includes are not registered as sources. `SCsub` has to add them to the
+  `Depends` line, otherwise editing an include rebuilds nothing.
+
+### 4.2 Behaviour that must not change
+
+The extraction is not a pure move for two helpers:
+
+- `sample_shadow_pcf`: the deferred version returns `1.0` when the UV leaves
+  `[0, 1]`, the forward version has no such test.
+- `sample_shadow_pcss`: the deferred version writes the four
+  `debug_pcss_*`/`debug_shadow_*` globals and the forward version does not.
+
+The shared include therefore has to select the behaviour per shader, with a
+define that each source sets, and the image comparison of task 1.3 has to pass
+for both paths. `D_GGX`, `V_GGX`, `schlick_fresnel` and `sample_light_shadow` are
+equivalent modulo formatting and can be shared without a define.
+
+The generated headers also remove the reason the long literals are split into
+adjacent `R"glsl(...)"` pieces (`MSVC` has a 64 KiB literal limit), so a source
+becomes one literal again.
+
+## 5. Frame Graph Algorithm
+
+Not implemented yet. This is the draft that is agreed before the kernel is
+written.
+
+### 5.1 Handles and records
+
+```text
+ResourceHandle { uint32 index; uint32 kind; }   // kind: TEXTURE, BUFFER, AS, LIST
+PassHandle     { uint32 index; }
+
+ResourceRecord {
+  kind, desc (type/format/mips/size/view count or buffer size/usage),
+  lifetime (EXTERNAL, TRANSIENT, HISTORY),
+  writer passes[], readers passes[],
+  first use, last use,
+  resolved RID, generation,
+  export flag, default resource (optional inputs)
+}
+
+PassRecord {
+  name, kind (RASTER, COMPUTE, COPY, RAYTRACE, UNSAFE),
+  anchor, insertion index,
+  declared reads[] (with usage and optional flag), writes[],
+  depends_on[], record callback
+}
+```
+
+### 5.2 Order
+
+Order is authored, never derived from resources.
+
+1. A pass carries `(anchor, insertion_index)`. The two are compared as a pair;
+   no packed scalar is used, because a packed key implies an upper bound on the
+   passes of one anchor.
+2. The anchor groups stay in anchor order: the anchor chain already makes every
+   pass of a later anchor depend on every pass of an earlier one.
+3. Inside one anchor, the passes are sorted topologically over the `depends_on`
+   edges of that group. Among the passes that no edge of the group orders, the
+   smallest `insertion_index` goes first. An edge may therefore reorder inside
+   an anchor, which is what decision 5 of the design means by a feature naming
+   a dependency.
+4. An edge from a pass to a pass of a **later** anchor is a contradiction, not a
+   reordering: the anchor chain already puts the later pass after the earlier
+   one, so the edge closes a cycle. It is reported as "edge points at a later
+   anchor" together with both passes and both anchors, so that a migration
+   mistake is found without reading a cycle trace.
+5. A cycle inside one anchor is reported with the passes that form it. No
+   schedule is built in either case.
+
+Because the final order is a total order and every edge points forward in it,
+the reverse sweep of 5.3 is exact regardless of how the order was produced.
+
+### 5.3 Removal
+
+A pass is a sink when it writes an external resource — the scene color target is
+one, no separate rule is needed — writes a history resource, is an `UNSAFE`
+pass, or asks to be kept with `keep()`.
+
+`keep()` is explicit and never a default. Its purpose is a pass whose output
+nobody reads but which has to run: a debug buffer, a pass with a side effect the
+graph cannot see. The dump marks such a pass as kept by `keep()`, so that it is
+never mistaken for a pass that a reader justifies.
+
+A pass survives when it is a sink or when a surviving pass reads a resource it
+writes. Because the final order is total and every edge points forward in it,
+one reverse sweep over the sorted list is exact; no fixpoint loop is needed.
+`UNSAFE` passes are never removed. A resource that no surviving pass reads is
+not allocated.
+
+The scene-record-only chain relies on this rule: the G-buffer writes a transient,
+deferred lighting reads it and writes the scene color, so the lighting pass is a
+sink and the G-buffer survives with it. If the lighting pass wrote a transient
+instead, `Present` would be a sink and the chain would still hold.
+
+A pass that a feature did not add is absent from the graph and is listed in the
+dump with that reason, which is a different record from a pass that was culled.
+
+### 5.4 Lifetime and pooling
+
+1. `first use` is the earliest index among the writer and the readers,
+   `last use` the latest.
+2. Live passes are walked in order. A written transient is matched against a
+   free pooled resource with an identical description whose previous
+   `last use` is smaller than the current index. The generation of that resource
+   is incremented. No match creates a new resource.
+3. Aliasing of storage is out of scope (D5): pooled RIDs are reused, memory is
+   not overlapped.
+4. A pooled resource changes identity when it is handed out again, so nothing
+   may outlive it by RID alone. That covers the uniform set caches, keyed by
+   `(RID, generation)` as D3 states, and equally a framebuffer built from
+   transient attachments: it is rebuilt when its attachment set changes, not
+   only when its format does.
+
+### 5.5 History
+
+`read_history(handle, frames_back)` resolves to
+`buffers[(slot + count - frames_back) % count]`, `write_history` to
+`buffers[slot]`. A read that names no frame is reported and no frame is assumed.
+Buffers rotate at the end of the call, in `FrameGraph::end_frame()`, and only
+when the call reached the end.
+
+Two scopes: viewport history lives in the render buffer custom data and is
+recreated on resize; world history is owned by the feature and rotates once per
+engine frame.
+
+### 5.6 Snapshots
+
+`read_snapshot(handle)` inserts a copy pass directly before the first pass that
+reads it, and the copy target is an ordinary transient with its own lifetime. No
+copy is inserted when no later pass writes the resource.
+
+### 5.7 Recording and timing
+
+Every pass records its own list: `RENDER_TIMESTAMP("CR: " + name)`, open the
+list of its own kind, resolve the uniform sets and the bindings against the RIDs
+the graph assigned, call the pass callback with a `PassContext` that hands out
+exactly those RIDs, close the list.
+
+Adjacent raster passes are **not** merged into one draw list in this change.
+Merging requires the attachment set of every pass — a field a pass record does
+not carry today — and it changes the render pass boundaries that task 6.5 has to
+compare. Merging is task 8.1, whose precondition is that a pass records its
+attachment set. An experiment behind a switch that defaults to off may measure
+the gain, but its result never enters the baseline of tasks 1.5 and 7.2.
+
+`UNSAFE` passes receive no list from the graph: the graph closes its own list
+before them and reopens after, because the present step records its own lists
+inside the engine's post-process call.
+
+Compile time is measured with `OS::get_ticks_usec()` around declaration and
+compilation and reported in the frame statistics against the 0.1 ms budget.
+
+### 5.8 Validation
+
+Static, after compile: a transient read with no earlier writer, a declared read
+whose writer comes later, more than one writer, an undeclared access, a history
+read without a frame, an indirect consumer without a counter, a pass that
+assumes another frame convention. Dynamic, at record time: a RID the graph did
+not hand the pass, compared against the resource's `(RID, generation)`.
+
+A report never changes the order. `CUSTOM_RENDERER_GRAPH_VALIDATE=1` enables it.
+
+### 5.9 Failure policy
+
+One rule covers both the early exits of `_render_scene()` and a graph that fails
+to compile: **a frame without a schedule presents nothing.** A cycle, an edge to
+a later anchor, or any other structural error reports, produces no schedule,
+records no pass and runs no present step. The viewport keeps the image of the
+previous frame, which the compositor holds; nothing freezes, and the other
+viewports and the editor continue.
+
+A `dev_build` treats it as an error and asserts.
+
+Open risk, to be reported rather than worked around: if the engine turns out to
+require a present call to advance a state machine — a render buffer transition, a
+resize that needs one handoff — that constraint is reported and this rule is
+revised, not bypassed locally.
+
+## 6. Gates
+
+Every phase ends with the same three checks, recorded next to the phase:
+
+1. `R:\Tools\godot-ninja-rider-build.bat -j 16` finishes with zero `Compiling`
+   and zero `Linking` on a second run.
+2. Image comparison against the baseline, **not on the main scene**. The main
+   scene takes minutes to load, has thousands of objects and a lighting setup in
+   which a difference of a few pixels cannot be attributed to a cause; it serves
+   the performance measurements and the owner's own visual check. Correctness is
+   measured on the small fixtures, which are deterministic to the bit:
+   `tests/editor_skinned_fixture.tscn`, `tests/forward_material_compatibility_fixture.tscn`
+   and `tests/transparent_wrapper.tscn`. A new small parity fixture may be added
+   when a gate needs a case none of them covers.
+3. One frame dump archived, with no undeclared access under the validation mode.
+
+Every capture runs with MSAA disabled (D9).
+
+Phase order: 1.1-1.5, then 2.x, then 3.x and 4.x, then 5.x, then 6.1-6.5 with a
+comparison after each of them, then 7.x. Tasks 8.1-8.3 only if reached.
+
+## 7. Measurements
+
+### 7.1 Task 1.3, baseline capture
+
+Captures of the state before the shader extraction, 1280x720, Vulkan, MSAA off,
+fixed camera and fixed frame count:
+
+| Scene | Invocation | Two captures |
+| --- | --- | --- |
+| Skinned fixture | `CUSTOM_RENDERER_SKINNED_OUTPUT`, `CUSTOM_RENDERER_SKINNED_FRAMES=90` | bit identical |
+| Material compatibility | `CUSTOM_RENDERER_TEST_OUTPUT` | bit identical |
+| Transparent | `res://tests/transparent_wrapper.tscn -- --frame=8` | bit identical |
+| Main scene | `res://tests/main_capture.tscn -- --custom-renderer-main-capture --capture-frames=90` | **not** identical |
+
+The main scene differs between two captures of the same frame: 16.8 % of the
+pixels by one least significant bit, 0.385 % by more than 16, 0.027 % by more
+than 128. The large deltas sit on thin metal rails and shelf edges.
+
+A second, larger effect was measured later: with the shadows switched off, six
+captures produced two distinct images, five of one hash and one that differs by
+20.9 % of the pixels by one least significant bit. Running the benchmark twice
+with the same binary also reports a different number of batch-eligible surfaces
+per run (4, 5 and 10 across three runs) and a different indirect command count
+(580, 581, 586). Neither difference follows from a source change: the binary that
+produced the second image also produced the first one on its next run.
+
+Both effects say the same thing: what the main scene shows by frame 90 is not
+settled, because the geometry conversion on worker threads and the shadow path
+have not reached their final state. That is why the correctness gate uses the
+fixtures, whose captures are reproducible to the bit, and the main scene only
+measures performance.
+
+The editor overlay fixture has no capture entry point outside the editor, so it
+is checked in the editor viewport by the owner.
+
+### 7.2 Task 1.4, shader extraction
+
+The nine sources were extracted mechanically, one `.glsl` per array, from the
+text spans of the five headers, so no character was retyped. The two headers that
+held nothing else are deleted; the three that also hold ABI declarations lost
+only the arrays.
+
+Result, from an independent comparison against `git show HEAD:`:
+
+| Check | Result |
+| --- | --- |
+| Extracted text against the original raw string, 9 of 9 | byte identical |
+| Skinned fixture PNG hash, before and after | identical |
+| Material compatibility fixture PNG hash, before and after | identical |
+| Transparent fixture PNG hash, before and after | identical |
+| Deferred path: required stage list of the benchmark | all stages present, `structural=true` |
+| Idle build after the one regeneration | 1.4 s, zero `Compiling`, zero `Linking` |
+
+The pipeline identities still change once, because the build now hashes the
+generated header text rather than the source literal.
+
+The deduplication of the shared helpers into `shaders/include/` follows as 1.4b
+with its own comparison, because `sample_shadow_pcf` and `sample_shadow_pcss` are
+not equivalent today (section 4.2).

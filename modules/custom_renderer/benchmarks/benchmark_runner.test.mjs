@@ -16,7 +16,7 @@ import {
 } from "./run_direct_path_benchmark.mjs";
 
 const BASE_CONFIG = {
-  renderer_method: "custom_base_color",
+  renderer_method: "custom_clustered",
   rendering_driver: "vulkan",
   viewport: [1280, 720],
   msaa: 4,
@@ -39,7 +39,7 @@ function createRun(cpuMedian, gpuMedian, counters = { visible_surfaces: 1977 }) 
     },
     scene: { identifier: "orthographic-1/main.tscn", hash_md5: "scene" },
     config: {
-      renderer_method: "custom_base_color",
+      renderer_method: "custom_clustered",
       rendering_driver: "vulkan",
       viewport: [1280, 720],
       msaa: 4,
@@ -137,7 +137,7 @@ test("process arguments keep the benchmark window offscreen and unthrottled", ()
   assert.ok(args.includes("--disable-vsync"));
   assert.ok(args.includes("1280x720"));
   assert.ok(args.includes("--rendering-method"));
-  assert.ok(args.includes("custom_base_color"));
+  assert.ok(args.includes("custom_clustered"));
   assert.equal(args.at(-1), "res://tests/direct_path_benchmark.tscn");
 });
 

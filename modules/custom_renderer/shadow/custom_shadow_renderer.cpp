@@ -36,6 +36,8 @@
 #include "shadow/gpu_shadow_caster_store.h"
 #include "shaders/shadow_depth.glsl.gen.h"
 #include "shaders/shadow_depth_dual_paraboloid.glsl.gen.h"
+#include "shaders/gpu_shadow_indirect.glsl.gen.h"
+#include "shaders/gpu_shadow_indirect_dual_paraboloid.glsl.gen.h"
 
 #include "core/config/engine.h"
 #include "core/io/file_access.h"
@@ -146,7 +148,7 @@ void CustomShadowRenderer::_initialize() {
 
 	Ref<RDShaderFile> indirect_file;
 	indirect_file.instantiate();
-	error = indirect_file->parse_versions_from_text(GPUSHADOW_INDIRECT_GLSL);
+	error = indirect_file->parse_versions_from_text(gpu_shadow_indirect_shader_glsl);
 	if (error != OK) {
 		indirect_file->print_errors("CustomShadowDepthIndirect");
 		ERR_FAIL_MSG("Unable to parse the indirect shadow-depth shader.");
@@ -154,12 +156,12 @@ void CustomShadowRenderer::_initialize() {
 	indirect_shader = rd->shader_create_from_spirv(
 			indirect_file->get_spirv_stages(), "CustomShadowDepthIndirect");
 	ERR_FAIL_COND(indirect_shader.is_null());
-	indirect_shader_hash = String(GPUSHADOW_INDIRECT_GLSL).hash64();
+	indirect_shader_hash = String(gpu_shadow_indirect_shader_glsl).hash64();
 
 	Ref<RDShaderFile> indirect_dual_paraboloid_file;
 	indirect_dual_paraboloid_file.instantiate();
 	error = indirect_dual_paraboloid_file->parse_versions_from_text(
-			GPUSHADOW_INDIRECT_DUAL_PARABOLOID_GLSL);
+			gpu_shadow_indirect_dual_paraboloid_shader_glsl);
 	if (error != OK) {
 		indirect_dual_paraboloid_file->print_errors(
 				"CustomShadowDepthIndirectDualParaboloid");
@@ -171,7 +173,7 @@ void CustomShadowRenderer::_initialize() {
 			"CustomShadowDepthIndirectDualParaboloid");
 	ERR_FAIL_COND(indirect_dual_paraboloid_shader.is_null());
 	indirect_dual_paraboloid_shader_hash =
-			String(GPUSHADOW_INDIRECT_DUAL_PARABOLOID_GLSL).hash64();
+			String(gpu_shadow_indirect_dual_paraboloid_shader_glsl).hash64();
 
 	const RSE::CanvasItemTextureFilter filters[6] = {
 		RSE::CANVAS_ITEM_TEXTURE_FILTER_NEAREST,

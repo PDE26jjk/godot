@@ -45,14 +45,27 @@ The module does not yet implement:
 - Multimesh and particle geometry.
 - Renderer-specific pipeline specialization or mobile GPU tuning.
 
-## Main Class
+## Main Classes
 
-`ClusteredShadingStrategy` is the shading strategy of the `custom_clustered`
-renderer method: it collects the surfaces of the scene, resolves the material
-records, and records the deferred, forward and fallback passes.
-
-`CustomSceneRenderer` is the renderer-method scene implementation that owns the
-strategy.
+- `CustomSceneRenderer` (`core/`): the scene implementation of the
+  `custom_clustered` renderer method. It owns the strategy, runs the shadow
+  renderer, resolves MSAA and hands the frame to the engine post-process step.
+- `CustomShadingStrategy` (`core/`): the replaceable boundary the renderer
+  drives. It names `prepare()`, `render()` and the compatibility pass only.
+- `ClusteredShadingStrategy` (`frame/`): the strategy of the renderer method.
+  It collects the surfaces of the scene, resolves the material records and
+  records the deferred, forward and fallback passes.
+- `CustomShadowRenderer` (`shadow/`): directional, point and spot shadow views
+  with the CPU fallback and the GPU caster path.
+- `GPUSceneStore`, `GPUSceneCulling` (`gpu/`): persistent scene records, the
+  command buffer the compute pass writes and the culling state.
+- `BatchingGeometryPool`, `BatchingGPUStorage`, `BatchingMaterialPagePool`
+  (`gpu/`): geometry pages, frame-ring buffers and material pages.
+- `CustomPipelineCache` (`core/`): versioned pipeline identities and the scoped
+  identity cache.
+- `ClusteredLightBuilder` (`lights/`): the cluster assignment dispatch.
+- `ForwardSceneMaterialPass` (`core/`): the compatibility pass for materials the
+  custom shaders do not cover.
 
 ## Minimal Verification Scene
 
@@ -76,23 +89,53 @@ identify Forward+.
 
 ## File Layout
 
-- `render_base_color.h/.cpp`: renderer-method implementation and render-buffer integration.
-- `shaders/surface_fallback.glsl`: vertex and fragment shader stages; SCons generates `surface_fallback.glsl.gen.h`.
-- `base_color_renderer.h/.cpp`: standalone diagnostic scene node.
-- `batching_feasibility_spike.h/.cpp`: opt-in Vulkan indirect and geometry
-  conversion validation.
-- `gpu_batching_abi.h`: frozen instance, material, geometry-range and indirect
-  command layout plus resource budgets.
-- `batching_gpu_storage.h/.cpp`: frame-ring instance/material buffers, stable
-  record indices and dirty-range uploads.
-- `batching_geometry_pool.h/.cpp`: persistent canonical geometry pages, range
-  reuse and delayed invalidation.
-- `batching_material_pages.h/.cpp`: compatible texture-array pages, layer
-  assignment and memory budgets.
-- `shaders/page_surface_fallback.glsl`: per-surface material-page shader.
-- `shaders/batch_surface_fallback.glsl`: indirect batch shader using
-  `gl_InstanceIndex`.
-- `register_types.cpp`: class registration and renderer factory registration.
+`register_types.cpp` and `SCsub` are the module entry points: they register the
+classes, the renderer factory and the generated shader headers.
+
+- `core/custom_scene_renderer.h/.cpp`: renderer-method implementation,
+  render-buffer integration, the shadow step and the post-process handoff.
+- `core/custom_shading_strategy.h`: the interface the renderer drives.
+- `core/custom_pipeline_cache.h/.cpp`: pipeline identity and cache.
+- `core/custom_geometry_instance.h/.cpp`: the culled instance the strategy
+  receives.
+- `core/forward_material_compatibility.h/.cpp`: compatibility pass.
+- `core/custom_shadow_state.h`, `core/custom_renderer_diagnostics.h`: shared
+  shadow state and the one-time diagnostics.
+- `frame/clustered_shading_strategy.h/.cpp`: the strategy. Collection,
+  lighting setup, batching and the non-deferred path.
+- `frame/clustered_shading_strategy_deferred.cpp`: the deferred G-buffer,
+  scene-command and lighting passes.
+- `frame/clustered_shading_strategy_materials.cpp`: material resolution.
+- `frame/clustered_shading_strategy_uniforms.cpp`: uniform set creation and the
+  texture uniform set cache.
+- `frame/clustered_shading_strategy_statistics.cpp`: the statistics and the
+  diagnostic switches.
+- `frame/clustered_shading_strategy_internal.h`: the members the partials share.
+- `frame/custom_renderer_profiling.h`: the profiler stage macro.
+- `gpu/gpu_batching_abi.h`: frozen instance, material, geometry-range and
+  indirect command layout plus resource budgets.
+- `gpu/batching_gpu_storage.h/.cpp`: frame-ring instance and material buffers,
+  stable record indices and dirty-range uploads.
+- `gpu/batching_geometry_pool.h/.cpp`: canonical geometry pages, range reuse and
+  delayed invalidation.
+- `gpu/batching_material_pages.h/.cpp`: texture-array pages, layer assignment and
+  memory budgets.
+- `gpu/gpu_scene_culling.h`: scene records, the store, the culling state and the
+  command shader text.
+- `gpu/clustered_deferred_contracts.h`: the deferred G-buffer and light buffer
+  layouts shared by the strategy and the shaders.
+- `lights/clustered_light_builder.h/.cpp`: cluster assignment.
+- `lights/clustered_light_builder_shaders.h`: the cluster shader text.
+- `shadow/custom_shadow_renderer.h/.cpp`, `_views`, `_surface`, `_diagnostics`,
+  `_internal.h`: shadow view collection, drawing and statistics.
+- `shadow/gpu_shadow_caster_store.h/.cpp`: caster records and the GPU caster path.
+- `shadow/gpu_shadow_culling.h`: the caster cull and indirect shader text.
+- `shadow/gpu_shadow_abi.h`: the shadow record layouts.
+- `shaders/*.glsl`: shader sources; SCons generates `*.glsl.gen.h` next to them.
+- `shaders/forward_pbr_shaders.h`, `shaders/clustered_deferred_shaders.h`: the
+  forward and deferred shader text.
+- `tools/direct_path_benchmark.h/.cpp`, `direct_path_statistics.h/.cpp`: the
+  in-engine benchmark and its statistics.
 
 ## Design Documents
 
@@ -126,14 +169,29 @@ identify Forward+.
   budget exhaustion, pipeline fallback and record-overflow results.
 - `docs/benchmarks/batching_reveal_stutter.json`: orthographic
   wall-to-hall visibility reveal diagnosis.
-- `openspec/changes/custom-renderer-foundation`: independent scene host and
-  replaceable shading strategy.
-- `openspec/changes/pipeline-identity-cache`: versioned pipeline identity,
-  scoped cache and off-draw-list creation.
-- `openspec/changes/dynamic-shader-grouped-batching`: static opaque geometry
-  pages, material pages and indirect batching.
-- `openspec/changes/pipeline-warmup`: deferred project-manifest, priority and
-  fallback-family work.
+- `docs/incremental-shadow-update.md`: incremental shadow candidate resolution.
+- `docs/foundation_implementation.md`: the scene host and the strategy
+  boundary.
+- `docs/frame_architecture_execution.md`: decisions, build procedure, source
+  manifest and frame graph algorithm of the frame architecture change.
+- `docs/forward_plus/`: notes on the Forward+ frame the custom renderer is
+  compared against.
+- `openspec/changes/archive/2026-11-28-custom-renderer-foundation`: independent
+  scene host and replaceable shading strategy.
+- `openspec/changes/archive/2026-11-28-pipeline-identity-cache`: versioned
+  pipeline identity, scoped cache and off-draw-list creation.
+- `openspec/changes/archive/2026-11-28-dynamic-shader-grouped-batching`: static
+  opaque geometry pages, material pages and indirect batching.
+- `openspec/changes/archive/2026-11-28-gpu-shadow-caster-culling`: the GPU
+  caster path of the shadow renderer.
+- `openspec/changes/archive/2026-11-28-direct-path-performance-baseline`: the
+  accepted direct-path baseline.
+- `openspec/changes/custom-renderer-frame-architecture`: frame graph, scene
+  context and feature-owned passes.
+- `openspec/changes/clustered-deferred-lighting`, `pipeline-warmup`,
+  `gpu-driven-scene-culling`, `incremental-shadow-update`,
+  `forward-material-compatibility-pass`, `skinned-deformation-consistency`:
+  the active changes.
 
 ## Performance Baseline
 

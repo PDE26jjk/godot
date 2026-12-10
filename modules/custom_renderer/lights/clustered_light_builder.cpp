@@ -30,7 +30,7 @@
 
 #include "lights/clustered_light_builder.h"
 
-#include "lights/clustered_light_builder_shaders.h"
+#include "shaders/clustered_light_builder.glsl.gen.h"
 #include "frame/custom_renderer_profiling.h"
 
 #include "core/os/os.h"

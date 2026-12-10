@@ -12,10 +12,26 @@ env_custom_renderer.GLSL_HEADER("shaders/surface_material_page.glsl")
 env_custom_renderer.GLSL_HEADER("shaders/surface_batched.glsl")
 env_custom_renderer.GLSL_HEADER("shaders/shadow_depth.glsl")
 env_custom_renderer.GLSL_HEADER("shaders/shadow_depth_dual_paraboloid.glsl")
-env_custom_renderer.Depends(Glob("shaders/*.glsl.gen.h"), ["#glsl_builders.py"])
+env_custom_renderer.GLSL_HEADER("shaders/clustered_forward_pbr.glsl")
+env_custom_renderer.GLSL_HEADER("shaders/clustered_deferred_surface.glsl")
+env_custom_renderer.GLSL_HEADER("shaders/clustered_deferred_lighting.glsl")
+env_custom_renderer.GLSL_HEADER("shaders/clustered_deferred_dfg.glsl")
+env_custom_renderer.GLSL_HEADER("shaders/clustered_light_builder.glsl")
+env_custom_renderer.GLSL_HEADER("shaders/gpu_scene_command.glsl")
+env_custom_renderer.GLSL_HEADER("shaders/gpu_shadow_caster_cull.glsl")
+env_custom_renderer.GLSL_HEADER("shaders/gpu_shadow_indirect.glsl")
+env_custom_renderer.GLSL_HEADER("shaders/gpu_shadow_indirect_dual_paraboloid.glsl")
+# The shared helpers under shaders/include are expanded by the shader builder,
+# so they are not registered as sources. They are listed as dependencies so that
+# editing one rebuilds every shader that includes it.
+env_custom_renderer.Depends(
+    Glob("shaders/*.glsl.gen.h"),
+    ["#glsl_builders.py"] + Glob("shaders/include/*.glsl"),
+)
 env_custom_renderer.add_source_files(env.modules_sources, "*.cpp")
 env_custom_renderer.add_source_files(env.modules_sources, "core/*.cpp")
 env_custom_renderer.add_source_files(env.modules_sources, "frame/*.cpp")
+env_custom_renderer.add_source_files(env.modules_sources, "frame/features/*.cpp")
 env_custom_renderer.add_source_files(env.modules_sources, "gpu/*.cpp")
 env_custom_renderer.add_source_files(env.modules_sources, "shadow/*.cpp")
 env_custom_renderer.add_source_files(env.modules_sources, "lights/*.cpp")

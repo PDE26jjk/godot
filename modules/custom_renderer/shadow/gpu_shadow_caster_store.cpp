@@ -31,6 +31,7 @@
 #include "shadow/gpu_shadow_caster_store.h"
 
 #include "shadow/gpu_shadow_culling.h"
+#include "shaders/gpu_shadow_caster_cull.glsl.gen.h"
 
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_device_binds.h"
@@ -469,7 +470,7 @@ bool GPUShadowCulling::_initialize() {
 	Ref<RDShaderFile> shader_file;
 	shader_file.instantiate();
 	const Error error = shader_file->parse_versions_from_text(
-			GPUSHADOW_CASTER_CULL_GLSL);
+			gpu_shadow_caster_cull_shader_glsl);
 	if (error != OK) {
 		shader_file->print_errors("GPUShadowCulling");
 		return false;

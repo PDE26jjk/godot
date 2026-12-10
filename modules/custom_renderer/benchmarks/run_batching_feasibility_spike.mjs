@@ -75,7 +75,7 @@ async function writeJsonAtomic(filePath, value) {
 async function runSpike(engine, project, scene, outputPath) {
   const argumentsList = [
     "--path", project,
-    "--rendering-method", "custom_base_color",
+    "--rendering-method", "custom_clustered",
     "--rendering-driver", "vulkan",
     "--resolution", "1280x720",
     "--position", "-32000,-32000",
