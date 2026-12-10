@@ -92,6 +92,136 @@ void collect_cycle(const Vector<FrameGraph::PassRecord> &p_passes,
 
 } // namespace
 
+// Records the copy the compilation inserted for a snapshot read. The pass record
+// carries the two handles, so the callback needs no state of its own and survives
+// any relocation of the records.
+static void record_snapshot_copy(FrameGraph::PassContext &p_context, void *) {
+	const FrameGraph::PassRecord *pass = p_context.graph->get_pass(p_context.pass);
+	ERR_FAIL_NULL(pass);
+	const FrameGraph::ResourceRecord *source = p_context.graph->get_resource(pass->copy_source);
+	ERR_FAIL_NULL(source);
+	RenderingDevice *rd = RD::get_singleton();
+	ERR_FAIL_NULL(rd);
+
+	if (source->kind == RESOURCE_BUFFER || source->kind == RESOURCE_WORK_LIST) {
+		const RID from = p_context.buffer(pass->copy_source);
+		const RID to = p_context.buffer(pass->copy_target);
+		if (from.is_valid() && to.is_valid()) {
+			rd->buffer_copy(from, to, 0, 0, p_context.graph->get_buffer_size(pass->copy_source));
+		}
+		return;
+	}
+
+	const RID from = p_context.texture(pass->copy_source);
+	const RID to = p_context.texture(pass->copy_target);
+	if (from.is_valid() && to.is_valid()) {
+		const Vector3i size = p_context.graph->get_texture_size(pass->copy_source);
+		rd->texture_copy(from, to, Vector3(0, 0, 0), Vector3(0, 0, 0),
+				Vector3(size.x, size.y, size.z), 0, 0, 0, 0);
+	}
+}
+
+void FrameGraph::_insert_snapshot_copies() {
+	if (snapshots_expanded) {
+		return;
+	}
+	snapshots_expanded = true;
+	const uint32_t authored = uint32_t(passes.size());
+	// An authored pass keeps an odd index, so a copy can take the even slot directly
+	// before its reader. The order inside an anchor falls back to this number, which
+	// is why a copy needs no edge to the pass it precedes.
+	for (uint32_t index = 0; index < authored; index++) {
+		passes.write[index].insertion_index = passes.write[index].insertion_index * 2 + 1;
+	}
+
+	for (uint32_t index = 0; index < authored; index++) {
+		if (passes[index].snapshots.is_empty()) {
+			continue;
+		}
+		const Vector<ResourceHandle> requests = passes[index].snapshots;
+		passes.write[index].snapshots.clear();
+		for (const ResourceHandle &handle : requests) {
+			// A copy is needed only when a pass of a later anchor, or a later pass of
+			// this anchor, writes the resource; otherwise nothing can change between
+			// here and the read.
+			bool overwritten = false;
+			for (uint32_t later = 0; later < authored; later++) {
+				if (later == index) {
+					continue;
+				}
+				const PassRecord &other = passes[later];
+				if (other.anchor < passes[index].anchor ||
+						(other.anchor == passes[index].anchor &&
+								other.insertion_index <= passes[index].insertion_index)) {
+					continue;
+				}
+				if (_pass_writes(later, handle)) {
+					overwritten = true;
+					break;
+				}
+			}
+			if (!overwritten) {
+				PassAccess access;
+				access.resource = handle;
+				passes.write[index].reads.push_back(access);
+				continue;
+			}
+
+			const ResourceRecord *source = get_resource(handle);
+			ERR_CONTINUE_MSG(source == nullptr, "read_snapshot: the handle does not resolve.");
+			// The descriptions are copied out before anything is added: appending a
+			// resource can reallocate the vector this pointer belongs to.
+			const ResourceKind source_kind = source->kind;
+			const String source_name = source->name;
+			const TextureDesc texture_desc = source->texture;
+			const BufferDesc buffer_desc = source->buffer;
+			const WorkListDesc work_list_desc = source->work_list;
+
+			const String copy_name = vformat("%s snapshot", source_name);
+			ResourceHandle target;
+			if (source_kind == RESOURCE_TEXTURE) {
+				target = create_texture(copy_name, texture_desc);
+			} else if (source_kind == RESOURCE_WORK_LIST) {
+				target = create_work_list(copy_name, work_list_desc);
+			} else if (source_kind == RESOURCE_BUFFER) {
+				target = create_buffer(copy_name, buffer_desc);
+			} else {
+				ERR_CONTINUE_MSG(true, "read_snapshot: only a texture or a buffer is copied.");
+			}
+			resources.write[handle.index].snapshotted = true;
+
+			PassRecord copy;
+			copy.name = vformat("%s snapshot", passes[index].name);
+			copy.kind = PASS_COPY;
+			copy.anchor = passes[index].anchor;
+			copy.insertion_index = passes[index].insertion_index - 1;
+			// The copy stands where the reader stands, so it inherits the reader's
+			// constraints and needs no edge of its own.
+			copy.dependencies = passes[index].dependencies;
+			copy.copy_source = handle;
+			copy.copy_target = target;
+			copy.record = record_snapshot_copy;
+			// The copy has to declare what it does like any other pass, or the removal
+			// takes it for a pass nobody reads.
+			PassAccess copy_read;
+			copy_read.resource = handle;
+			copy.reads.push_back(copy_read);
+			PassAccess copy_write;
+			copy_write.resource = target;
+			copy.writes.push_back(copy_write);
+
+			PassHandle copy_handle;
+			copy_handle.index = uint32_t(passes.size());
+			passes.push_back(copy);
+			passes.write[index].dependencies.push_back(copy_handle);
+			PassAccess read_copy;
+			read_copy.resource = target;
+			passes.write[index].reads.push_back(read_copy);
+		}
+	}
+	_refresh_statistics();
+}
+
 bool FrameGraph::_pass_reads(uint32_t p_pass, ResourceHandle p_resource) const {
 	if (int(p_pass) >= passes.size()) {
 		return false;
@@ -482,6 +612,10 @@ bool FrameGraph::compile(String &r_error) {
 		resources.write[index].pool_index = UINT32_MAX;
 		resources.write[index].generation = 0;
 	}
+
+	// The snapshot reads become copy passes before the order is built, because a copy
+	// is a pass like any other and has to be ordered with the rest.
+	_insert_snapshot_copies();
 
 	if (!_validate_edges(r_error)) {
 		ValidationReport report;

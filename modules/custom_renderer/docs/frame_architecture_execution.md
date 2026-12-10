@@ -469,7 +469,18 @@ Three rules keep a frame number from being guessed:
 
 `read_snapshot(handle)` inserts a copy pass directly before the first pass that
 reads it, and the copy target is an ordinary transient with its own lifetime. No
-copy is inserted when no later pass writes the resource.
+copy is inserted when no pass of a later anchor, or a later pass of the same
+anchor, writes the resource.
+
+The compilation does the insertion, not the feature: every authored pass is
+renumbered to an odd insertion index, the copy takes the even one directly before
+its reader, and it inherits the reader's dependencies. The copy is a pass like any
+other, so it declares the read of the source and the write of the copy itself and
+the removal rule keeps it because the reader reads what it wrote.
+
+A resource that a snapshot was taken of carries that fact, and an overwrite of it
+is not reported as two writers: taking a copy of the earlier value is the
+statement that the overwrite was expected.
 
 ### 5.7 Recording and timing
 
@@ -724,6 +735,48 @@ Two choices of the model that the later tasks build on:
 The self-test entry point sits in `register_types.cpp` behind
 `CUSTOM_RENDERER_GRAPH_SELFTEST`, the same shape the module already uses for the
 indirect count check. Task 2.7 replaces it with the structural self-test.
+
+### 7.14 Tasks 2.9-2.11, snapshots, traced passes and pooled identity
+
+`read_snapshot()` is a declaration the compilation expands, not a pass the
+feature writes. Before the order is built, every authored pass is renumbered to
+an odd insertion index, so a copy can take the even slot directly before its
+reader; a copy inherits the dependencies of its reader and stands where the
+reader stands. No copy is inserted when no pass of a later anchor, or a later
+pass of the same anchor, writes the resource. The reader then reads the copy, and
+the copy declares its own read and write like any other pass, which is what keeps
+it from being removed as a pass nobody reads.
+
+The overwrite that a snapshot asks for is not reported as `MULTIPLE_WRITERS`: the
+copy is the statement that the earlier value was wanted. The resource carries
+that fact, so a resource nobody snapshots is still reported.
+
+A traced pass declares its structure, its instance mask and its ray flags with
+`trace()`. The structure enters the reads, so it keeps the producer when the
+producer is inside the graph. A traced pass that names no structure is reported
+as `TRACE_WITHOUT_STRUCTURE`, and the dump prints `trace mask 0xNN flags 0xNN`
+for every traced pass so a capture can be read against the declaration.
+
+The record-time half of the undeclared-access check is in `PassContext`: a getter
+refuses a resource the pass did not declare, and with the validation mode on it
+reports `UNDECLARED_ACCESS` naming the pass and the resource. With the mode off
+the refusal stays and only the report is absent.
+
+Two items of task 2.11 remain, both blocked on code that does not exist yet:
+
+- A uniform set cache keyed by the graph handle instead of the RID needs the
+  descriptor sets of task 5.3, because nothing in the graph records with a
+  uniform set today. The primitive is in place: `get_generation()` is the second
+  half of the key.
+- Rebuilding a framebuffer whose attachments changed matters where a pass builds
+  one from transient attachments, which is 6.3. `FramebufferCacheRD` keys on the
+  attachment RIDs, so a rebuilt attachment set already yields another entry; what
+  6.3 must not do is keep the RID.
+
+`pool_handover` covers the identity half: the same description serving another
+logical resource in the next frame takes the same slot and advances its generation
+from one to two, so a cache keyed by `(RID, generation)` cannot keep the content of
+the previous owner.
 
 ### 7.13 Third review of tasks 2.3-2.7, and the fixes
 

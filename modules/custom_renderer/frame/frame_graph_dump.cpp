@@ -289,14 +289,20 @@ String FrameGraph::get_dump_text() const {
 					: -1;
 			deps += dependency_order >= 0 ? itos(dependency_order) : String("out");
 		}
-		out += vformat("schedule %2d %-20s %-8s %-18s reads %d writes %d deps %s%s%s\n",
+		String trace;
+		if (pass.kind == PASS_RAYTRACE) {
+			// What the traversal was asked to do, so a capture can be read against it.
+			trace = vformat(" trace mask 0x%02x flags 0x%02x",
+					int(pass.trace_instance_mask), int(pass.trace_flags));
+		}
+		out += vformat("schedule %2d %-20s %-8s %-18s reads %d writes %d deps %s%s%s%s\n",
 				int(entry.order), pass.name, get_pass_kind_name(pass.kind),
 				get_stage_anchor_name(pass.anchor), int(pass.reads.size()),
 				int(pass.writes.size()), deps.is_empty() ? String("-") : deps,
 				pass.kept ? " kept" : "",
 				// An unsafe pass records outside the graph, so the graph cannot see
 				// what it reads or writes.
-				pass.kind == PASS_UNSAFE ? " undeclared" : "");
+				pass.kind == PASS_UNSAFE ? " undeclared" : "", trace);
 	}
 
 	for (const RemovedPass &removed : removed_passes) {
@@ -416,13 +422,17 @@ String FrameGraph::get_dump_json() const {
 		}
 		out += vformat("\t{\"order\": %d, \"name\": %s, \"kind\": %s, \"anchor\": %s, "
 					   "\"reads\": %d, \"writes\": %d, \"deps\": [%s], \"kept\": %s, "
-					   "\"undeclared\": %s}",
+					   "\"undeclared\": %s, \"trace\": %s}",
 				int(schedule[index].order), json_string(pass.name),
 				json_string(get_pass_kind_name(pass.kind)),
 				json_string(get_stage_anchor_name(pass.anchor)),
 				int(pass.reads.size()), int(pass.writes.size()), deps,
 				pass.kept ? "true" : "false",
-				pass.kind == PASS_UNSAFE ? "true" : "false");
+				pass.kind == PASS_UNSAFE ? "true" : "false",
+				pass.kind == PASS_RAYTRACE
+						? vformat("{\"mask\": %d, \"flags\": %d}",
+								  int(pass.trace_instance_mask), int(pass.trace_flags))
+						: String("null"));
 		out += int(index) + 1 == schedule.size() ? "\n" : ",\n";
 	}
 	out += "],\n";

@@ -280,6 +280,7 @@ void FrameGraph::reset() {
 	render_clear_colors.clear();
 	frame_open = false;
 	compiled = false;
+	snapshots_expanded = false;
 	statistics = Statistics();
 }
 
@@ -338,6 +339,36 @@ void FrameGraph::PassBuilder::read_optional(ResourceHandle p_resource) {
 	PassAccess access;
 	access.resource = p_resource;
 	access.optional = true;
+	record->reads.push_back(access);
+}
+
+void FrameGraph::PassBuilder::read_snapshot(ResourceHandle p_resource) {	ERR_FAIL_COND_MSG(!graph, "read_snapshot: the builder is not attached to a graph.");
+	PassRecord *record = graph->_get_pass(get_handle(), "read_snapshot");
+	ERR_FAIL_NULL(record);
+	ERR_FAIL_COND_MSG(!p_resource.is_valid(), "read_snapshot: the resource handle is invalid.");
+	// The copy is inserted by the compilation, so nothing is added to the reads here:
+	// the pass reads the copy, and only the compilation knows whether one is needed.
+	record->snapshots.push_back(p_resource);
+}
+
+void FrameGraph::PassBuilder::trace(ResourceHandle p_structure, uint32_t p_instance_mask,
+		uint32_t p_ray_flags) {
+	ERR_FAIL_COND_MSG(!graph, "trace: the builder is not attached to a graph.");
+	PassRecord *record = graph->_get_pass(get_handle(), "trace");
+	ERR_FAIL_NULL(record);
+	ResourceRecord *structure = graph->_get_record(p_structure,
+			RESOURCE_ACCELERATION_STRUCTURE, "trace");
+	ERR_FAIL_NULL(structure);
+	ERR_FAIL_COND_MSG(record->kind != PASS_RAYTRACE,
+			"trace: only a raytrace pass traces a structure.");
+	record->trace_structure = p_structure;
+	record->trace_instance_mask = p_instance_mask;
+	record->trace_flags = p_ray_flags;
+	// The structure is an input of this pass, so whoever built it stays: a read of a
+	// buffer or a texture is what keeps a producer, and this is the same statement
+	// for a structure.
+	PassAccess access;
+	access.resource = p_structure;
 	record->reads.push_back(access);
 }
 
@@ -432,33 +463,51 @@ void FrameGraph::PassBuilder::render_target(RID p_framebuffer, RD::DrawFlags p_f
 	record->clear_colors = p_clear_colors;
 }
 
-RID FrameGraph::PassContext::texture(ResourceHandle p_handle) const {
+RID FrameGraph::PassContext::texture(ResourceHandle p_handle) {
 	ERR_FAIL_NULL_V(graph, RID());
+	if (!graph->_check_declared_access(pass, p_handle, "texture")) {
+		return RID();
+	}
 	return graph->get_texture_rid(p_handle);
 }
 
-RID FrameGraph::PassContext::history(ResourceHandle p_handle, uint32_t p_frames_back) const {
+RID FrameGraph::PassContext::history(ResourceHandle p_handle, uint32_t p_frames_back) {
 	ERR_FAIL_NULL_V(graph, RID());
+	if (!graph->_check_declared_access(pass, p_handle, "history")) {
+		return RID();
+	}
 	return graph->get_history_rid(p_handle, p_frames_back);
 }
 
-RID FrameGraph::PassContext::buffer(ResourceHandle p_handle) const {
+RID FrameGraph::PassContext::buffer(ResourceHandle p_handle) {
 	ERR_FAIL_NULL_V(graph, RID());
+	if (!graph->_check_declared_access(pass, p_handle, "buffer")) {
+		return RID();
+	}
 	return graph->get_buffer_rid(p_handle);
 }
 
-RID FrameGraph::PassContext::work_list(ResourceHandle p_handle) const {
+RID FrameGraph::PassContext::work_list(ResourceHandle p_handle) {
 	ERR_FAIL_NULL_V(graph, RID());
+	if (!graph->_check_declared_access(pass, p_handle, "work list")) {
+		return RID();
+	}
 	return graph->get_work_list_rid(p_handle);
 }
 
-RID FrameGraph::PassContext::acceleration_structure(ResourceHandle p_handle) const {
+RID FrameGraph::PassContext::acceleration_structure(ResourceHandle p_handle) {
 	ERR_FAIL_NULL_V(graph, RID());
+	if (!graph->_check_declared_access(pass, p_handle, "acceleration structure")) {
+		return RID();
+	}
 	return graph->get_acceleration_structure_rid(p_handle);
 }
 
-void *FrameGraph::PassContext::list(ResourceHandle p_handle) const {
+void *FrameGraph::PassContext::list(ResourceHandle p_handle) {
 	ERR_FAIL_NULL_V(graph, nullptr);
+	if (!graph->_check_declared_access(pass, p_handle, "list")) {
+		return nullptr;
+	}
 	return graph->get_list_data(p_handle);
 }
 

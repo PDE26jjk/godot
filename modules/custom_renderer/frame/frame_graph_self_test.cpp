@@ -764,6 +764,299 @@ bool pool_resize_pair_self_test(String &r_error) {
 	return true;
 }
 
+// A pass reaches only what it declared: the context refuses a resource it did not
+// name and the validation mode reports the attempt. Without a device there is no
+// RID to compare, so the check is the refusal and the report.
+bool undeclared_access_self_test(String &r_error) {
+	FrameGraph graph;
+	graph.set_validation_enabled(true);
+	graph.begin_frame(make_frame(Vector2i(64, 64)));
+	const ResourceHandle declared = graph.create_texture("declared", TextureDesc());
+	const ResourceHandle undeclared = graph.create_texture("undeclared", TextureDesc());
+	const ResourceHandle scene = graph.external_texture("scene", RID());
+	FrameGraph::PassBuilder pass = graph.add_pass("Pass", PASS_COMPUTE, ANCHOR_UPDATE);
+	pass.write(declared);
+	pass.write(scene);
+
+	String error;
+	if (!check(graph.compile(error), "the call of the undeclared test did not compile", r_error)) {
+		return false;
+	}
+
+	FrameGraph::PassContext context;
+	context.graph = &graph;
+	context.pass = pass.get_handle();
+	context.name = "Pass";
+	const RID reached = context.texture(undeclared);
+	if (!check(!reached.is_valid(), "a pass reached a texture it did not declare", r_error)) {
+		return false;
+	}
+	bool reported = false;
+	for (const FrameGraph::ValidationReport &report : graph.get_reports()) {
+		reported = reported ||
+				(report.kind == FrameGraph::ValidationReport::UNDECLARED_ACCESS &&
+						report.message.contains("undeclared"));
+	}
+	if (!check(reported, "the undeclared access was not reported", r_error)) {
+		return false;
+	}
+
+	// With the switch off the pass is still refused; only the report is absent.
+	FrameGraph quiet;
+	quiet.begin_frame(make_frame(Vector2i(64, 64)));
+	const ResourceHandle quiet_declared = quiet.create_texture("declared", TextureDesc());
+	const ResourceHandle quiet_other = quiet.create_texture("other", TextureDesc());
+	const ResourceHandle quiet_scene = quiet.external_texture("scene", RID());
+	FrameGraph::PassBuilder quiet_pass = quiet.add_pass("Pass", PASS_COMPUTE, ANCHOR_UPDATE);
+	quiet_pass.write(quiet_declared);
+	quiet_pass.write(quiet_scene);
+	String quiet_error;
+	if (!check(quiet.compile(quiet_error), "the quiet call did not compile", r_error) ||
+			!check(!quiet.is_validation_enabled(), "the scan is on by default", r_error)) {
+		return false;
+	}
+	FrameGraph::PassContext quiet_context;
+	quiet_context.graph = &quiet;
+	quiet_context.pass = quiet_pass.get_handle();
+	const RID quiet_reached = quiet_context.texture(quiet_other);
+	if (!check(!quiet_reached.is_valid(),
+				"a pass reached a texture it did not declare with the scan off", r_error) ||
+			!check(quiet.get_reports().is_empty(),
+					"the undeclared access was reported with the scan off", r_error)) {
+		return false;
+	}
+	return true;
+}
+
+// One pooled slot that serves a different logical resource in the next frame has to
+// advance its generation, so a cache keyed by (RID, generation) cannot keep the
+// content of the previous owner.
+bool pool_handover_self_test(String &r_error) {
+	FrameGraph graph;
+	uint32_t first_slot = UINT32_MAX;
+	uint32_t first_generation = 0;
+
+	for (int call = 0; call < 2; call++) {
+		graph.begin_frame(make_frame(Vector2i(64, 64)));
+		const String name = call == 0 ? "a" : "b";
+		const ResourceHandle target = graph.create_texture(name, TextureDesc());
+		const ResourceHandle scene = graph.external_texture("scene", RID());
+		FrameGraph::PassBuilder writer = graph.add_pass("Writer", PASS_COMPUTE, ANCHOR_UPDATE);
+		writer.write(target);
+		FrameGraph::PassBuilder present = graph.add_pass("Present", PASS_UNSAFE, ANCHOR_PRESENT);
+		present.read(target);
+		present.write(scene);
+
+		String error;
+		if (!check(graph.compile(error), "the compilation of the handed over call failed", r_error)) {
+			return false;
+		}
+		const FrameGraph::ResourceRecord *record = graph.get_resource(target);
+		if (!check(record != nullptr, "the call lost its target", r_error)) {
+			return false;
+		}
+		if (call == 0) {
+			first_slot = record->pool_index;
+			first_generation = record->generation;
+			if (!check(first_generation == 1,
+						"a new slot did not start at generation one", r_error)) {
+				return false;
+			}
+		} else if (!check(record->pool_index == first_slot,
+						   "the second resource did not take the slot of the first", r_error) ||
+				!check(record->generation == first_generation + 1,
+						"the slot changed owner without advancing its generation", r_error)) {
+			return false;
+		}
+		graph.end_frame();
+	}
+	return true;
+}
+
+// A traced pass has to name the structure it traces, which instances it may hit
+// and how it traverses; a traced pass with no structure is a mistake the scan
+// reports rather than a pass that silently traces nothing.
+bool trace_self_test(String &r_error) {
+	{
+		FrameGraph graph;
+		graph.set_validation_enabled(true);
+		graph.begin_frame(make_frame(Vector2i(64, 64)));
+		const ResourceHandle structure = graph.external_acceleration_structure("scene_tlas", RID());
+		const ResourceHandle visibility = graph.create_texture("visibility", TextureDesc());
+		FrameGraph::PassBuilder trace = graph.add_pass("Trace", PASS_RAYTRACE, ANCHOR_LIGHTING);
+		trace.trace(structure, 0x04, RAY_FLAG_OPAQUE | RAY_FLAG_SKIP_AABBS);
+		trace.write(visibility);
+		FrameGraph::PassBuilder present = graph.add_pass("Present", PASS_UNSAFE, ANCHOR_PRESENT);
+		present.read(visibility);
+
+		String error;
+		if (!check(graph.compile(error), "the traced call did not compile", r_error) ||
+				!check(graph.is_pass_live(trace.get_handle()),
+						"a traced pass was removed although its output is read", r_error)) {
+			return false;
+		}
+		const FrameGraph::PassRecord *record = graph.get_pass(trace.get_handle());
+		if (!check(record != nullptr, "the traced pass lost its record", r_error) ||
+				!check(record->kind == PASS_RAYTRACE, "the traced pass lost its kind", r_error) ||
+				!check(record->trace_structure.index == structure.index,
+						"the traced pass does not name the structure", r_error) ||
+				!check(record->trace_instance_mask == 0x04,
+						"the traced pass lost its instance mask", r_error) ||
+				!check(record->trace_flags == (RAY_FLAG_OPAQUE | RAY_FLAG_SKIP_AABBS),
+						"the traced pass lost its ray flags", r_error) ||
+				!check(record->reads.size() == 1,
+						"the structure is not declared as an input of the traced pass", r_error)) {
+			return false;
+		}
+		// The dump says what the traversal was asked to do.
+		if (!check(graph.get_dump_text().contains("trace mask 0x04"),
+					"the dump lost the instance mask of the traced pass", r_error)) {
+			return false;
+		}
+	}
+
+	{
+		FrameGraph graph;
+		graph.set_validation_enabled(true);
+		graph.begin_frame(make_frame(Vector2i(64, 64)));
+		const ResourceHandle visibility = graph.create_texture("visibility", TextureDesc());
+		FrameGraph::PassBuilder trace = graph.add_pass("Trace", PASS_RAYTRACE, ANCHOR_LIGHTING);
+		trace.write(visibility);
+		FrameGraph::PassBuilder present = graph.add_pass("Present", PASS_UNSAFE, ANCHOR_PRESENT);
+		present.read(visibility);
+
+		String error;
+		if (!check(graph.compile(error), "the untraced call did not compile", r_error)) {
+			return false;
+		}
+		bool reported = false;
+		for (const FrameGraph::ValidationReport &report : graph.get_reports()) {
+			reported = reported ||
+					(report.kind == FrameGraph::ValidationReport::TRACE_WITHOUT_STRUCTURE &&
+							report.message.contains("structure"));
+		}
+		if (!check(reported, "a traced pass with no structure was not reported", r_error)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+// A snapshot read of a resource a later pass overwrites gets a copy of the value
+// the resource holds at that point, and a read of a resource nothing later writes
+// needs no copy at all.
+bool snapshot_self_test(String &r_error) {
+	{
+		FrameGraph graph;
+		graph.set_validation_enabled(true);
+		graph.begin_frame(make_frame(Vector2i(64, 64)));
+		const ResourceHandle color = graph.create_texture("color", TextureDesc());
+		const ResourceHandle scene = graph.external_texture("scene", RID());
+		FrameGraph::PassBuilder produce = graph.add_pass("Produce", PASS_COMPUTE, ANCHOR_OPAQUE);
+		produce.write(color);
+		FrameGraph::PassBuilder consume = graph.add_pass("Consume", PASS_COMPUTE, ANCHOR_POST_OPAQUE);
+		consume.read_snapshot(color);
+		consume.write(scene);
+		// Later than the reader in the frame, and not only in the declaration order.
+		FrameGraph::PassBuilder overwrite = graph.add_pass("Overwrite", PASS_COMPUTE, ANCHOR_TRANSPARENT);
+		overwrite.write(color);
+		overwrite.keep();
+
+		String error;
+		if (!check(graph.compile(error), "the snapshot call did not compile", r_error)) {
+			return false;
+		}
+
+		int copy_order = -1;
+		int consume_order = -1;
+		const FrameGraph::ResourceRecord *copy_record = nullptr;
+		for (const FrameGraph::ScheduleEntry &entry : graph.get_schedule()) {
+			const FrameGraph::PassRecord *pass = graph.get_pass(entry.pass);
+			if (pass->kind == PASS_COPY) {
+				copy_order = int(entry.order);
+				copy_record = graph.get_resource(pass->copy_target);
+			}
+			if (pass->name == "Consume") {
+				consume_order = int(entry.order);
+			}
+		}
+		if (!check(copy_order >= 0, "no copy pass was inserted for the snapshot", r_error) ||
+				!check(consume_order >= 0, "the reader left the schedule", r_error) ||
+				!check(copy_order < consume_order, "the copy runs after the pass that reads it", r_error)) {
+			return false;
+		}
+		if (!check(copy_record != nullptr && copy_record->name == "color snapshot",
+					"the copy does not write a resource of its own", r_error)) {
+			return false;
+		}
+
+		// The reader reads the copy and no longer the source.
+		bool reads_copy = false;
+		bool reads_source = false;
+		const FrameGraph::PassRecord *consume_record = graph.get_pass(consume.get_handle());
+		for (const FrameGraph::PassAccess &access : consume_record->reads) {
+			const FrameGraph::ResourceRecord *record = graph.get_resource(access.resource);
+			if (!record) {
+				continue;
+			}
+			if (record->name == "color snapshot") {
+				reads_copy = true;
+			}
+			if (record->name == "color") {
+				reads_source = true;
+			}
+		}
+		if (!check(reads_copy, "the reader does not read the snapshot", r_error) ||
+				!check(!reads_source, "the reader still reads the resource the snapshot was taken of", r_error)) {
+			return false;
+		}
+		// An overwrite that a snapshot asks for is intentional, so it is not reported
+		// as two writers fighting over one resource.
+		for (const FrameGraph::ValidationReport &report : graph.get_reports()) {
+			if (report.kind == FrameGraph::ValidationReport::MULTIPLE_WRITERS) {
+				r_error = "a snapshot read reported the overwrite as a mistake";
+				return false;
+			}
+		}
+	}
+
+	// Nothing later writes the resource, so a copy would be pure cost.
+	{
+		FrameGraph graph;
+		graph.begin_frame(make_frame(Vector2i(64, 64)));
+		const ResourceHandle color = graph.create_texture("color", TextureDesc());
+		const ResourceHandle scene = graph.external_texture("scene", RID());
+		FrameGraph::PassBuilder produce = graph.add_pass("Produce", PASS_COMPUTE, ANCHOR_OPAQUE);
+		produce.write(color);
+		FrameGraph::PassBuilder consume = graph.add_pass("Consume", PASS_COMPUTE, ANCHOR_POST_OPAQUE);
+		consume.read_snapshot(color);
+		consume.write(scene);
+
+		String error;
+		if (!check(graph.compile(error), "the unoverwritten call did not compile", r_error)) {
+			return false;
+		}
+		int copies = 0;
+		bool reads_source = false;
+		for (const FrameGraph::ScheduleEntry &entry : graph.get_schedule()) {
+			if (graph.get_pass(entry.pass)->kind == PASS_COPY) {
+				copies++;
+			}
+		}
+		for (const FrameGraph::PassAccess &access : graph.get_pass(consume.get_handle())->reads) {
+			const FrameGraph::ResourceRecord *record = graph.get_resource(access.resource);
+			if (record && record->name == "color") {
+				reads_source = true;
+			}
+		}
+		if (!check(copies == 0, "a copy was inserted although nothing overwrites the resource", r_error) ||
+				!check(reads_source, "the reader does not read the resource it asked for", r_error)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 // A history read has to name the frame it wants, a read of the frame this call
 // writes is an ordinary read that has to see its writer, and the ring arithmetic
 // that turns a frame number into a buffer index is checked here because it needs
@@ -1072,6 +1365,18 @@ bool run_frame_graph_compile_self_test(String &r_error) {
 		return false;
 	}
 	if (!history_frame_self_test(r_error)) {
+		return false;
+	}
+	if (!snapshot_self_test(r_error)) {
+		return false;
+	}
+	if (!trace_self_test(r_error)) {
+		return false;
+	}
+	if (!undeclared_access_self_test(r_error)) {
+		return false;
+	}
+	if (!pool_handover_self_test(r_error)) {
 		return false;
 	}
 	return true;

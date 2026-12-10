@@ -62,6 +62,20 @@ enum PassKind {
 	PASS_KIND_COUNT,
 };
 
+// What a traced pass says about its traversal. The values mirror the Vulkan ray
+// flags, because that is what the backend hands to the shader; the graph records
+// them so that the dump can show what a traced pass was asked to do.
+enum RayFlag {
+	RAY_FLAG_NONE = 0,
+	RAY_FLAG_OPAQUE = 1 << 0,
+	RAY_FLAG_NO_OPAQUE = 1 << 1,
+	RAY_FLAG_TERMINATE_ON_FIRST_HIT = 1 << 2,
+	RAY_FLAG_CULL_FRONT_FACING = 1 << 3,
+	RAY_FLAG_CULL_BACK_FACING = 1 << 4,
+	RAY_FLAG_SKIP_TRIANGLES = 1 << 5,
+	RAY_FLAG_SKIP_AABBS = 1 << 6,
+};
+
 // The anchors of design decision 5, in the position of the engine callback they
 // mirror. A pass may only name an anchor, never a number, so the order of the
 // frame is written down once. POST_OPAQUE sits after LIGHTING because that is

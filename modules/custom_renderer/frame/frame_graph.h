@@ -70,6 +70,10 @@ public:
 		FrameGraphHistory *history_owner = nullptr;
 
 		bool exported = false;
+		// A pass asked for the value this resource holds at its point of the frame, so
+		// the compilation inserted a copy and the overwrite of this resource is
+		// intentional rather than a mistake to report.
+		bool snapshotted = false;
 
 		// Filled by compile(): where this resource is first and last touched in the
 		// schedule, and which pooled resource serves it.
@@ -127,12 +131,15 @@ public:
 		RD::DrawListID draw_list = 0;
 		RD::ComputeListID compute_list = 0;
 
-		RID texture(ResourceHandle p_handle) const;
-		RID history(ResourceHandle p_handle, uint32_t p_frames_back) const;
-		RID buffer(ResourceHandle p_handle) const;
-		RID work_list(ResourceHandle p_handle) const;
-		RID acceleration_structure(ResourceHandle p_handle) const;
-		void *list(ResourceHandle p_handle) const;
+		// These hand out only what this pass declared. A pass that reaches for a
+		// resource it did not name gets nothing, and the validation mode reports it:
+		// that is the record-time half of the undeclared-access check.
+		RID texture(ResourceHandle p_handle);
+		RID history(ResourceHandle p_handle, uint32_t p_frames_back);
+		RID buffer(ResourceHandle p_handle);
+		RID work_list(ResourceHandle p_handle);
+		RID acceleration_structure(ResourceHandle p_handle);
+		void *list(ResourceHandle p_handle);
 		uint32_t generation(ResourceHandle p_handle) const;
 	};
 
@@ -164,6 +171,20 @@ public:
 		bool has_render_target = false;
 		RD::DrawFlags draw_flags = RD::DRAW_DEFAULT_ALL;
 		Vector<Color> clear_colors;
+
+		// The snapshot requests of this pass, consumed by the compilation that turns
+		// them into a copy pass and an ordinary read of the copy.
+		Vector<ResourceHandle> snapshots;
+		// A copy pass the compilation inserted: what it reads and what it copies into.
+		ResourceHandle copy_source;
+		ResourceHandle copy_target;
+
+		// A traced pass names the structure it traces, which instances it may hit and
+		// how it traverses them. The structure is a read like any other, so the pass
+		// that built it is kept by it when that producer is inside the graph.
+		ResourceHandle trace_structure;
+		uint32_t trace_instance_mask = 0;
+		uint32_t trace_flags = RAY_FLAG_NONE;
 	};
 
 	// What a feature holds while it declares one pass. It is a thin view of one
@@ -184,6 +205,14 @@ public:
 
 		void read(ResourceHandle p_resource);
 		void read_optional(ResourceHandle p_resource);
+		// Reads the value this resource has at this point of the frame, even if a
+		// later pass overwrites it. The compilation inserts the copy; when no later
+		// pass writes the resource, the read is an ordinary one.
+		void read_snapshot(ResourceHandle p_resource);
+		// A traced pass declares the structure it traces, the instance mask it may hit
+		// and how it traverses. The structure is recorded as a read as well.
+		void trace(ResourceHandle p_structure, uint32_t p_instance_mask = 0xFF,
+				uint32_t p_ray_flags = RAY_FLAG_NONE);
 		void write(ResourceHandle p_resource);
 		// A history read names how many frames back it looks; a history write names the
 		// frame this call produces. Both are ordinary accesses for the order and the
@@ -273,6 +302,8 @@ public:
 			// A pass that survived the removal and has nothing to record, so it would
 			// run and do nothing.
 			PASS_WITHOUT_RECORD,
+			// A traced pass that names no structure, so it has nothing to trace.
+			TRACE_WITHOUT_STRUCTURE,
 		};
 
 		Kind kind = READ_WITHOUT_WRITER;
@@ -426,6 +457,9 @@ private:
 	Vector<ValidationReport> reports;
 	bool compiled = false;
 	bool validation_enabled = true;
+	// The snapshot copies of this call are inserted once, so a second compilation of
+	// the same call does not insert them again.
+	bool snapshots_expanded = false;
 	Statistics statistics;
 
 	ResourceHandle _add_resource(const String &p_name, ResourceKind p_kind);
@@ -438,6 +472,9 @@ private:
 
 	// compile()
 	bool _validate_edges(String &r_error) const;
+	// Turns the snapshot reads of the authored passes into copy passes, before the
+	// order is built. Runs once per call.
+	void _insert_snapshot_copies();
 	bool _order_passes(String &r_error);
 	void _cull_passes();
 	void _assign_lifetimes();
@@ -448,6 +485,11 @@ private:
 	bool _validate_static();
 	bool _pass_reads(uint32_t p_pass, ResourceHandle p_resource) const;
 	bool _pass_writes(uint32_t p_pass, ResourceHandle p_resource) const;
+	// Whether the pass declared this resource at all, as a read or as a write.
+	bool _pass_declared(PassHandle p_pass, ResourceHandle p_resource) const;
+	// Reports a pass that reached for a resource it did not declare, when the
+	// validation mode is on. Returns whether the access may go through.
+	bool _check_declared_access(PassHandle p_pass, ResourceHandle p_resource, const char *p_what);
 	void _report(ValidationReport::Kind p_kind, PassHandle p_pass,
 			ResourceHandle p_resource, PassHandle p_other, const String &p_message);
 	RID _acquire_pool_rid(PoolEntry &r_entry);

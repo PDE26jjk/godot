@@ -34,6 +34,30 @@
 // report can name the pass and the writer by position, and it never touches the
 // order itself: a report is information, not a correction.
 
+bool FrameGraph::_pass_declared(PassHandle p_pass, ResourceHandle p_resource) const {
+	if (int(p_pass.index) >= passes.size()) {
+		return false;
+	}
+	return _pass_reads(p_pass.index, p_resource) || _pass_writes(p_pass.index, p_resource);
+}
+
+bool FrameGraph::_check_declared_access(PassHandle p_pass, ResourceHandle p_resource,
+		const char *p_what) {
+	const PassRecord *pass = get_pass(p_pass);
+	ERR_FAIL_NULL_V(pass, false);
+	if (_pass_declared(p_pass, p_resource)) {
+		return true;
+	}
+	if (validation_enabled) {
+		const ResourceRecord *record = get_resource(p_resource);
+		_report(ValidationReport::UNDECLARED_ACCESS, p_pass, p_resource, PassHandle(),
+				vformat("%s takes the %s of %s, which it did not declare",
+						pass->name, p_what,
+						record ? record->name : String("an unknown resource")));
+	}
+	return false;
+}
+
 bool FrameGraph::_validate_static() {
 	// An indirect consumer that names no counter cannot know how many items it has to
 	// draw or dispatch, so this is reported before the per-resource scan.
@@ -51,6 +75,13 @@ bool FrameGraph::_validate_static() {
 			_report(ValidationReport::PASS_WITHOUT_RECORD, pass_order[order],
 					ResourceHandle(), PassHandle(),
 					vformat("%s is in the schedule but attaches no record callback", pass.name));
+		}
+		// A traced pass with no structure has nothing to trace.
+		if (pass.kind == PASS_RAYTRACE && !pass.trace_structure.is_valid() &&
+				is_pass_live(pass_order[order])) {
+			_report(ValidationReport::TRACE_WITHOUT_STRUCTURE, pass_order[order],
+					ResourceHandle(), PassHandle(),
+					vformat("%s traces without naming a structure", pass.name));
 		}
 	}
 
@@ -73,7 +104,9 @@ bool FrameGraph::_validate_static() {
 			}
 		}
 
-		if (second_writer >= 0) {
+		if (second_writer >= 0 && !record.snapshotted) {
+			// A resource that a pass asked to snapshot is one that is meant to be
+			// overwritten: the reader took a copy of the earlier value on purpose.
 			_report(ValidationReport::MULTIPLE_WRITERS, pass_order[second_writer], handle,
 					pass_order[first_writer],
 					vformat("%s is written by %s and by %s",
