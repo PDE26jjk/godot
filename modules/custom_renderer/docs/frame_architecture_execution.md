@@ -414,9 +414,21 @@ dump with that reason, which is a different record from a pass that was culled.
 1. `first use` is the earliest index among the writer and the readers,
    `last use` the latest.
 2. Live passes are walked in order. A written transient is matched against a
-   free pooled resource with an identical description whose previous
-   `last use` is smaller than the current index. The generation of that resource
-   is incremented. No match creates a new resource.
+   free pooled resource with an identical description whose previous `last use` is
+   smaller than the current index. No match creates a new entry.
+3. The pool outlives the call: a reset drops the records, never the RIDs, so a
+   warm frame allocates nothing. The generation of an entry advances only when the
+   entry changes owner, which is the name of the logical resource it serves. The
+   same resource keeping the same slot in the next frame therefore keeps its
+   generation, and a cache keyed by `(RID, generation)` hits; a different resource
+   taking the slot bumps it and the cache misses.
+4. An entry keeps only the static identity of a resource and the size its RID was
+   created at — never the description, because a description carries the callback
+   that computes a size and that callback may belong to an object of an earlier
+   frame. Matching therefore compares the static fields and the stored size
+   against the size this call's description resolves to. When the size moved, as
+   a resize makes it move, the entry is freed during that compilation and a new
+   one is created; nothing is handed a target of the old size.
 3. Aliasing of storage is out of scope (D5): pooled RIDs are reused, memory is
    not overlapped.
 4. A pooled resource changes identity when it is handed out again, so nothing
@@ -683,6 +695,85 @@ Two choices of the model that the later tasks build on:
 The self-test entry point sits in `register_types.cpp` behind
 `CUSTOM_RENDERER_GRAPH_SELFTEST`, the same shape the module already uses for the
 indirect count check. Task 2.7 replaces it with the structural self-test.
+
+### 7.8 Anchors, keep(), and the pool after the second review
+
+| Change | Why |
+| --- | --- |
+| `StageAnchor` is the eighteen anchors of design decision 5, in the design order | `POST_OPAQUE` now follows `LIGHTING`, which is where the opaque colour is complete: in the deferred path the lighting pass is what fills it, so a pass at that anchor really runs after the colour is finished and before the sky |
+| `keep()` moved from the resource to the pass builder | the statement is about a pass, and it is the only way to keep a pass that declares no output. `export_resource()` stays on the graph and is the "not exported" of the removal rule |
+| the pool stores no description | a description carries the callback that computes a size, and a callback captured in an earlier call may belong to an object that is gone. The pool keeps the static identity and the size its RID was created at, and every match resolves the size from the description of the current call |
+| an entry of another size is freed in the compilation that first resolves the new size | before this, a resize reused the entry because both sides resolved against the current frame, so the frame rendered into a target of the old size and the entry could never be evicted while it was in use |
+
+`pool_resize_self_test` is the new check: two calls, 64x64 then 128x128, and it
+asserts that the second call sees a target of the new size, that the pool holds
+the same number of entries, and that the new entry starts at generation one.
+The old code fails the first assertion, which is exactly the resize defect.
+
+Known cost, recorded for 2.11: the generation only grows, so a frame that
+alternates between two shapes creates a fresh set of `(RID, generation)` keys on
+every call and nothing evicts the old ones. The caches have to own that eviction.
+
+Still open, and needing a decision rather than a fix: whether the profile stage
+`Record BaseColor Pass` and the debug label `CR: Base Color And Editor Overlay`
+get renamed. The first one is matched by the benchmark tool and its tests, so the
+rename has to move all three call sites together.
+
+### 7.7 Review fixes of 2.3
+
+The review of 2.3 found defects that the self-tests did not reach. Fixed in this
+pass, each with the test that now covers it:
+
+| Defect | Fix | Covered by |
+| --- | --- | --- |
+| `reset()` freed every pooled RID, so a warm frame allocated again and no cache could hit | `reset()` only clears the records; `release()` frees the pool, and the destructor calls it | `pool_persistence` |
+| The generation advanced per assignment, which made a stable frame miss its cache | the entry records its owner, the generation advances only when the owner changes | `pool_persistence`, `pool` |
+| `get_texture_rid()` before the compilation built a throwaway texture and silently returned a different RID than the passes got | a transient has no RID before `compile()`; the call is an error | code path only; it needs a device, so it is not in the self-tests |
+| the cycle report named every pass that was still unscheduled, including the ones waiting behind the cycle | the report walks the dependency chain and names only the passes on the cycle | `cycle`, which now also asserts that a downstream pass is not named |
+| `optional` reads were reported as a read with no writer | an optional read binds a default, so it is skipped by that report | not asserted; 5.2 adds the default binding |
+| a history that grew its buffer count indexed past the buffers it had | the buffers are created until the count is met | code path only |
+| a pass a feature decided not to add had no way to say so | `skip_pass(name, anchor, reason)` and the compilation appends it to the removed list with that reason | `skipped` |
+| `BufferDesc::frame_slots` was never read | removed | compiler |
+| the include guard of `clustered_shading_strategy.h` still said `BASE_COLOR` | renamed | compiler |
+| the README still listed the three headers the extraction deleted | file layout updated | reading |
+
+Two review findings stay open on purpose, because they are decisions rather than
+defects:
+
+- The anchor list is short of decision 5 and `POST_OPAQUE` sits before
+  `LIGHTING`, while the spec says a pass at `POST_OPAQUE` runs after the opaque
+  colour is complete. The list has to be settled before 6.x, not patched locally.
+- The executor and the record-time undeclared-access report belong to one task,
+  because the report needs a pass that actually records.
+
+`keep()` stays resource level for now: making it a pass statement changes the
+`PassBuilder` surface and the dump wording, which is a design decision.
+
+Nothing else in the review was touched.
+
+### 7.6 Task 2.3, compilation
+
+`compile()` turns the authored passes into a schedule and is the only place that
+decides the order. Six self-tests cover it, and all six pass:
+
+| Check | What it proves |
+| --- | --- |
+| cull | a producer nobody reads is removed; a kept resource keeps its producer; an `UNSAFE` pass always survives; the schedule is the four remaining passes |
+| order | an edge reorders two passes of one anchor (`Second` before `First`); the anchor order is kept; two more declarations leave the order untouched |
+| edge | an edge to a later anchor is refused, the report names both passes and says the anchor is later |
+| cycle | two passes of one anchor that name each other are refused with both names |
+| validation | a read before its writer, a transient nobody writes and a resource with two writers are reported, and the order does not move |
+| pool | two transients with the same description and disjoint lifetimes share one pooled resource, the generation advances, and an overlapping one gets its own |
+
+Two implementation notes that the next tasks depend on:
+
+- `ResourceRecord::last_use` starts at zero, not at `UINT32_MAX`. It is built
+  with `MAX`, so a `UINT32_MAX` sentinel would win over every real position and
+  every lifetime would look empty. The first run of the pool test failed exactly
+  that way, with `a[0,-1]`.
+- One reverse sweep is exact for the removal because the final order is total and
+  every edge points forward in it. The sweep therefore needs no fixpoint loop,
+  which is what section 5.3 claims and what the cull test exercises.
 
 Pipeline identities change once here, in 1.4, because the shader text now comes
 from the generated header. 1.4b changes them a second time for the four shaders

@@ -1,5 +1,5 @@
 /**************************************************************************/
-/*  frame_graph_compile.cpp                                                   */
+/*  frame_graph_compile.cpp                                               */
 /**************************************************************************/
 /*                         This file is part of:                          */
 /*                             GODOT ENGINE                               */
@@ -28,11 +28,464 @@
 /* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
 /**************************************************************************/
 
+#include "frame/frame_graph.h"
 
-// Filled by task 2.3 of the frame architecture change.
-// See docs/frame_architecture_execution.md for the agreement it follows.
+// The compilation of one call: it puts the authored passes in order, drops the
+// ones whose results reach nothing, gives every transient its lifetime and
+// assigns the pooled resources. It never lets a declaration change the order.
 
 namespace {
-// Keeps the module archive free of LNK4221 while this file is empty.
-constexpr int kUnimplementedTranslationUnit = 0;
+
+// Walks the unemitted passes of one anchor and returns the slots that lie on a
+// dependency cycle. A pass that only waits behind the cycle is not part of it, so
+// the report does not blame it.
+void collect_cycle(const Vector<FrameGraph::PassRecord> &p_passes,
+		const Vector<uint32_t> &p_group, const Vector<uint8_t> &p_emitted,
+		Vector<int> &r_cycle) {
+	int start = -1;
+	for (int slot = 0; slot < int(p_group.size()); slot++) {
+		if (!p_emitted[slot]) {
+			start = slot;
+			break;
+		}
+	}
+	if (start < 0) {
+		return;
+	}
+
+	Vector<int> path;
+	Vector<int> position;
+	position.resize(p_group.size());
+	position.fill(-1);
+
+	int current = start;
+	while (true) {
+		if (position[current] >= 0) {
+			for (int index = position[current]; index < int(path.size()); index++) {
+				r_cycle.push_back(path[index]);
+			}
+			return;
+		}
+		position.write[current] = int(path.size());
+		path.push_back(current);
+
+		int next = -1;
+		for (const PassHandle &dependency : p_passes[p_group[current]].dependencies) {
+			if (p_passes[dependency.index].anchor != p_passes[p_group[current]].anchor) {
+				continue;
+			}
+			const int dependency_slot = p_group.find(dependency.index);
+			if (dependency_slot >= 0 && !p_emitted[dependency_slot]) {
+				next = dependency_slot;
+				break;
+			}
+		}
+		if (next < 0) {
+			// This pass waits for nothing inside the anchor, so it is not on a cycle.
+			return;
+		}
+		current = next;
+	}
+}
+
 } // namespace
+
+bool FrameGraph::_pass_reads(uint32_t p_pass, ResourceHandle p_resource) const {
+	if (size_t(p_pass) >= passes.size()) {
+		return false;
+	}
+	for (const PassAccess &access : passes[p_pass].reads) {
+		if (access.resource == p_resource) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool FrameGraph::_pass_writes(uint32_t p_pass, ResourceHandle p_resource) const {
+	if (size_t(p_pass) >= passes.size()) {
+		return false;
+	}
+	for (const PassAccess &access : passes[p_pass].writes) {
+		if (access.resource == p_resource) {
+			return true;
+		}
+	}
+	return false;
+}
+
+void FrameGraph::_report(ValidationReport::Kind p_kind, PassHandle p_pass,
+		ResourceHandle p_resource, PassHandle p_other, const String &p_message) {
+	ValidationReport report;
+	report.kind = p_kind;
+	report.pass = p_pass;
+	report.resource = p_resource;
+	report.other = p_other;
+	report.message = p_message;
+	reports.push_back(report);
+}
+
+bool FrameGraph::_validate_edges(String &r_error) const {
+	for (uint32_t index = 0; index < passes.size(); index++) {
+		const PassRecord &pass = passes[index];
+		for (const PassHandle &dependency : pass.dependencies) {
+			if (!dependency.is_valid() || size_t(dependency.index) >= passes.size()) {
+				r_error = vformat("pass %s names a dependency that does not exist", pass.name);
+				return false;
+			}
+			const PassRecord &other = passes[dependency.index];
+			if (int(other.anchor) > int(pass.anchor)) {
+				// The anchor chain already puts the later pass after this one, so the
+				// edge closes a cycle instead of reordering anything.
+				r_error = vformat(
+						"pass %s at %s names %s at %s as a dependency, but that anchor is later",
+						pass.name, get_stage_anchor_name(pass.anchor),
+						other.name, get_stage_anchor_name(other.anchor));
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+bool FrameGraph::_order_passes(String &r_error) {
+	Vector<Vector<uint32_t>> by_anchor;
+	by_anchor.resize(ANCHOR_COUNT);
+	for (uint32_t index = 0; index < passes.size(); index++) {
+		by_anchor.write[passes[index].anchor].push_back(index);
+	}
+
+	for (int anchor = 0; anchor < ANCHOR_COUNT; anchor++) {
+		const Vector<uint32_t> &group = by_anchor[anchor];
+		if (group.is_empty()) {
+			continue;
+		}
+		Vector<uint8_t> emitted;
+		emitted.resize(group.size());
+		emitted.fill(0);
+		uint32_t remaining = uint32_t(group.size());
+
+		while (remaining > 0) {
+			int picked = -1;
+			// The group is in insertion order, so the first pass that is ready is
+			// also the one that was added first, which is the tie-break.
+			for (int slot = 0; slot < int(group.size()); slot++) {
+				if (emitted[slot]) {
+					continue;
+				}
+				bool ready = true;
+				for (const PassHandle &dependency : passes[group[slot]].dependencies) {
+					if (passes[dependency.index].anchor != StageAnchor(anchor)) {
+						// An earlier anchor is already emitted as a whole.
+						continue;
+					}
+					const int dependency_slot = group.find(dependency.index);
+					if (dependency_slot < 0 || !emitted[dependency_slot]) {
+						ready = false;
+						break;
+					}
+				}
+				if (ready) {
+					picked = slot;
+					break;
+				}
+			}
+
+			if (picked < 0) {
+				Vector<int> cycle;
+				collect_cycle(passes, group, emitted, cycle);
+				if (cycle.is_empty()) {
+					for (int slot = 0; slot < int(group.size()); slot++) {
+						if (!emitted[slot]) {
+							cycle.push_back(slot);
+						}
+					}
+				}
+				String names;
+				for (const int slot : cycle) {
+					if (!names.is_empty()) {
+						names += ", ";
+					}
+					names += passes[group[slot]].name;
+				}
+				r_error = vformat("the passes %s at %s depend on each other in a cycle",
+						names, get_stage_anchor_name(StageAnchor(anchor)));
+				return false;
+			}
+
+			emitted.write[picked] = 1;
+			PassHandle handle;
+			handle.index = group[picked];
+			pass_order.push_back(handle);
+			remaining--;
+		}
+	}
+	return true;
+}
+
+void FrameGraph::_cull_passes() {
+	Vector<uint8_t> live;
+	live.resize(pass_order.size());
+	live.fill(0);
+
+	// One reverse sweep is exact: the order is total and every edge points forward
+	// in it, so a reader that decides the fate of a writer always comes later.
+	for (int index = int(pass_order.size()) - 1; index >= 0; index--) {
+		const PassRecord &pass = passes[pass_order[index].index];
+		bool keep_pass = pass.kind == PASS_UNSAFE || pass.kept;
+		if (!keep_pass) {
+			for (const PassAccess &write : pass.writes) {
+				const ResourceRecord *record = get_resource(write.resource);
+				if (!record) {
+					continue;
+				}
+				if (record->lifetime != LIFETIME_TRANSIENT || record->exported) {
+					keep_pass = true;
+					break;
+				}
+				for (int reader = index + 1; reader < int(pass_order.size()); reader++) {
+					if (!live[reader]) {
+						continue;
+					}
+					if (_pass_reads(pass_order[reader].index, write.resource)) {
+						keep_pass = true;
+						break;
+					}
+				}
+				if (keep_pass) {
+					break;
+				}
+			}
+		}
+		live.write[index] = keep_pass ? 1 : 0;
+	}
+
+	for (uint32_t index = 0; index < pass_order.size(); index++) {
+		if (live[index]) {
+			ScheduleEntry entry;
+			entry.pass = pass_order[index];
+			entry.order = uint32_t(schedule.size());
+			schedule.push_back(entry);
+		} else {
+			RemovedPass removed;
+			removed.pass = pass_order[index];
+			removed.reason = "nothing reads what it writes";
+			removed_passes.push_back(removed);
+		}
+	}
+}
+
+void FrameGraph::_assign_lifetimes() {
+	for (uint32_t order = 0; order < schedule.size(); order++) {
+		const PassRecord &pass = passes[schedule[order].pass.index];
+		for (const PassAccess &read : pass.reads) {
+			if (read.resource.index >= resources.size()) {
+				continue;
+			}
+			ResourceRecord &record = resources.write[read.resource.index];
+			record.first_use = MIN(record.first_use, order);
+			record.last_use = MAX(record.last_use, order);
+		}
+		for (const PassAccess &write : pass.writes) {
+			if (write.resource.index >= resources.size()) {
+				continue;
+			}
+			ResourceRecord &record = resources.write[write.resource.index];
+			record.first_use = MIN(record.first_use, order);
+			record.last_use = MAX(record.last_use, order);
+		}
+	}
+}
+
+bool FrameGraph::PoolEntry::matches_static(const ResourceRecord &p_record) const {
+	if (kind != p_record.kind) {
+		return false;
+	}
+	if (kind == RESOURCE_TEXTURE) {
+		return texture_type == p_record.texture.type &&
+				format == p_record.texture.format &&
+				usage_bits == p_record.texture.usage_bits &&
+				mipmaps == p_record.texture.mipmaps &&
+				array_layers == p_record.texture.array_layers &&
+				depth == p_record.texture.depth;
+	}
+	if (kind == RESOURCE_BUFFER) {
+		return buffer_size == p_record.buffer.size &&
+				buffer_usage == p_record.buffer.usage;
+	}
+	return false;
+}
+
+void FrameGraph::_assign_pool() {
+	for (uint32_t order = 0; order < schedule.size(); order++) {
+		for (uint32_t entry = 0; entry < pool.size(); entry++) {
+			if (pool[entry].in_use && pool[entry].last_use < order) {
+				pool.write[entry].in_use = false;
+			}
+		}
+
+		const PassRecord &pass = passes[schedule[order].pass.index];
+		for (const PassAccess &write : pass.writes) {
+			if (write.resource.index >= resources.size()) {
+				continue;
+			}
+			ResourceRecord &record = resources.write[write.resource.index];
+			if (record.lifetime != LIFETIME_TRANSIENT || record.pool_index != UINT32_MAX) {
+				continue;
+			}
+
+			// The size is resolved from the description of this call. That is the only
+			// description whose callback is known to be alive, and it is the size the
+			// frame really renders into.
+			const Vector3i resolved = record.kind == RESOURCE_TEXTURE
+					? record.texture.resolve_size(frame_size)
+					: Vector3i();
+
+			int reuse = -1;
+			int stale = -1;
+			for (uint32_t entry = 0; entry < pool.size(); entry++) {
+				if (!pool[entry].matches_static(record)) {
+					continue;
+				}
+				if (pool[entry].resolved_size != resolved) {
+					// The frame moved the size of this description, so the RID of the
+					// old target can never serve it again. A resize lands here.
+					if (stale < 0) {
+						stale = int(entry);
+					}
+					continue;
+				}
+				if (!pool[entry].in_use) {
+					reuse = int(entry);
+					break;
+				}
+			}
+
+			if (reuse < 0 && stale >= 0) {
+				PoolEntry &gone = pool.write[stale];
+				RenderingDevice *rd = RD::get_singleton();
+				if (rd && gone.rid.is_valid()) {
+					rd->free_rid(gone.rid);
+				}
+				pool.remove_at(stale);
+			}
+
+			if (reuse < 0) {
+				PoolEntry entry;
+				entry.kind = record.kind;
+				if (record.kind == RESOURCE_TEXTURE) {
+					entry.texture_type = record.texture.type;
+					entry.format = record.texture.format;
+					entry.usage_bits = record.texture.usage_bits;
+					entry.mipmaps = record.texture.mipmaps;
+					entry.array_layers = record.texture.array_layers;
+					entry.depth = record.texture.depth;
+				} else {
+					entry.buffer_size = record.buffer.size;
+					entry.buffer_usage = record.buffer.usage;
+				}
+				entry.resolved_size = resolved;
+				entry.owner = record.name;
+				entry.generation = 1;
+				pool.push_back(entry);
+				reuse = int(pool.size()) - 1;
+			} else if (pool[reuse].owner != record.name) {
+				// The slot changes hands, so a cache keyed by (RID, generation) has to
+				// see a different generation. The same resource keeping the same slot
+				// across a call does not advance it, which is what lets the cache hit.
+				pool.write[reuse].generation++;
+				pool.write[reuse].owner = record.name;
+			}
+
+			pool.write[reuse].in_use = true;
+			pool.write[reuse].last_use = record.last_use;
+			record.pool_index = uint32_t(reuse);
+			record.generation = pool[reuse].generation;
+		}
+	}
+}
+
+RID FrameGraph::_acquire_pool_rid(PoolEntry &r_entry) {
+	if (r_entry.rid.is_valid()) {
+		return r_entry.rid;
+	}
+	RenderingDevice *rd = RD::get_singleton();
+	ERR_FAIL_NULL_V(rd, RID());
+
+	if (r_entry.kind == RESOURCE_TEXTURE) {
+		RD::TextureFormat format_desc;
+		format_desc.format = r_entry.format;
+		format_desc.width = uint32_t(r_entry.resolved_size.x);
+		format_desc.height = uint32_t(r_entry.resolved_size.y);
+		format_desc.texture_type = r_entry.texture_type;
+		format_desc.usage_bits = r_entry.usage_bits;
+		format_desc.mipmaps = r_entry.mipmaps;
+		format_desc.array_layers = r_entry.array_layers;
+		format_desc.depth = r_entry.texture_type == RD::TEXTURE_TYPE_3D
+				? uint32_t(r_entry.resolved_size.z)
+				: MAX(r_entry.depth, 1u);
+		r_entry.rid = rd->texture_create(format_desc, RD::TextureView());
+	} else if (r_entry.kind == RESOURCE_BUFFER) {
+		ERR_FAIL_COND_V(r_entry.buffer_size == 0, RID());
+		r_entry.rid = rd->storage_buffer_create(
+				r_entry.buffer_size, Span<uint8_t>(), r_entry.buffer_usage);
+	}
+	return r_entry.rid;
+}
+
+bool FrameGraph::compile(String &r_error) {
+	ERR_FAIL_COND_V_MSG(!frame_open, false, "compile: the call is not open.");
+
+	schedule.clear();
+	pass_order.clear();
+	removed_passes.clear();
+	reports.clear();
+	compiled = false;
+	// The pool is not cleared: its RIDs are the reason a warm frame allocates
+	// nothing, and a cache keyed by (RID, generation) only hits because they stay.
+	for (uint32_t index = 0; index < pool.size(); index++) {
+		pool.write[index].in_use = false;
+	}
+	for (uint32_t index = 0; index < resources.size(); index++) {
+		resources.write[index].first_use = UINT32_MAX;
+		// The last use starts at zero, not at UINT32_MAX, because it is built with
+		// MAX and an unset sentinel would win over every real position.
+		resources.write[index].last_use = 0;
+		resources.write[index].pool_index = UINT32_MAX;
+		resources.write[index].generation = 0;
+	}
+
+	if (!_validate_edges(r_error)) {
+		ValidationReport report;
+		report.kind = ValidationReport::EDGE_TO_LATER_ANCHOR;
+		report.message = r_error;
+		reports.push_back(report);
+		return false;
+	}
+	if (!_order_passes(r_error)) {
+		return false;
+	}
+
+	_validate_static();
+	_cull_passes();
+	_assign_lifetimes();
+	_assign_pool();
+
+	for (const RemovedPass &skipped : skipped_passes) {
+		removed_passes.push_back(skipped);
+	}
+
+	compiled = true;
+	statistics.passes = uint32_t(schedule.size());
+	statistics.removed_passes = uint32_t(removed_passes.size());
+	return true;
+}
+
+bool FrameGraph::is_pass_live(PassHandle p_handle) const {
+	for (const ScheduleEntry &entry : schedule) {
+		if (entry.pass == p_handle) {
+			return true;
+		}
+	}
+	return false;
+}

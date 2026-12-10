@@ -28,8 +28,8 @@
 /* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
 /**************************************************************************/
 
-#ifndef BASE_COLOR_SHADING_STRATEGY_H
-#define BASE_COLOR_SHADING_STRATEGY_H
+#ifndef CLUSTERED_SHADING_STRATEGY_H
+#define CLUSTERED_SHADING_STRATEGY_H
 
 #include "gpu/batching_geometry_pool.h"
 #include "gpu/batching_gpu_storage.h"
@@ -590,4 +590,4 @@ public:
 			uint32_t p_surface_index) const override;
 };
 
-#endif // BASE_COLOR_SHADING_STRATEGY_H
+#endif // CLUSTERED_SHADING_STRATEGY_H

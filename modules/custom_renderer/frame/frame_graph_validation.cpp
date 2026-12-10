@@ -1,5 +1,5 @@
 /**************************************************************************/
-/*  frame_graph_validation.cpp                                                */
+/*  frame_graph_validation.cpp                                            */
 /**************************************************************************/
 /*                         This file is part of:                          */
 /*                             GODOT ENGINE                               */
@@ -28,11 +28,67 @@
 /* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
 /**************************************************************************/
 
+#include "frame/frame_graph.h"
 
-// Filled by task 2.3 of the frame architecture change.
-// See docs/frame_architecture_execution.md for the agreement it follows.
+// The scan of what the passes declared. It runs on the ordered pass list, so a
+// report can name the pass and the writer by position, and it never touches the
+// order itself: a report is information, not a correction.
 
-namespace {
-// Keeps the module archive free of LNK4221 while this file is empty.
-constexpr int kUnimplementedTranslationUnit = 0;
-} // namespace
+bool FrameGraph::_validate_static() {
+	for (uint32_t resource_index = 0; resource_index < resources.size(); resource_index++) {
+		const ResourceRecord &record = resources[resource_index];
+		ResourceHandle handle;
+		handle.index = resource_index;
+		handle.kind = uint32_t(record.kind);
+
+		int first_writer = -1;
+		int second_writer = -1;
+		for (uint32_t order = 0; order < pass_order.size(); order++) {
+			if (!_pass_writes(pass_order[order].index, handle)) {
+				continue;
+			}
+			if (first_writer < 0) {
+				first_writer = int(order);
+			} else if (second_writer < 0) {
+				second_writer = int(order);
+			}
+		}
+
+		if (second_writer >= 0) {
+			_report(ValidationReport::MULTIPLE_WRITERS, pass_order[second_writer], handle,
+					pass_order[first_writer],
+					vformat("%s is written by %s and by %s",
+							record.name,
+							passes[pass_order[first_writer].index].name,
+							passes[pass_order[second_writer].index].name));
+		}
+
+		for (uint32_t order = 0; order < pass_order.size(); order++) {
+			const PassRecord &reader = passes[pass_order[order].index];
+			for (const PassAccess &access : reader.reads) {
+				if (!(access.resource == handle)) {
+					continue;
+				}
+				if (first_writer < 0) {
+					// An external resource needs no writer in this frame, and an optional
+					// read binds a neutral default when no producer exists, so neither is
+					// a mistake. A plain read of a transient is.
+					if (!access.optional && record.lifetime == LIFETIME_TRANSIENT) {
+						_report(ValidationReport::READ_WITHOUT_WRITER, pass_order[order], handle,
+								PassHandle(),
+								vformat("%s reads %s, which no pass writes",
+										reader.name, record.name));
+					}
+				} else if (first_writer > int(order)) {
+					_report(ValidationReport::READ_OF_LATER_WRITER, pass_order[order], handle,
+							pass_order[first_writer],
+							vformat("%s reads %s before %s writes it",
+									reader.name, record.name,
+									passes[pass_order[first_writer].index].name));
+				}
+				break;
+			}
+		}
+	}
+	return reports.is_empty();
+}

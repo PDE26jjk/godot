@@ -52,10 +52,12 @@ void initialize_custom_renderer_module(ModuleInitializationLevel p_level) {
 		// runs here, before a frame exists. Task 2.7 replaces this entry point.
 		if (OS::get_singleton()->get_environment("CUSTOM_RENDERER_GRAPH_SELFTEST") == "1") {
 			String error;
-			if (run_frame_graph_resource_self_test(error)) {
-				print_line("[FrameGraph] resource self-test passed");
-			} else {
+			if (!run_frame_graph_resource_self_test(error)) {
 				ERR_PRINT(vformat("[FrameGraph] resource self-test failed: %s", error));
+			} else if (!run_frame_graph_compile_self_test(error)) {
+				ERR_PRINT(vformat("[FrameGraph] compile self-test failed: %s", error));
+			} else {
+				print_line("[FrameGraph] self-test passed");
 			}
 		}
 		return;

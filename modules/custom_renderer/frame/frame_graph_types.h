@@ -57,19 +57,29 @@ enum PassKind {
 	PASS_KIND_COUNT,
 };
 
-// The anchors of the design, in the position of the engine callback they mirror.
-// A pass may only name an anchor, never a number, so the order of the frame is
-// written down once.
+// The anchors of design decision 5, in the position of the engine callback they
+// mirror. A pass may only name an anchor, never a number, so the order of the
+// frame is written down once. POST_OPAQUE sits after LIGHTING because that is
+// where the opaque colour is complete: in the deferred path it is the lighting
+// pass that fills it.
 enum StageAnchor {
 	ANCHOR_UPDATE = 0,
 	ANCHOR_SHADOWS,
 	ANCHOR_PRE_OPAQUE,
+	ANCHOR_DEPTH_PREPASS,
 	ANCHOR_OPAQUE,
-	ANCHOR_POST_OPAQUE,
+	ANCHOR_LIGHTING_INPUTS,
 	ANCHOR_LIGHTING,
+	ANCHOR_POST_OPAQUE,
+	ANCHOR_SKY,
+	ANCHOR_POST_SKY,
+	ANCHOR_PRE_TRANSPARENT,
 	ANCHOR_FORWARD,
+	ANCHOR_TRANSPARENT_PREPASS,
+	ANCHOR_TRANSPARENT_INPUTS,
 	ANCHOR_TRANSPARENT,
 	ANCHOR_POST_TRANSPARENT,
+	ANCHOR_UPSCALE,
 	ANCHOR_PRESENT,
 	ANCHOR_COUNT,
 };
@@ -163,14 +173,11 @@ struct TextureDesc {
 	// Fills a two dimensional size and the third dimension from the description,
 	// so a caller never has to know which mode was used.
 	Vector3i resolve_size(const FrameSize &p_frame) const;
-	bool matches(const TextureDesc &p_other, const FrameSize &p_frame) const;
 };
 
 struct BufferDesc {
 	uint32_t size = 0;
 	BitField<RD::StorageBufferUsage> usage;
-	// A frame ring keeps one buffer per frame in flight; 1 is a single buffer.
-	uint32_t frame_slots = 1;
 };
 
 // An acceleration structure is built by the feature that owns the scene data,

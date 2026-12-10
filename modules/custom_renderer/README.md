@@ -120,20 +120,20 @@ classes, the renderer factory and the generated shader headers.
   delayed invalidation.
 - `gpu/batching_material_pages.h/.cpp`: texture-array pages, layer assignment and
   memory budgets.
-- `gpu/gpu_scene_culling.h`: scene records, the store, the culling state and the
-  command shader text.
+- `gpu/gpu_scene_culling.h`: scene records, the store and the culling state.
 - `gpu/clustered_deferred_contracts.h`: the deferred G-buffer and light buffer
   layouts shared by the strategy and the shaders.
 - `lights/clustered_light_builder.h/.cpp`: cluster assignment.
-- `lights/clustered_light_builder_shaders.h`: the cluster shader text.
 - `shadow/custom_shadow_renderer.h/.cpp`, `_views`, `_surface`, `_diagnostics`,
   `_internal.h`: shadow view collection, drawing and statistics.
 - `shadow/gpu_shadow_caster_store.h/.cpp`: caster records and the GPU caster path.
-- `shadow/gpu_shadow_culling.h`: the caster cull and indirect shader text.
+- `shadow/gpu_shadow_culling.h`: the caster cull state.
 - `shadow/gpu_shadow_abi.h`: the shadow record layouts.
 - `shaders/*.glsl`: shader sources; SCons generates `*.glsl.gen.h` next to them.
-- `shaders/forward_pbr_shaders.h`, `shaders/clustered_deferred_shaders.h`: the
-  forward and deferred shader text.
+  `clustered_forward_pbr.glsl`, the three deferred sources, the light builder and
+  the three shadow sources build to the arrays the renderer parses.
+- `shaders/include/*.glsl`: helpers expanded into a shader at build time, listed
+  as dependencies of the generated headers rather than built themselves.
 - `tools/direct_path_benchmark.h/.cpp`, `direct_path_statistics.h/.cpp`: the
   in-engine benchmark and its statistics.
 

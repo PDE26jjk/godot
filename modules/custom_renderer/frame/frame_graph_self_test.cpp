@@ -282,3 +282,418 @@ bool run_frame_graph_resource_self_test(String &r_error) {
 
 	return true;
 }
+
+namespace {
+
+PassHandle pass_of(FrameGraph::PassBuilder p_builder) {
+	return p_builder.get_handle();
+}
+
+// A pass that produces something nobody reads is removed, and so is the whole
+// chain behind it, while an unsafe pass and a pass that asks to be kept survive.
+bool cull_self_test(String &r_error) {
+	FrameGraph graph;
+	graph.begin_frame(make_frame(Vector2i(128, 128)));
+	const ResourceHandle unused = graph.create_texture("unused", TextureDesc());
+	const ResourceHandle color = graph.create_texture("color", TextureDesc());
+	const ResourceHandle scene_color = graph.external_texture("scene_color", RID());
+	const ResourceHandle debug = graph.create_texture("debug", TextureDesc());
+
+	FrameGraph::PassBuilder unused_producer = graph.add_pass("UnusedProducer", PASS_COMPUTE, ANCHOR_UPDATE);
+	unused_producer.write(unused);
+	FrameGraph::PassBuilder debug_pass = graph.add_pass("Debug", PASS_COMPUTE, ANCHOR_UPDATE);
+	debug_pass.write(debug);
+	FrameGraph::PassBuilder opaque = graph.add_pass("Opaque", PASS_RASTER, ANCHOR_OPAQUE);
+	opaque.write(color);
+	FrameGraph::PassBuilder lighting = graph.add_pass("Lighting", PASS_COMPUTE, ANCHOR_LIGHTING);
+	lighting.read(color);
+	lighting.write(scene_color);
+	FrameGraph::PassBuilder present = graph.add_pass("Present", PASS_UNSAFE, ANCHOR_PRESENT);
+	debug_pass.keep();
+
+	String error;
+	if (!check(graph.compile(error), "the compilation of a valid call failed", r_error)) {
+		return false;
+	}
+	if (!check(!graph.is_pass_live(pass_of(unused_producer)),
+				"a pass nothing reads survived", r_error) ||
+			!check(graph.is_pass_live(pass_of(debug_pass)),
+					"a pass that asked to be kept was removed", r_error) ||
+			!check(graph.is_pass_live(pass_of(opaque)) && graph.is_pass_live(pass_of(lighting)),
+					"a pass that feeds a sink was removed", r_error) ||
+			!check(graph.is_pass_live(pass_of(present)),
+					"an unsafe pass was removed", r_error) ||
+			!check(graph.get_removed_passes().size() == 1,
+					"the removal count is wrong", r_error) ||
+			!check(graph.get_schedule().size() == 4, "the schedule size is wrong", r_error)) {
+		return false;
+	}
+	return true;
+}
+
+// An edge may reorder two passes of one anchor, and a declaration never does.
+bool order_self_test(String &r_error) {
+	FrameGraph graph;
+	graph.begin_frame(make_frame(Vector2i(64, 64)));
+	const ResourceHandle first_out = graph.create_texture("first_out", TextureDesc());
+	const ResourceHandle second_out = graph.create_texture("second_out", TextureDesc());
+	const ResourceHandle scene = graph.external_texture("scene", RID());
+
+	FrameGraph::PassBuilder first = graph.add_pass("First", PASS_COMPUTE, ANCHOR_UPDATE);
+	first.write(first_out);
+	FrameGraph::PassBuilder second = graph.add_pass("Second", PASS_COMPUTE, ANCHOR_UPDATE);
+	second.write(second_out);
+	first.depends_on(pass_of(second));
+	FrameGraph::PassBuilder reader = graph.add_pass("Reader", PASS_COMPUTE, ANCHOR_OPAQUE);
+	reader.read(first_out);
+	reader.read(second_out);
+	reader.write(scene);
+
+	String error;
+	if (!check(graph.compile(error), "the compilation of a reordered call failed", r_error)) {
+		return false;
+	}
+	const Vector<PassHandle> &order = graph.get_pass_order();
+	if (!check(order.size() == 3, "the order has the wrong length", r_error) ||
+			!check(order[0] == pass_of(second), "the edge did not reorder inside the anchor", r_error) ||
+			!check(order[1] == pass_of(first), "the dependent pass did not follow", r_error) ||
+			!check(order[2] == pass_of(reader), "the anchor order was not kept", r_error)) {
+		return false;
+	}
+
+	// The same call with two more declarations keeps its order.
+	reader.read(first_out);
+	reader.write(second_out);
+	if (!check(graph.compile(error), "the second compilation failed", r_error)) {
+		return false;
+	}
+	const Vector<PassHandle> &again = graph.get_pass_order();
+	if (!check(again.size() == 3, "the second order has the wrong length", r_error) ||
+			!check(again[0] == pass_of(second) && again[1] == pass_of(first) && again[2] == pass_of(reader),
+					"a declaration changed the order", r_error)) {
+		return false;
+	}
+	return true;
+}
+
+// An edge that names a pass of a later anchor contradicts the anchor chain.
+bool edge_self_test(String &r_error) {
+	FrameGraph graph;
+	graph.begin_frame(make_frame(Vector2i(64, 64)));
+	FrameGraph::PassBuilder early = graph.add_pass("Early", PASS_COMPUTE, ANCHOR_OPAQUE);
+	FrameGraph::PassBuilder late = graph.add_pass("Late", PASS_COMPUTE, ANCHOR_PRESENT);
+	early.depends_on(pass_of(late));
+
+	String error;
+	if (!check(!graph.compile(error), "an edge to a later anchor was accepted", r_error)) {
+		return false;
+	}
+	if (!check(error.contains("later"), "the report does not say the anchor is later", r_error) ||
+			!check(error.contains("OPAQUE") && error.contains("PRESENT"),
+					"the report does not name both anchors", r_error) ||
+			!check(error.contains("Early") && error.contains("Late"),
+					"the report does not name both passes", r_error) ||
+			!check(!graph.get_reports().is_empty() &&
+							graph.get_reports()[0].kind == FrameGraph::ValidationReport::EDGE_TO_LATER_ANCHOR,
+					"the report has the wrong kind", r_error)) {
+		return false;
+	}
+	return true;
+}
+
+// Two passes of one anchor that name each other are a cycle.
+bool cycle_self_test(String &r_error) {
+	FrameGraph graph;
+	graph.begin_frame(make_frame(Vector2i(64, 64)));
+	FrameGraph::PassBuilder a = graph.add_pass("CycleA", PASS_COMPUTE, ANCHOR_UPDATE);
+	FrameGraph::PassBuilder b = graph.add_pass("CycleB", PASS_COMPUTE, ANCHOR_UPDATE);
+	a.depends_on(pass_of(b));
+	b.depends_on(pass_of(a));
+	// This one only waits behind the cycle. It is not part of it, so the report must
+	// not blame it.
+	FrameGraph::PassBuilder behind = graph.add_pass("BehindCycle", PASS_COMPUTE, ANCHOR_UPDATE);
+	behind.depends_on(pass_of(a));
+
+	String error;
+	if (!check(!graph.compile(error), "a cycle was accepted", r_error)) {
+		return false;
+	}
+	if (!check(error.contains("CycleA") && error.contains("CycleB"),
+				"the cycle report does not name both passes", r_error)) {
+		return false;
+	}
+	if (!check(!error.contains("BehindCycle"),
+				"the cycle report blames a pass that only waits behind it", r_error)) {
+		return false;
+	}
+	return true;
+}
+
+// The scan reports a read before its writer, a transient nobody writes and a
+// resource with two writers, and it does not touch the order.
+bool validation_self_test(String &r_error) {
+	FrameGraph graph;
+	graph.begin_frame(make_frame(Vector2i(64, 64)));
+	const ResourceHandle late_written = graph.create_texture("late_written", TextureDesc());
+	const ResourceHandle orphan = graph.create_texture("orphan", TextureDesc());
+	const ResourceHandle twice = graph.create_texture("twice", TextureDesc());
+	const ResourceHandle scene = graph.external_texture("scene", RID());
+
+	FrameGraph::PassBuilder reader = graph.add_pass("Reader", PASS_RASTER, ANCHOR_UPDATE);
+	reader.read(late_written);
+	reader.read(orphan);
+	FrameGraph::PassBuilder writer = graph.add_pass("Writer", PASS_COMPUTE, ANCHOR_OPAQUE);
+	writer.write(late_written);
+	writer.write(scene);
+	FrameGraph::PassBuilder first_writer = graph.add_pass("FirstWriter", PASS_COMPUTE, ANCHOR_PRE_OPAQUE);
+	first_writer.write(twice);
+	FrameGraph::PassBuilder second_writer = graph.add_pass("SecondWriter", PASS_COMPUTE, ANCHOR_POST_OPAQUE);
+	second_writer.write(twice);
+
+	String error;
+	if (!check(graph.compile(error), "the compilation of a call with reports failed", r_error)) {
+		return false;
+	}
+
+	bool read_late = false;
+	bool read_orphan = false;
+	bool two_writers = false;
+	for (const FrameGraph::ValidationReport &report : graph.get_reports()) {
+		read_late = read_late || report.kind == FrameGraph::ValidationReport::READ_OF_LATER_WRITER;
+		read_orphan = read_orphan || report.kind == FrameGraph::ValidationReport::READ_WITHOUT_WRITER;
+		two_writers = two_writers || report.kind == FrameGraph::ValidationReport::MULTIPLE_WRITERS;
+	}
+	if (!check(read_late, "a read before its writer was not reported", r_error) ||
+			!check(read_orphan, "a transient with no writer was not reported", r_error) ||
+			!check(two_writers, "a resource with two writers was not reported", r_error)) {
+		return false;
+	}
+	if (!check(graph.get_pass_order()[0] == pass_of(reader),
+				"a report changed the order", r_error)) {
+		return false;
+	}
+	return true;
+}
+
+// Two transients with the same description and no overlap share one pooled
+// resource, and the generation says so; one that overlaps gets its own.
+bool pool_self_test(String &r_error) {
+	FrameGraph graph;
+	graph.begin_frame(make_frame(Vector2i(64, 64)));
+	const ResourceHandle a = graph.create_texture("a", TextureDesc());
+	const ResourceHandle b = graph.create_texture("b", TextureDesc());
+	const ResourceHandle c = graph.create_texture("c", TextureDesc());
+	const ResourceHandle scene_a = graph.external_texture("scene_a", RID());
+	const ResourceHandle scene_b = graph.external_texture("scene_b", RID());
+
+	FrameGraph::PassBuilder p1 = graph.add_pass("P1", PASS_COMPUTE, ANCHOR_UPDATE);
+	p1.write(a);
+	FrameGraph::PassBuilder p2 = graph.add_pass("P2", PASS_COMPUTE, ANCHOR_PRE_OPAQUE);
+	p2.read(a);
+	p2.write(c);
+	p2.write(scene_a);
+	FrameGraph::PassBuilder p3 = graph.add_pass("P3", PASS_COMPUTE, ANCHOR_OPAQUE);
+	p3.read(c);
+	p3.write(b);
+	p3.write(scene_b);
+
+	String error;
+	if (!check(graph.compile(error), "the compilation of the pool call failed", r_error)) {
+		return false;
+	}
+
+	const FrameGraph::ResourceRecord *record_a = graph.get_resource(a);
+	const FrameGraph::ResourceRecord *record_b = graph.get_resource(b);
+	const FrameGraph::ResourceRecord *record_c = graph.get_resource(c);
+	if (!check(record_a->pool_index != UINT32_MAX && record_b->pool_index != UINT32_MAX,
+				"a transient was not assigned to the pool", r_error)) {
+		return false;
+	}
+	if (!check(record_a->last_use == 1 && record_b->first_use == 2,
+				"the lifetimes are not what the call states", r_error)) {
+		return false;
+	}
+	if (!check(record_a->pool_index == record_b->pool_index,
+				"two transients with disjoint lifetimes did not share a pooled resource", r_error)) {
+		return false;
+	}
+	if (!check(record_b->generation == record_a->generation + 1,
+				"sharing a pooled resource did not advance its generation", r_error)) {
+		return false;
+	}
+	if (!check(record_c->pool_index != record_a->pool_index,
+				"two overlapping transients shared a pooled resource", r_error)) {
+		return false;
+	}
+
+	// A different format is a different resource, even with a free slot available.
+	TextureDesc other_format;
+	other_format.format = RD::DATA_FORMAT_R32G32B32A32_SFLOAT;
+	const ResourceHandle other = graph.create_texture("other_format", other_format);
+	FrameGraph::PassBuilder p4 = graph.add_pass("P4", PASS_COMPUTE, ANCHOR_LIGHTING);
+	p4.write(other);
+	p4.write(scene_b);
+	if (!check(graph.compile(error), "the compilation of the format call failed", r_error)) {
+		return false;
+	}
+	const FrameGraph::ResourceRecord *record_other = graph.get_resource(other);
+	if (!check(record_other->pool_index != record_a->pool_index,
+				"a different format reused a pooled resource", r_error) ||
+			!check(record_other->pool_index != record_c->pool_index,
+					"a different format reused a pooled resource", r_error)) {
+		return false;
+	}
+	return true;
+}
+
+// A pass a feature decided not to add never enters the graph, and the dump still
+// says why it was not there.
+bool skipped_self_test(String &r_error) {
+	FrameGraph graph;
+	graph.begin_frame(make_frame(Vector2i(64, 64)));
+	const ResourceHandle scene = graph.external_texture("scene", RID());
+	FrameGraph::PassBuilder present = graph.add_pass("Present", PASS_UNSAFE, ANCHOR_PRESENT);
+	present.write(scene);
+	graph.skip_pass("DeferredLighting", ANCHOR_LIGHTING, "the frame has no deferred draw item");
+	graph.skip_pass("GpuSceneCommands", ANCHOR_PRE_OPAQUE, "no scene record was registered");
+
+	String error;
+	if (!check(graph.compile(error), "the compilation of a call with skipped passes failed", r_error)) {
+		return false;
+	}
+	if (!check(graph.get_pass_count() == 1, "a skipped pass entered the graph", r_error)) {
+		return false;
+	}
+	const Vector<FrameGraph::RemovedPass> &removed = graph.get_removed_passes();
+	bool deferred_listed = false;
+	bool commands_listed = false;
+	for (const FrameGraph::RemovedPass &entry : removed) {
+		deferred_listed = deferred_listed ||
+				(entry.reason.contains("DeferredLighting") &&
+						entry.reason.contains("no deferred draw item"));
+		commands_listed = commands_listed ||
+				(entry.reason.contains("GpuSceneCommands") &&
+						entry.reason.contains("no scene record"));
+	}
+	if (!check(deferred_listed, "a skipped pass was not listed", r_error) ||
+			!check(commands_listed, "a skipped pass lost its reason", r_error)) {
+		return false;
+	}
+	return true;
+}
+
+// The pool outlives the call: the same description in the next frame gets the same
+// slot and the same generation, which is what lets a cache keyed by both hit.
+bool pool_persistence_self_test(String &r_error) {
+	FrameGraph graph;
+	uint32_t first_index = UINT32_MAX;
+	uint32_t first_generation = 0;
+
+	for (int call = 0; call < 2; call++) {
+		graph.begin_frame(make_frame(Vector2i(64, 64)));
+		const ResourceHandle a = graph.create_texture("a", TextureDesc());
+		const ResourceHandle scene = graph.external_texture("scene", RID());
+		FrameGraph::PassBuilder writer = graph.add_pass("Writer", PASS_COMPUTE, ANCHOR_UPDATE);
+		writer.write(a);
+		FrameGraph::PassBuilder present = graph.add_pass("Present", PASS_UNSAFE, ANCHOR_PRESENT);
+		present.read(a);
+		present.write(scene);
+
+		String error;
+		if (!check(graph.compile(error), "the compilation of a repeated call failed", r_error)) {
+			return false;
+		}
+		const FrameGraph::ResourceRecord *record = graph.get_resource(a);
+		if (call == 0) {
+			if (!check(record->pool_index != UINT32_MAX, "the first call did not pool", r_error)) {
+				return false;
+			}
+			first_index = record->pool_index;
+			first_generation = record->generation;
+		} else {
+			if (!check(record->pool_index == first_index,
+						"the second call did not reuse the pooled slot", r_error) ||
+					!check(record->generation == first_generation,
+							"the second call advanced the generation of an unchanged slot", r_error)) {
+				return false;
+			}
+		}
+		graph.end_frame();
+	}
+	return true;
+}
+
+// A resize changes what a description resolves to, so the pooled target of the old
+// size may not serve it. The entry has to be freed and rebuilt in that same call.
+bool pool_resize_self_test(String &r_error) {
+	FrameGraph graph;
+	uint32_t first_count = 0;
+
+	for (int call = 0; call < 2; call++) {
+		const Vector2i internal = call == 0 ? Vector2i(64, 64) : Vector2i(128, 128);
+		graph.begin_frame(make_frame(internal));
+		const ResourceHandle a = graph.create_texture("a", TextureDesc());
+		const ResourceHandle scene = graph.external_texture("scene", RID());
+		FrameGraph::PassBuilder writer = graph.add_pass("Writer", PASS_COMPUTE, ANCHOR_UPDATE);
+		writer.write(a);
+		FrameGraph::PassBuilder present = graph.add_pass("Present", PASS_UNSAFE, ANCHOR_PRESENT);
+		present.read(a);
+		present.write(scene);
+
+		String error;
+		if (!check(graph.compile(error), "the compilation of a resized call failed", r_error)) {
+			return false;
+		}
+		const Vector3i expected(internal.x, internal.y, 1);
+		if (!check(graph.get_pool_resolved_size(a) == expected,
+					"a resized call did not get a target of the new size", r_error)) {
+			return false;
+		}
+		if (call == 0) {
+			first_count = graph.get_pool_entry_count();
+			if (!check(first_count == 1, "the first call made the wrong number of entries", r_error)) {
+				return false;
+			}
+		} else if (!check(graph.get_pool_entry_count() == first_count,
+						   "a resize left the old target in the pool", r_error) ||
+				!check(graph.get_generation(a) == 1,
+						"a new target kept the generation of the old one", r_error)) {
+			return false;
+		}
+		graph.end_frame();
+	}
+	return true;
+}
+
+} // namespace
+
+bool run_frame_graph_compile_self_test(String &r_error) {
+	if (!cull_self_test(r_error)) {
+		return false;
+	}
+	if (!order_self_test(r_error)) {
+		return false;
+	}
+	if (!edge_self_test(r_error)) {
+		return false;
+	}
+	if (!cycle_self_test(r_error)) {
+		return false;
+	}
+	if (!validation_self_test(r_error)) {
+		return false;
+	}
+	if (!pool_self_test(r_error)) {
+		return false;
+	}
+	if (!skipped_self_test(r_error)) {
+		return false;
+	}
+	if (!pool_persistence_self_test(r_error)) {
+		return false;
+	}
+	if (!pool_resize_self_test(r_error)) {
+		return false;
+	}
+	return true;
+}

@@ -55,18 +55,34 @@ const char *get_stage_anchor_name(StageAnchor p_anchor) {
 			return "SHADOWS";
 		case ANCHOR_PRE_OPAQUE:
 			return "PRE_OPAQUE";
+		case ANCHOR_DEPTH_PREPASS:
+			return "DEPTH_PREPASS";
 		case ANCHOR_OPAQUE:
 			return "OPAQUE";
-		case ANCHOR_POST_OPAQUE:
-			return "POST_OPAQUE";
+		case ANCHOR_LIGHTING_INPUTS:
+			return "LIGHTING_INPUTS";
 		case ANCHOR_LIGHTING:
 			return "LIGHTING";
+		case ANCHOR_POST_OPAQUE:
+			return "POST_OPAQUE";
+		case ANCHOR_SKY:
+			return "SKY";
+		case ANCHOR_POST_SKY:
+			return "POST_SKY";
+		case ANCHOR_PRE_TRANSPARENT:
+			return "PRE_TRANSPARENT";
 		case ANCHOR_FORWARD:
 			return "FORWARD";
+		case ANCHOR_TRANSPARENT_PREPASS:
+			return "TRANSPARENT_PREPASS";
+		case ANCHOR_TRANSPARENT_INPUTS:
+			return "TRANSPARENT_INPUTS";
 		case ANCHOR_TRANSPARENT:
 			return "TRANSPARENT";
 		case ANCHOR_POST_TRANSPARENT:
 			return "POST_TRANSPARENT";
+		case ANCHOR_UPSCALE:
+			return "UPSCALE";
 		case ANCHOR_PRESENT:
 			return "PRESENT";
 		default:
@@ -99,23 +115,29 @@ Vector3i TextureDesc::resolve_size(const FrameSize &p_frame) const {
 	return Vector3i(MAX(extent.x, 1), MAX(extent.y, 1), MAX(third, 1));
 }
 
-bool TextureDesc::matches(const TextureDesc &p_other, const FrameSize &p_frame) const {
-	if (type != p_other.type || format != p_other.format ||
-			usage_bits != p_other.usage_bits || mipmaps != p_other.mipmaps ||
-			array_layers != p_other.array_layers || depth != p_other.depth) {
-		return false;
-	}
-	return resolve_size(p_frame) == p_other.resolve_size(p_frame);
-}
-
 FrameGraph::FrameGraph() {
 }
 
 FrameGraph::~FrameGraph() {
+	release();
+}
+
+void FrameGraph::release() {
 	reset();
 	for (uint32_t index = 0; index < histories.size(); index++) {
 		_release_history(histories.write[index]);
 	}
+	histories.clear();
+	history_by_name.clear();
+	RenderingDevice *rd = RD::get_singleton();
+	for (uint32_t index = 0; index < pool.size(); index++) {
+		PoolEntry &entry = pool.write[index];
+		if (rd && entry.rid.is_valid()) {
+			rd->free_rid(entry.rid);
+		}
+		entry.rid = RID();
+	}
+	pool.clear();
 }
 
 void FrameGraph::begin_frame(const FrameSize &p_size) {
@@ -157,10 +179,19 @@ void FrameGraph::reset() {
 			_release_resolved(record);
 		}
 	}
+	for (uint32_t index = 0; index < pool.size(); index++) {
+		pool.write[index].in_use = false;
+	}
+	schedule.clear();
+	pass_order.clear();
+	removed_passes.clear();
+	skipped_passes.clear();
+	reports.clear();
 	resources.clear();
 	passes.clear();
 	list_storage.clear();
 	frame_open = false;
+	compiled = false;
 	statistics = Statistics();
 }
 
@@ -246,6 +277,13 @@ void FrameGraph::PassBuilder::record(PassRecordFunction p_callback, void *p_user
 	ERR_FAIL_NULL(record);
 	record->record = p_callback;
 	record->record_userdata = p_userdata;
+}
+
+void FrameGraph::PassBuilder::keep() {
+	ERR_FAIL_COND_MSG(!graph, "keep: the builder is not attached to a graph.");
+	PassRecord *record = graph->_get_pass(get_handle(), "keep");
+	ERR_FAIL_NULL(record);
+	record->kept = true;
 }
 
 RID FrameGraph::PassContext::texture(ResourceHandle p_handle) const {
@@ -459,6 +497,13 @@ RID FrameGraph::get_texture_rid(ResourceHandle p_handle) {
 	if (record->lifetime == LIFETIME_HISTORY) {
 		return get_history_rid(p_handle, 0);
 	}
+	if (record->pool_index != UINT32_MAX) {
+		// The compilation assigned this transient to a pooled resource, which is
+		// the RID every pass of this call has to see.
+		return _acquire_pool_rid(pool.write[record->pool_index]);
+	}
+	ERR_FAIL_COND_V_MSG(!compiled, RID(),
+			"get_texture_rid: a transient has no RID before the graph is compiled.");
 	if (!_resolve_texture(*record)) {
 		return RID();
 	}
@@ -468,6 +513,11 @@ RID FrameGraph::get_texture_rid(ResourceHandle p_handle) {
 RID FrameGraph::get_buffer_rid(ResourceHandle p_handle) {
 	ResourceRecord *record = _get_record(p_handle, RESOURCE_BUFFER, "get_buffer_rid");
 	ERR_FAIL_NULL_V(record, RID());
+	if (record->pool_index != UINT32_MAX) {
+		return _acquire_pool_rid(pool.write[record->pool_index]);
+	}
+	ERR_FAIL_COND_V_MSG(!compiled, RID(),
+			"get_buffer_rid: a transient has no RID before the graph is compiled.");
 	if (!_resolve_buffer(*record)) {
 		return RID();
 	}
@@ -491,7 +541,7 @@ RID FrameGraph::get_history_rid(ResourceHandle p_handle, uint32_t p_frames_back)
 	HistoryStorage &storage = histories.write[*storage_index];
 	ERR_FAIL_COND_V(storage.buffer_count == 0, RID());
 
-	if (storage.buffers.is_empty()) {
+	if (storage.buffers.size() < int(storage.buffer_count)) {
 		RenderingDevice *rd = RD::get_singleton();
 		ERR_FAIL_NULL_V(rd, RID());
 		const Vector3i extent = storage.desc.resolve_size(frame_size);
@@ -504,7 +554,7 @@ RID FrameGraph::get_history_rid(ResourceHandle p_handle, uint32_t p_frames_back)
 		format.mipmaps = storage.desc.mipmaps;
 		format.array_layers = storage.desc.array_layers;
 		format.depth = storage.desc.type == RD::TEXTURE_TYPE_3D ? uint32_t(extent.z) : MAX(storage.desc.depth, 1u);
-		for (uint32_t index = 0; index < storage.buffer_count; index++) {
+		while (storage.buffers.size() < int(storage.buffer_count)) {
 			storage.buffers.push_back(rd->texture_create(format, RD::TextureView()));
 		}
 	}
@@ -543,6 +593,17 @@ uint32_t FrameGraph::get_list_capacity(ResourceHandle p_handle) const {
 	return record->list.capacity;
 }
 
+Vector3i FrameGraph::get_pool_resolved_size(ResourceHandle p_handle) const {
+	if (!p_handle.is_valid() || size_t(p_handle.index) >= resources.size()) {
+		return Vector3i();
+	}
+	const uint32_t pool_index = resources[p_handle.index].pool_index;
+	if (pool_index == UINT32_MAX || pool_index >= pool.size()) {
+		return Vector3i();
+	}
+	return pool[pool_index].resolved_size;
+}
+
 uint32_t FrameGraph::get_generation(ResourceHandle p_handle) const {
 	if (!p_handle.is_valid() || size_t(p_handle.index) >= resources.size()) {
 		return 0;
@@ -557,11 +618,17 @@ const FrameGraph::ResourceRecord *FrameGraph::get_resource(ResourceHandle p_hand
 	return &resources[p_handle.index];
 }
 
-void FrameGraph::keep(ResourceHandle p_handle) {
+void FrameGraph::export_resource(ResourceHandle p_handle) {
 	if (!p_handle.is_valid() || size_t(p_handle.index) >= resources.size()) {
-		ERR_FAIL_MSG("keep: an invalid resource handle was used.");
+		ERR_FAIL_MSG("export_resource: an invalid resource handle was used.");
 	}
-	resources.write[p_handle.index].kept = true;
+	resources.write[p_handle.index].exported = true;
+}
+
+void FrameGraph::skip_pass(const String &p_name, StageAnchor p_anchor, const String &p_reason) {
+	RemovedPass skipped;
+	skipped.reason = vformat("%s (%s): %s", p_name, get_stage_anchor_name(p_anchor), p_reason);
+	skipped_passes.push_back(skipped);
 }
 
 void FrameGraph::_refresh_statistics() {
