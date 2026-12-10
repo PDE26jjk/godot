@@ -474,7 +474,33 @@ not hand the pass, compared against the resource's `(RID, generation)`.
 
 A report never changes the order. `CUSTOM_RENDERER_GRAPH_VALIDATE=1` enables it.
 
-### 5.9 Failure policy
+### 5.9 Callbacks in a record
+
+The graph keeps one record per resource and one per pass in a Godot `Vector`,
+and that container relocates its elements with `memmove` when it grows: the
+comment in `core/templates/cowdata.h` says it assumes the element type is
+trivially relocatable. A `std::function` is not. With a small target it keeps a
+pointer into its own storage, so after the vector grows that pointer addresses
+the block that was just freed.
+
+This was not a theory. The first version of the resource records used
+`std::function` for the computed size and for the recording callback, and the
+self-test died with an access violation inside
+`std::_Func_class<Vector3i, FrameSize const &>::operator()`, called from
+`TextureDesc::resolve_size`, with the register holding `0xFEEEFEEE`, the pattern
+MSVC writes into a freed block.
+
+The rule for this change:
+
+- A callback that the graph stores is a **function pointer and a `void *`
+  user pointer**, never a `std::function`. Both are trivially copyable, need no
+  allocation, and survive any relocation.
+- A captureless lambda converts to the function pointer on its own. A feature
+  that needs state passes a static thunk and `this` as the user pointer.
+- The same applies to any type a record holds: no self-referential storage
+  inside an element of a Godot container.
+
+### 5.10 Failure policy
 
 One rule covers both the early exits of `_render_scene()` and a graph that fails
 to compile: **a frame without a schedule presents nothing.** A cycle, an edge to

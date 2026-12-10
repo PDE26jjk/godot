@@ -36,8 +36,6 @@
 #include "core/templates/rid.h"
 #include "servers/rendering/rendering_device.h"
 
-#include <functional>
-
 // The frame graph has one record per resource and one per pass, and passes name
 // the records by handle. A handle carries the index and the kind it names, so a
 // buffer handle can never be read as a texture one; the kind is checked wherever
@@ -137,6 +135,13 @@ struct PassHandle {
 	bool operator!=(const PassHandle &p_other) const { return index != p_other.index; }
 };
 
+// A callback the graph calls to derive a size or to record a pass. It is a
+// function pointer and a user pointer rather than a std::function on purpose:
+// Godot's Vector relocates its elements with memmove and assumes they are
+// trivially relocatable, while a std::function with a small target keeps a
+// pointer into its own storage and breaks the moment the vector grows.
+typedef Vector3i (*TextureSizeFunction)(const FrameSize &p_frame, void *p_userdata);
+
 // What a feature describes for one transient texture. The description is what
 // the pool matches on, so it holds every property that makes two textures
 // interchangeable; anything that is not here cannot be pooled together.
@@ -152,7 +157,8 @@ struct TextureDesc {
 	TextureSizeMode size_mode = TEXTURE_SIZE_INTERNAL;
 	Vector2i size; // TEXTURE_SIZE_EXPLICIT only.
 	uint32_t downsample = 1; // TEXTURE_SIZE_SCALED: 2 is half, 4 is quarter.
-	std::function<Vector3i(const FrameSize &)> compute_size;
+	TextureSizeFunction compute_size = nullptr;
+	void *compute_size_userdata = nullptr;
 
 	// Fills a two dimensional size and the third dimension from the description,
 	// so a caller never has to know which mode was used.
@@ -180,5 +186,10 @@ struct ListDesc {
 	uint32_t element_size = 0;
 	uint32_t capacity = 0;
 };
+
+// Names for the dump, the validation reports and the self-test messages, so that
+// one spelling of a kind or an anchor exists.
+const char *get_pass_kind_name(PassKind p_kind);
+const char *get_stage_anchor_name(StageAnchor p_anchor);
 
 #endif // FRAME_GRAPH_TYPES_H

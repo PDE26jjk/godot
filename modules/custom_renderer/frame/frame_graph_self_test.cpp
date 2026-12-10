@@ -31,9 +31,10 @@
 #include "frame/frame_graph.h"
 
 // The resource model of the graph is bookkeeping: it resolves a size from the
-// description and the frame, it keeps the kind of every handle and it rotates a
-// history. None of that needs a rendering device, so this test runs at module
-// startup and never touches the GPU.
+// description and the frame, it keeps the kind of every handle, it rotates a
+// history and it keeps the declarations of a pass. None of that needs a
+// rendering device, so this test runs at module startup and never touches the
+// GPU.
 
 namespace {
 
@@ -59,13 +60,17 @@ TextureDesc make_scaled(uint32_t p_downsample) {
 	return desc;
 }
 
+Vector3i divide_internal_size(const FrameSize &p_frame, void *p_userdata) {
+	const int divisor = int(uintptr_t(p_userdata));
+	return Vector3i(p_frame.internal_size.x / divisor,
+			p_frame.internal_size.y / divisor, 1);
+}
+
 TextureDesc make_computed(uint32_t p_divisor) {
 	TextureDesc desc;
 	desc.size_mode = TEXTURE_SIZE_COMPUTED;
-	desc.compute_size = [p_divisor](const FrameSize &p_frame) {
-		return Vector3i(p_frame.internal_size.x / int(p_divisor),
-				p_frame.internal_size.y / int(p_divisor), 1);
-	};
+	desc.compute_size = divide_internal_size;
+	desc.compute_size_userdata = reinterpret_cast<void *>(uintptr_t(p_divisor));
 	return desc;
 }
 
@@ -75,6 +80,11 @@ FrameSize make_frame(const Vector2i &p_internal) {
 	frame.target_size = p_internal;
 	frame.view_count = 1;
 	return frame;
+}
+
+void mark_recorded(FrameGraph::PassContext &p_context, void *p_userdata) {
+	(void)p_context;
+	*static_cast<bool *>(p_userdata) = true;
 }
 
 } // namespace
@@ -178,6 +188,81 @@ bool run_frame_graph_resource_self_test(String &r_error) {
 		return false;
 	}
 
+	// A pass states its kind and its anchor, declares what it uses and attaches the
+	// callback that records it. The insertion order is what an anchor with no edge
+	// falls back to.
+	graph.begin_frame(make_frame(Vector2i(640, 360)));
+	const ResourceHandle color = graph.create_texture("color", TextureDesc());
+	const ResourceHandle depth = graph.create_texture("depth", TextureDesc());
+	ListDesc pass_list_desc;
+	pass_list_desc.type_name = "PassItem";
+	pass_list_desc.element_size = 16;
+	pass_list_desc.capacity = 8;
+	const ResourceHandle pass_list = graph.create_list("pass_items", pass_list_desc);
+
+	FrameGraph::PassBuilder opaque = graph.add_pass("Opaque", PASS_RASTER, ANCHOR_OPAQUE);
+	opaque.write(color);
+	opaque.write(depth);
+	FrameGraph::PassBuilder lighting = graph.add_pass("Lighting", PASS_COMPUTE, ANCHOR_LIGHTING);
+	lighting.read(color);
+	lighting.read_optional(depth);
+	FrameGraph::PassBuilder present = graph.add_pass("Present", PASS_UNSAFE, ANCHOR_PRESENT);
+	present.read(pass_list);
+	present.depends_on(lighting.get_handle());
+
+	if (!check(graph.get_pass_count() == 3, "a pass was not registered", r_error)) {
+		return false;
+	}
+	const FrameGraph::PassRecord *opaque_record = graph.get_pass(opaque.get_handle());
+	if (!check(opaque_record != nullptr, "a pass handle does not resolve", r_error) ||
+			!check(opaque_record->kind == PASS_RASTER, "a pass lost its kind", r_error) ||
+			!check(opaque_record->anchor == ANCHOR_OPAQUE, "a pass lost its anchor", r_error) ||
+			!check(opaque_record->insertion_index == 0, "a pass lost its insertion order", r_error) ||
+			!check(opaque_record->writes.size() == 2, "a pass lost its writes", r_error)) {
+		return false;
+	}
+	const FrameGraph::PassRecord *lighting_record = graph.get_pass(lighting.get_handle());
+	if (!check(lighting_record != nullptr, "a second pass handle does not resolve", r_error) ||
+			!check(lighting_record->reads.size() == 2, "a pass lost its reads", r_error) ||
+			!check(!lighting_record->reads[0].optional, "a plain read became optional", r_error) ||
+			!check(lighting_record->reads[1].optional, "an optional read was not marked", r_error)) {
+		return false;
+	}
+	const FrameGraph::PassRecord *present_record = graph.get_pass(present.get_handle());
+	if (!check(present_record != nullptr, "a third pass handle does not resolve", r_error) ||
+			!check(present_record->kind == PASS_UNSAFE, "an unsafe pass lost its kind", r_error) ||
+			!check(present_record->dependencies.size() == 1, "a dependency was not recorded", r_error) ||
+			!check(present_record->dependencies[0] == lighting.get_handle(), "a dependency names the wrong pass", r_error)) {
+		return false;
+	}
+
+	// The recording callback is kept with its user pointer, and the context hands
+	// out the resources the pass declared without reaching for anything else.
+	bool recorded = false;
+	present.record(mark_recorded, &recorded);
+	if (!check(graph.get_pass(present.get_handle())->record == mark_recorded,
+				"a recording callback was not kept", r_error) ||
+			!check(graph.get_pass(present.get_handle())->record_userdata == &recorded,
+				"a recording callback lost its user pointer", r_error)) {
+		return false;
+	}
+	FrameGraph::PassContext context;
+	context.graph = &graph;
+	context.pass = present.get_handle();
+	context.name = "Present";
+	context.kind = PASS_UNSAFE;
+	context.anchor = ANCHOR_PRESENT;
+	context.frame = graph.get_frame_size();
+	if (!check(context.list(pass_list) == graph.get_list_data(pass_list),
+				"the context handed out another list", r_error) ||
+			!check(context.generation(color) == 0, "a fresh resource already has a generation", r_error)) {
+		return false;
+	}
+	graph.get_pass(present.get_handle())->record(context, &recorded);
+	if (!check(recorded, "the recording callback did not run", r_error)) {
+		return false;
+	}
+
 	// The statistics count what the call holds.
 	graph.begin_frame(make_frame(Vector2i(64, 64)));
 	graph.create_texture("a", TextureDesc());
@@ -190,7 +275,8 @@ bool run_frame_graph_resource_self_test(String &r_error) {
 		return false;
 	}
 	graph.reset();
-	if (!check(graph.get_resource_count() == 0, "reset left records behind", r_error)) {
+	if (!check(graph.get_resource_count() == 0, "reset left records behind", r_error) ||
+			!check(graph.get_pass_count() == 0, "reset left passes behind", r_error)) {
 		return false;
 	}
 

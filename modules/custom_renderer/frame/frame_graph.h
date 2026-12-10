@@ -85,6 +85,70 @@ public:
 		uint64_t transient_texture_bytes = 0;
 	};
 
+	// What a pass declared about one resource.
+	struct PassAccess {
+		ResourceHandle resource;
+		bool optional = false;
+	};
+
+	// What the callback of a pass receives. It hands out the resources the pass
+	// declared and nothing else, so a pass cannot reach one it did not name; the
+	// validation mode reports a use the graph did not hand out.
+	struct PassContext {
+		FrameGraph *graph = nullptr;
+		PassHandle pass;
+		String name;
+		PassKind kind = PASS_RASTER;
+		StageAnchor anchor = ANCHOR_UPDATE;
+		FrameSize frame;
+
+		RID texture(ResourceHandle p_handle) const;
+		RID buffer(ResourceHandle p_handle) const;
+		RID acceleration_structure(ResourceHandle p_handle) const;
+		void *list(ResourceHandle p_handle) const;
+		uint32_t generation(ResourceHandle p_handle) const;
+	};
+
+	// What a pass calls to record itself. Same reasoning as TextureSizeFunction:
+	// a function pointer and a user pointer keep the record trivially relocatable.
+	typedef void (*PassRecordFunction)(PassContext &p_context, void *p_userdata);
+
+	// One pass of the frame: where it sits, what it declared, and what it records.
+	struct PassRecord {
+		String name;
+		PassKind kind = PASS_RASTER;
+		StageAnchor anchor = ANCHOR_UPDATE;
+		uint32_t insertion_index = 0;
+		Vector<PassAccess> reads;
+		Vector<PassAccess> writes;
+		Vector<PassHandle> dependencies;
+		PassRecordFunction record = nullptr;
+		void *record_userdata = nullptr;
+	};
+
+	// What a feature holds while it declares one pass. It is a thin view of one
+	// record, so a feature can add accesses and attach the recording but cannot
+	// reorder the frame or read the other passes.
+	class PassBuilder {
+		friend class FrameGraph;
+		FrameGraph *graph = nullptr;
+		uint32_t index = UINT32_MAX;
+		PassBuilder(FrameGraph *p_graph, uint32_t p_index) :
+				graph(p_graph), index(p_index) {}
+
+	public:
+		PassBuilder() = default;
+
+		PassHandle get_handle() const;
+		bool is_valid() const { return graph != nullptr; }
+
+		void read(ResourceHandle p_resource);
+		void read_optional(ResourceHandle p_resource);
+		void write(ResourceHandle p_resource);
+		void depends_on(PassHandle p_pass);
+		void record(PassRecordFunction p_callback, void *p_userdata = nullptr);
+	};
+
 	FrameGraph();
 	~FrameGraph();
 
@@ -134,6 +198,14 @@ public:
 	uint32_t get_resource_count() const { return uint32_t(resources.size()); }
 	const Statistics &get_statistics() const { return statistics; }
 
+	// Adds a pass at an anchor and returns the view a feature declares it with.
+	// The order of the call is the order of the anchors; inside one anchor the
+	// insertion order decides unless a pass names a dependency.
+	PassBuilder add_pass(const String &p_name, PassKind p_kind, StageAnchor p_anchor);
+
+	const PassRecord *get_pass(PassHandle p_handle) const;
+	uint32_t get_pass_count() const { return uint32_t(passes.size()); }
+
 	// Marks a resource a sink even though no pass of the graph reads it, so the
 	// passes that produce it survive the removal.
 	void keep(ResourceHandle p_handle);
@@ -155,6 +227,7 @@ private:
 	bool frame_open = false;
 
 	Vector<ResourceRecord> resources;
+	Vector<PassRecord> passes;
 	Vector<Vector<uint8_t>> list_storage;
 	Vector<HistoryStorage> histories;
 	HashMap<String, uint32_t> history_by_name;
@@ -167,6 +240,7 @@ private:
 	void _release_history(HistoryStorage &r_storage);
 
 	ResourceRecord *_get_record(ResourceHandle p_handle, ResourceKind p_kind, const char *p_where);
+	PassRecord *_get_pass(PassHandle p_handle, const char *p_where);
 	const ResourceRecord *_get_record(ResourceHandle p_handle, ResourceKind p_kind, const char *p_where) const;
 
 	void _refresh_statistics();

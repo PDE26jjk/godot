@@ -30,7 +30,49 @@
 
 #include "frame/frame_graph.h"
 
-#include "core/os/os.h"
+const char *get_pass_kind_name(PassKind p_kind) {
+	switch (p_kind) {
+		case PASS_RASTER:
+			return "raster";
+		case PASS_COMPUTE:
+			return "compute";
+		case PASS_COPY:
+			return "copy";
+		case PASS_RAYTRACE:
+			return "raytrace";
+		case PASS_UNSAFE:
+			return "unsafe";
+		default:
+			return "unknown";
+	}
+}
+
+const char *get_stage_anchor_name(StageAnchor p_anchor) {
+	switch (p_anchor) {
+		case ANCHOR_UPDATE:
+			return "UPDATE";
+		case ANCHOR_SHADOWS:
+			return "SHADOWS";
+		case ANCHOR_PRE_OPAQUE:
+			return "PRE_OPAQUE";
+		case ANCHOR_OPAQUE:
+			return "OPAQUE";
+		case ANCHOR_POST_OPAQUE:
+			return "POST_OPAQUE";
+		case ANCHOR_LIGHTING:
+			return "LIGHTING";
+		case ANCHOR_FORWARD:
+			return "FORWARD";
+		case ANCHOR_TRANSPARENT:
+			return "TRANSPARENT";
+		case ANCHOR_POST_TRANSPARENT:
+			return "POST_TRANSPARENT";
+		case ANCHOR_PRESENT:
+			return "PRESENT";
+		default:
+			return "unknown";
+	}
+}
 
 Vector3i TextureDesc::resolve_size(const FrameSize &p_frame) const {
 	Vector2i extent = size;
@@ -48,7 +90,7 @@ Vector3i TextureDesc::resolve_size(const FrameSize &p_frame) const {
 		} break;
 		case TEXTURE_SIZE_COMPUTED: {
 			if (compute_size) {
-				return compute_size(p_frame);
+				return compute_size(p_frame, compute_size_userdata);
 			}
 			extent = p_frame.internal_size;
 		} break;
@@ -116,9 +158,119 @@ void FrameGraph::reset() {
 		}
 	}
 	resources.clear();
+	passes.clear();
 	list_storage.clear();
 	frame_open = false;
 	statistics = Statistics();
+}
+
+FrameGraph::PassBuilder FrameGraph::add_pass(const String &p_name, PassKind p_kind, StageAnchor p_anchor) {
+	ERR_FAIL_COND_V_MSG(!frame_open, PassBuilder(),
+			vformat("add_pass(%s): the call is not open.", p_name));
+
+	PassRecord record;
+	record.name = p_name;
+	record.kind = p_kind;
+	record.anchor = p_anchor;
+	record.insertion_index = uint32_t(passes.size());
+	passes.push_back(record);
+	return PassBuilder(this, record.insertion_index);
+}
+
+FrameGraph::PassRecord *FrameGraph::_get_pass(PassHandle p_handle, const char *p_where) {
+	ERR_FAIL_COND_V_MSG(!p_handle.is_valid(), nullptr,
+			vformat("%s: an invalid pass handle was used.", p_where));
+	ERR_FAIL_COND_V_MSG(size_t(p_handle.index) >= passes.size(), nullptr,
+			vformat("%s: pass %d is past the %d passes of this call.", p_where,
+					int(p_handle.index), int(passes.size())));
+	return &passes.write[p_handle.index];
+}
+
+const FrameGraph::PassRecord *FrameGraph::get_pass(PassHandle p_handle) const {
+	if (!p_handle.is_valid() || size_t(p_handle.index) >= passes.size()) {
+		return nullptr;
+	}
+	return &passes[p_handle.index];
+}
+
+PassHandle FrameGraph::PassBuilder::get_handle() const {
+	PassHandle handle;
+	if (graph) {
+		handle.index = index;
+	}
+	return handle;
+}
+
+void FrameGraph::PassBuilder::read(ResourceHandle p_resource) {
+	ERR_FAIL_COND_MSG(!graph, "read: the builder is not attached to a graph.");
+	PassRecord *record = graph->_get_pass(get_handle(), "read");
+	ERR_FAIL_NULL(record);
+	ERR_FAIL_COND_MSG(!p_resource.is_valid(), "read: the resource handle is invalid.");
+	PassAccess access;
+	access.resource = p_resource;
+	record->reads.push_back(access);
+}
+
+void FrameGraph::PassBuilder::read_optional(ResourceHandle p_resource) {
+	ERR_FAIL_COND_MSG(!graph, "read_optional: the builder is not attached to a graph.");
+	PassRecord *record = graph->_get_pass(get_handle(), "read_optional");
+	ERR_FAIL_NULL(record);
+	ERR_FAIL_COND_MSG(!p_resource.is_valid(), "read_optional: the resource handle is invalid.");
+	PassAccess access;
+	access.resource = p_resource;
+	access.optional = true;
+	record->reads.push_back(access);
+}
+
+void FrameGraph::PassBuilder::write(ResourceHandle p_resource) {
+	ERR_FAIL_COND_MSG(!graph, "write: the builder is not attached to a graph.");
+	PassRecord *record = graph->_get_pass(get_handle(), "write");
+	ERR_FAIL_NULL(record);
+	ERR_FAIL_COND_MSG(!p_resource.is_valid(), "write: the resource handle is invalid.");
+	PassAccess access;
+	access.resource = p_resource;
+	record->writes.push_back(access);
+}
+
+void FrameGraph::PassBuilder::depends_on(PassHandle p_pass) {
+	ERR_FAIL_COND_MSG(!graph, "depends_on: the builder is not attached to a graph.");
+	PassRecord *record = graph->_get_pass(get_handle(), "depends_on");
+	ERR_FAIL_NULL(record);
+	ERR_FAIL_COND_MSG(!p_pass.is_valid(), "depends_on: the pass handle is invalid.");
+	record->dependencies.push_back(p_pass);
+}
+
+void FrameGraph::PassBuilder::record(PassRecordFunction p_callback, void *p_userdata) {
+	ERR_FAIL_COND_MSG(!graph, "record: the builder is not attached to a graph.");
+	PassRecord *record = graph->_get_pass(get_handle(), "record");
+	ERR_FAIL_NULL(record);
+	record->record = p_callback;
+	record->record_userdata = p_userdata;
+}
+
+RID FrameGraph::PassContext::texture(ResourceHandle p_handle) const {
+	ERR_FAIL_NULL_V(graph, RID());
+	return graph->get_texture_rid(p_handle);
+}
+
+RID FrameGraph::PassContext::buffer(ResourceHandle p_handle) const {
+	ERR_FAIL_NULL_V(graph, RID());
+	return graph->get_buffer_rid(p_handle);
+}
+
+RID FrameGraph::PassContext::acceleration_structure(ResourceHandle p_handle) const {
+	ERR_FAIL_NULL_V(graph, RID());
+	return graph->get_acceleration_structure_rid(p_handle);
+}
+
+void *FrameGraph::PassContext::list(ResourceHandle p_handle) const {
+	ERR_FAIL_NULL_V(graph, nullptr);
+	return graph->get_list_data(p_handle);
+}
+
+uint32_t FrameGraph::PassContext::generation(ResourceHandle p_handle) const {
+	ERR_FAIL_NULL_V(graph, 0);
+	return graph->get_generation(p_handle);
 }
 
 ResourceHandle FrameGraph::_add_resource(const String &p_name, ResourceKind p_kind) {
