@@ -54,7 +54,8 @@ void initialize_custom_renderer_module(ModuleInitializationLevel p_level) {
 			String error;
 			const bool passed = run_frame_graph_resource_self_test(error) &&
 					run_frame_graph_compile_self_test(error) &&
-					run_frame_graph_dump_self_test(error);
+					run_frame_graph_dump_self_test(error) &&
+					run_frame_graph_work_list_self_test(error);
 			if (passed) {
 				print_line("[FrameGraph] self-test passed");
 			} else {

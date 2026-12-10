@@ -900,6 +900,114 @@ bool run_frame_graph_compile_self_test(String &r_error) {
 	return true;
 }
 
+namespace {
+
+// A compute pass bins into a work list and writes the counter, and a second pass
+// dispatches from that counter. The producer has to survive because the consumer
+// reads the buffer it wrote; a producer nobody consumes goes away; and a consumer
+// that names no counter has to be reported.
+bool work_list_self_test(String &r_error) {
+	WorkListDesc list_desc;
+	list_desc.element_size = 4;
+	list_desc.capacity = 1024;
+	list_desc.indirect_stride = 20;
+
+	BufferDesc counter_desc;
+	counter_desc.size = 16;
+	counter_desc.usage = RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT;
+
+	{
+		FrameGraph graph;
+		graph.begin_frame(make_frame(Vector2i(256, 256)));
+		const ResourceHandle list = graph.create_work_list("visible", list_desc);
+		const ResourceHandle counter = graph.create_buffer("visible_count", counter_desc);
+		const ResourceHandle scene = graph.external_texture("scene", RID());
+
+		FrameGraph::PassBuilder bin = graph.add_pass("Bin", PASS_COMPUTE, ANCHOR_PRE_OPAQUE);
+		bin.write(list);
+		bin.write(counter);
+		FrameGraph::PassBuilder draw = graph.add_pass("Draw", PASS_RASTER, ANCHOR_OPAQUE);
+		draw.indirect_draw(list, counter);
+		draw.write(scene);
+
+		String error;
+		if (!check(graph.compile(error), "the compilation of the indirect call failed", r_error)) {
+			return false;
+		}
+		if (!check(graph.is_pass_live(bin.get_handle()),
+					"the producer of a named counter was removed", r_error) ||
+				!check(graph.is_pass_live(draw.get_handle()),
+						"the indirect consumer was removed", r_error) ||
+				!check(graph.get_statistics().work_lists == 1,
+						"a work list was not counted", r_error)) {
+			return false;
+		}
+		for (const FrameGraph::ValidationReport &report : graph.get_reports()) {
+			if (report.kind == FrameGraph::ValidationReport::INDIRECT_WITHOUT_COUNTER) {
+				r_error = "a consumer that names a counter was reported as naming none";
+				return false;
+			}
+		}
+	}
+
+	// The same producer, with nobody naming its counter, is removed as any other.
+	{
+		FrameGraph graph;
+		graph.begin_frame(make_frame(Vector2i(256, 256)));
+		const ResourceHandle list = graph.create_work_list("visible", list_desc);
+		const ResourceHandle counter = graph.create_buffer("visible_count", counter_desc);
+		const ResourceHandle scene = graph.external_texture("scene", RID());
+		FrameGraph::PassBuilder bin = graph.add_pass("Bin", PASS_COMPUTE, ANCHOR_PRE_OPAQUE);
+		bin.write(list);
+		bin.write(counter);
+		FrameGraph::PassBuilder present = graph.add_pass("Present", PASS_UNSAFE, ANCHOR_PRESENT);
+		present.write(scene);
+
+		String error;
+		if (!check(graph.compile(error), "the compilation of the unconsumed call failed", r_error)) {
+			return false;
+		}
+		if (!check(!graph.is_pass_live(bin.get_handle()),
+					"a producer nobody consumes survived", r_error)) {
+			return false;
+		}
+	}
+
+	// A consumer that names no counter cannot know how many items it has.
+	{
+		FrameGraph graph;
+		graph.begin_frame(make_frame(Vector2i(256, 256)));
+		const ResourceHandle list = graph.create_work_list("visible", list_desc);
+		const ResourceHandle scene = graph.external_texture("scene", RID());
+		FrameGraph::PassBuilder bin = graph.add_pass("Bin", PASS_COMPUTE, ANCHOR_PRE_OPAQUE);
+		bin.write(list);
+		FrameGraph::PassBuilder draw = graph.add_pass("Draw", PASS_RASTER, ANCHOR_OPAQUE);
+		draw.indirect_draw(list, ResourceHandle());
+		draw.write(scene);
+
+		String error;
+		if (!check(graph.compile(error), "the compilation of the uncounted call failed", r_error)) {
+			return false;
+		}
+		bool reported = false;
+		for (const FrameGraph::ValidationReport &report : graph.get_reports()) {
+			reported = reported ||
+					(report.kind == FrameGraph::ValidationReport::INDIRECT_WITHOUT_COUNTER &&
+							report.message.contains("counter"));
+		}
+		if (!check(reported, "an indirect consumer without a counter was not reported", r_error)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+} // namespace
+
 bool run_frame_graph_dump_self_test(String &r_error) {
 	return dump_self_test(r_error);
+}
+
+bool run_frame_graph_work_list_self_test(String &r_error) {
+	return work_list_self_test(r_error);
 }

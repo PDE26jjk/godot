@@ -46,6 +46,10 @@ enum ResourceKind {
 	RESOURCE_BUFFER,
 	RESOURCE_ACCELERATION_STRUCTURE,
 	RESOURCE_LIST,
+	// A work list is a storage buffer plus the shape of the indirect records it feeds.
+	// Its counter is an ordinary buffer that the producer writes and the consumer
+	// names, so the removal rule keeps that producer without a special case.
+	RESOURCE_WORK_LIST,
 	RESOURCE_KIND_COUNT,
 };
 
@@ -201,6 +205,14 @@ public:
 	// creates the texture and it must not resolve a description of an earlier call.
 	virtual RID get_buffer(const String &p_name, const TextureDesc &p_desc,
 			const Vector3i &p_size, uint32_t p_buffer_count, uint32_t p_frames_back) = 0;
+};
+
+// The shape of a work list: how many items it holds, how large one is, and the
+// bytes between two indirect records, as the host lays them out.
+struct WorkListDesc {
+	uint32_t element_size = 0;
+	uint32_t capacity = 0;
+	uint32_t indirect_stride = 0;
 };
 
 // A CPU-side list. The surface pass writes one and the passes that draw from it

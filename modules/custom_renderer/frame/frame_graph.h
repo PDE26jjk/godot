@@ -55,6 +55,7 @@ public:
 
 		TextureDesc texture;
 		BufferDesc buffer;
+		WorkListDesc work_list;
 		ListDesc list;
 
 		// An external resource carries the RID it was registered with. A transient
@@ -83,6 +84,7 @@ public:
 		uint32_t buffers = 0;
 		uint32_t acceleration_structures = 0;
 		uint32_t lists = 0;
+		uint32_t work_lists = 0;
 		uint32_t transients = 0;
 		uint32_t externals = 0;
 		uint32_t histories = 0;
@@ -148,6 +150,9 @@ public:
 		void *record_userdata = nullptr;
 		// Set by keep(): the pass has to run even though no pass reads its output.
 		bool kept = false;
+		// Set by an indirect declaration that names no counter, so the validation can
+		// report it after the compilation cleared the reports.
+		bool indirect_without_counter = false;
 	};
 
 	// What a feature holds while it declares one pass. It is a thin view of one
@@ -174,6 +179,11 @@ public:
 		// removal, and the owner resolves the buffer.
 		void read_history(ResourceHandle p_resource, uint32_t p_frames_back);
 		void write_history(ResourceHandle p_resource);
+		// An indirect draw or dispatch reads its work list and the counter that says how
+		// many items it holds. Naming the counter is what keeps its producer: the read is
+		// an ordinary read of that buffer, so the removal rule needs no special case.
+		void indirect_draw(ResourceHandle p_list, ResourceHandle p_counter);
+		void indirect_dispatch(ResourceHandle p_list, ResourceHandle p_counter);
 		void depends_on(PassHandle p_pass);
 		void record(PassRecordFunction p_callback, void *p_userdata = nullptr);
 		// A statement about this pass, not about a resource: it runs even when
@@ -229,6 +239,9 @@ public:
 			MULTIPLE_WRITERS,
 			UNDECLARED_ACCESS,
 			EDGE_TO_LATER_ANCHOR,
+			// An indirect consumer that names no counter, so nothing says how many
+			// items it has to draw or dispatch.
+			INDIRECT_WITHOUT_COUNTER,
 		};
 
 		Kind kind = READ_WITHOUT_WRITER;
@@ -268,6 +281,9 @@ public:
 	ResourceHandle create_texture(const String &p_name, const TextureDesc &p_desc);
 	ResourceHandle create_buffer(const String &p_name, const BufferDesc &p_desc);
 	ResourceHandle create_list(const String &p_name, const ListDesc &p_desc);
+	// A work list: the storage of the items and the layout of the indirect records
+	// that read it. The counter is an ordinary buffer that the producer writes.
+	ResourceHandle create_work_list(const String &p_name, const WorkListDesc &p_desc);
 
 	// Resources somebody else owns. They enter the graph so that a pass can
 	// declare them, and they are never released here.
@@ -285,6 +301,7 @@ public:
 	// the same for the rest of the call.
 	RID get_texture_rid(ResourceHandle p_handle);
 	RID get_buffer_rid(ResourceHandle p_handle);
+	RID get_work_list_rid(ResourceHandle p_handle);
 	RID get_acceleration_structure_rid(ResourceHandle p_handle);
 	RID get_history_rid(ResourceHandle p_handle, uint32_t p_frames_back);
 
@@ -417,5 +434,10 @@ bool run_frame_graph_compile_self_test(String &r_error);
 // Builds a small call, compiles it, dumps it in both forms and checks the dump
 // against what the call is. Also started by CUSTOM_RENDERER_GRAPH_SELFTEST=1.
 bool run_frame_graph_dump_self_test(String &r_error);
+
+// Exercises the work lists and the indirect declarations: a counter keeps its
+// producer, a producer nobody consumes is removed, and a consumer without a counter
+// is reported. Also started by CUSTOM_RENDERER_GRAPH_SELFTEST=1.
+bool run_frame_graph_work_list_self_test(String &r_error);
 
 #endif // FRAME_GRAPH_H

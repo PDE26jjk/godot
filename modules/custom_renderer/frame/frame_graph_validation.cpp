@@ -35,6 +35,18 @@
 // order itself: a report is information, not a correction.
 
 bool FrameGraph::_validate_static() {
+	// An indirect consumer that names no counter cannot know how many items it has to
+	// draw or dispatch, so this is reported before the per-resource scan.
+	for (uint32_t order = 0; order < pass_order.size(); order++) {
+		const PassRecord &pass = passes[pass_order[order].index];
+		if (pass.indirect_without_counter) {
+			_report(ValidationReport::INDIRECT_WITHOUT_COUNTER, pass_order[order],
+					ResourceHandle(), PassHandle(),
+					vformat("%s draws or dispatches indirectly without naming a counter",
+							pass.name));
+		}
+	}
+
 	for (uint32_t resource_index = 0; resource_index < resources.size(); resource_index++) {
 		const ResourceRecord &record = resources[resource_index];
 		ResourceHandle handle;

@@ -697,6 +697,26 @@ The self-test entry point sits in `register_types.cpp` behind
 `CUSTOM_RENDERER_GRAPH_SELFTEST`, the same shape the module already uses for the
 indirect count check. Task 2.7 replaces it with the structural self-test.
 
+### 7.12 Task 2.8, work lists and indirect calls
+
+A work list is its own resource kind: the storage of the items, the size of one
+item and the layout of an indirect record. Its counter is an ordinary buffer,
+which is what keeps the removal rule simple: `indirect_draw(list, counter)` and
+`indirect_dispatch(list, counter)` declare a read of the list and a read of the
+counter, and a read of a buffer is exactly what keeps the pass that writes it. No
+special case in the culling, no extra sink rule.
+
+A consumer that names no counter cannot know how many items it has, so the pass
+record carries `indirect_without_counter` and the scan reports
+`INDIRECT_WITHOUT_COUNTER`. The flag lives on the pass rather than being reported
+at declare time, because a compilation clears the reports and a second compile of
+the same call has to report it again.
+
+The self-test covers the three halves of the task: a compute pass that bins into a
+list and writes the counter keeps both passes alive when a raster pass dispatches
+from that counter; the same producer without a consumer is removed like any other;
+and a consumer that names no counter is reported with a message that says so.
+
 ### 7.11 Tasks 2.6 and 2.7, the dump and its check
 
 `get_dump_text()` and `get_dump_json()` report the same call in two forms: the
@@ -736,10 +756,13 @@ the two black frame cases, one of which must report exactly one reason and not
 two. A failing check now crashes a `dev_build` through `CRASH_NOW_MSG` instead of
 printing, so the check cannot pass unnoticed.
 
-What 2.7 does not do yet, and why: running the schedule on a device. The graph is
-not part of the frame yet, so a device-backed execution would need a framebuffer
-and a shader that exist only for the test. That belongs to 6.x, where the passes
-are real; the dump check here is the structural half of the same task.
+Task 2.7 asks for a structural self-test, not for a device run: a culled pass, an
+edge that reorders, a cycle that is reported, a transient lifetime, a history swap,
+an undeclared access and two frames with different pass lists. An earlier version
+of this section said device execution was deferred to 6.x; nothing in the task list
+asks for it, and 2.5 implements the execution itself. What the self-test still owes
+from 2.7 is the undeclared access (it needs 2.11) and the two frames with different
+pass lists.
 
 ### 7.10 Task 2.4 owners, and task 2.5
 

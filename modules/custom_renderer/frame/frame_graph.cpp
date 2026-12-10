@@ -327,6 +327,29 @@ void FrameGraph::PassBuilder::write_history(ResourceHandle p_resource) {
 	record->writes.push_back(access);
 }
 
+void FrameGraph::PassBuilder::indirect_draw(ResourceHandle p_list, ResourceHandle p_counter) {
+	ERR_FAIL_COND_MSG(!graph, "indirect_draw: the builder is not attached to a graph.");
+	PassRecord *record = graph->_get_pass(get_handle(), "indirect_draw");
+	ERR_FAIL_NULL(record);
+	ERR_FAIL_COND_MSG(!p_list.is_valid(), "indirect_draw: the work list handle is invalid.");
+	PassAccess list_access;
+	list_access.resource = p_list;
+	record->reads.push_back(list_access);
+	if (p_counter.is_valid()) {
+		// Reading the counter is what keeps the pass that writes it: the removal rule
+		// only has to know that something live reads that buffer.
+		PassAccess counter_access;
+		counter_access.resource = p_counter;
+		record->reads.push_back(counter_access);
+	} else {
+		record->indirect_without_counter = true;
+	}
+}
+
+void FrameGraph::PassBuilder::indirect_dispatch(ResourceHandle p_list, ResourceHandle p_counter) {
+	indirect_draw(p_list, p_counter);
+}
+
 void FrameGraph::PassBuilder::depends_on(PassHandle p_pass) {
 	ERR_FAIL_COND_MSG(!graph, "depends_on: the builder is not attached to a graph.");
 	PassRecord *record = graph->_get_pass(get_handle(), "depends_on");
@@ -406,6 +429,15 @@ ResourceHandle FrameGraph::create_buffer(const String &p_name, const BufferDesc 
 	ResourceHandle handle = _add_resource(p_name, RESOURCE_BUFFER);
 	ResourceRecord &record = resources.write[handle.index];
 	record.buffer = p_desc;
+	record.lifetime = LIFETIME_TRANSIENT;
+	_refresh_statistics();
+	return handle;
+}
+
+ResourceHandle FrameGraph::create_work_list(const String &p_name, const WorkListDesc &p_desc) {
+	ResourceHandle handle = _add_resource(p_name, RESOURCE_WORK_LIST);
+	ResourceRecord &record = resources.write[handle.index];
+	record.work_list = p_desc;
 	record.lifetime = LIFETIME_TRANSIENT;
 	_refresh_statistics();
 	return handle;
@@ -494,6 +526,14 @@ bool FrameGraph::_resolve_buffer(ResourceRecord &r_record) {
 	}
 	RenderingDevice *rd = RD::get_singleton();
 	ERR_FAIL_NULL_V(rd, false);
+	if (r_record.kind == RESOURCE_WORK_LIST) {
+		// A work list is the storage of its items; the counter is a separate buffer
+		// that the producer writes.
+		r_record.resolved_rid = rd->storage_buffer_create(
+				r_record.work_list.element_size * r_record.work_list.capacity,
+				Span<uint8_t>(), RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
+		return r_record.resolved_rid.is_valid();
+	}
 	ERR_FAIL_COND_V(r_record.buffer.size == 0, false);
 
 	r_record.resolved_rid = rd->storage_buffer_create(
@@ -562,6 +602,20 @@ RID FrameGraph::get_buffer_rid(ResourceHandle p_handle) {
 	}
 	ERR_FAIL_COND_V_MSG(!compiled, RID(),
 			"get_buffer_rid: a transient has no RID before the graph is compiled.");
+	if (!_resolve_buffer(*record)) {
+		return RID();
+	}
+	return record->resolved_rid;
+}
+
+RID FrameGraph::get_work_list_rid(ResourceHandle p_handle) {
+	ResourceRecord *record = _get_record(p_handle, RESOURCE_WORK_LIST, "get_work_list_rid");
+	ERR_FAIL_NULL_V(record, RID());
+	if (record->pool_index != UINT32_MAX) {
+		return _acquire_pool_rid(pool.write[record->pool_index]);
+	}
+	ERR_FAIL_COND_V_MSG(!compiled, RID(),
+			"get_work_list_rid: a work list has no RID before the graph is compiled.");
 	if (!_resolve_buffer(*record)) {
 		return RID();
 	}
@@ -677,6 +731,9 @@ void FrameGraph::_refresh_statistics() {
 			} break;
 			case RESOURCE_LIST: {
 				statistics.lists++;
+			} break;
+			case RESOURCE_WORK_LIST: {
+				statistics.work_lists++;
 			} break;
 			default:
 				break;

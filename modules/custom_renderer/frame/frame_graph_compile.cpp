@@ -311,6 +311,10 @@ bool FrameGraph::PoolEntry::matches_static(const ResourceRecord &p_record) const
 				array_layers == p_record.texture.array_layers &&
 				depth == p_record.texture.depth;
 	}
+	if (kind == RESOURCE_WORK_LIST) {
+		return buffer_size == p_record.work_list.element_size * p_record.work_list.capacity &&
+				buffer_usage == uint32_t(RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
+	}
 	if (kind == RESOURCE_BUFFER) {
 		return buffer_size == p_record.buffer.size &&
 				buffer_usage == p_record.buffer.usage;
@@ -382,6 +386,9 @@ void FrameGraph::_assign_pool() {
 					entry.mipmaps = record.texture.mipmaps;
 					entry.array_layers = record.texture.array_layers;
 					entry.depth = record.texture.depth;
+				} else if (record.kind == RESOURCE_WORK_LIST) {
+					entry.buffer_size = record.work_list.element_size * record.work_list.capacity;
+					entry.buffer_usage = uint32_t(RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
 				} else {
 					entry.buffer_size = record.buffer.size;
 					entry.buffer_usage = record.buffer.usage;
