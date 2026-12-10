@@ -456,7 +456,8 @@ private:
 	Vector<RemovedPass> skipped_passes;
 	Vector<ValidationReport> reports;
 	bool compiled = false;
-	bool validation_enabled = true;
+	// Off by default; the constructor reads CUSTOM_RENDERER_GRAPH_VALIDATE once.
+	bool validation_enabled = false;
 	// The snapshot copies of this call are inserted once, so a second compilation of
 	// the same call does not insert them again.
 	bool snapshots_expanded = false;
