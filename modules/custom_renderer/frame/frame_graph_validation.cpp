@@ -45,6 +45,13 @@ bool FrameGraph::_validate_static() {
 					vformat("%s draws or dispatches indirectly without naming a counter",
 							pass.name));
 		}
+		// A pass that survived the removal and records nothing runs and does nothing,
+		// which is never what a feature meant to declare.
+		if (!pass.record && is_pass_live(pass_order[order])) {
+			_report(ValidationReport::PASS_WITHOUT_RECORD, pass_order[order],
+					ResourceHandle(), PassHandle(),
+					vformat("%s is in the schedule but attaches no record callback", pass.name));
+		}
 	}
 
 	for (uint32_t resource_index = 0; resource_index < resources.size(); resource_index++) {
@@ -81,9 +88,21 @@ bool FrameGraph::_validate_static() {
 				if (!(access.resource == handle)) {
 					continue;
 				}
-				if (access.history) {
+				if (!access.history && record.lifetime == LIFETIME_HISTORY) {
+					// A plain read of a history resource does not say which frame it
+					// wants. Reporting it here is the only chance: the record-time
+					// refusal of get_texture_rid() cannot be turned into a report
+					// without a device.
+					_report(ValidationReport::HISTORY_READ_WITHOUT_FRAME, pass_order[order], handle,
+							PassHandle(),
+							vformat("%s reads the history %s without naming a frame",
+									reader.name, record.name));
+					break;
+				}
+				if (access.history && access.frames_back > 0) {
 					// A history read names a past frame, so it is not ordered against the
-					// write this call makes.
+					// write this call makes. Frame zero is the frame this call writes, so
+					// that read is an ordinary read and has to see its writer.
 					break;
 				}
 				if (first_writer < 0) {

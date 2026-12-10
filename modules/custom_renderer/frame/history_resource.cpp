@@ -71,12 +71,11 @@ RID HistoryResource::get_buffer(const String &p_name, const TextureDesc &p_desc,
 
 	// A history that changed its size or its buffer count is rebuilt as a whole, so a
 	// resize never leaves a buffer of the old size in the ring.
-	if (entry->buffer_count != count || entry->size != p_size) {
+	if (entry->ring.count != count || entry->size != p_size) {
 		_release_entry(*entry);
 		entry->desc = p_desc;
 		entry->size = p_size;
-		entry->buffer_count = count;
-		entry->slot = 0;
+		entry->ring.reset(count);
 	}
 
 	while (entry->buffers.size() < int(count)) {
@@ -87,28 +86,21 @@ RID HistoryResource::get_buffer(const String &p_name, const TextureDesc &p_desc,
 		entry->buffers.push_back(buffer);
 	}
 
-	const uint32_t frames_back = MIN(p_frames_back, count - 1);
-	const uint32_t index = (entry->slot + count - frames_back) % count;
-	return entry->buffers[index];
+	return entry->buffers[entry->ring.index_for(p_frames_back)];
 }
 
 void HistoryResource::recreate() {
 	for (const KeyValue<String, Entry> &pair : entries) {
 		Entry &entry = entries[pair.key];
 		_release_entry(entry);
-		entry.buffer_count = 0;
-		entry.slot = 0;
+		entry.ring = HistoryRing();
 		entry.size = Vector3i();
 	}
 }
 
 void HistoryResource::rotate() {
 	for (const KeyValue<String, Entry> &pair : entries) {
-		Entry &entry = entries[pair.key];
-		if (entry.buffer_count == 0) {
-			continue;
-		}
-		entry.slot = (entry.slot + 1) % entry.buffer_count;
+		entries[pair.key].ring.advance();
 	}
 }
 
@@ -121,7 +113,7 @@ void HistoryResource::release() {
 
 uint32_t HistoryResource::get_buffer_count(const String &p_name) const {
 	const Entry *entry = entries.getptr(p_name);
-	return entry ? entry->buffer_count : 0;
+	return entry ? entry->ring.count : 0;
 }
 
 bool HistoryResource::has(const String &p_name) const {

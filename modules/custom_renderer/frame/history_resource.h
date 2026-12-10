@@ -37,6 +37,38 @@
 #include "core/templates/hash_map.h"
 #include "core/templates/vector.h"
 
+// The ring of one history: which buffer a frame number means, and which buffer the
+// current frame writes. It is split out of the entry on purpose, because this is
+// the arithmetic a wrong implementation gets wrong and it needs no device to
+// check; creating the buffers is the only device part of a history.
+struct HistoryRing {
+	uint32_t count = 0;
+	uint32_t slot = 0;
+
+	// Zero is the frame the call writes, one the frame before it. A frame past the
+	// oldest one is clamped to it, because the ring has nothing older to give.
+	uint32_t index_for(uint32_t p_frames_back) const {
+		if (count == 0) {
+			return 0;
+		}
+		const uint32_t frames_back = MIN(p_frames_back, count - 1);
+		return (slot + count - frames_back) % count;
+	}
+
+	// Moves to the next frame the call writes. The owner decides when: the viewport
+	// once per call, a world history once per engine frame.
+	void advance() {
+		if (count > 0) {
+			slot = (slot + 1) % count;
+		}
+	}
+
+	void reset(uint32_t p_count) {
+		count = p_count;
+		slot = 0;
+	}
+};
+
 // The buffers of the histories a scope keeps. One instance belongs to a viewport,
 // which recreates it on resize and rotates it once per call, and one to a feature
 // that owns a world history, which rotates it once per engine frame. The graph
@@ -63,9 +95,8 @@ private:
 	struct Entry {
 		TextureDesc desc;
 		Vector3i size;
-		uint32_t buffer_count = 0;
+		HistoryRing ring;
 		Vector<RID> buffers;
-		uint32_t slot = 0;
 	};
 
 	HashMap<String, Entry> entries;

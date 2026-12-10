@@ -29,6 +29,7 @@
 /**************************************************************************/
 
 #include "frame/frame_graph.h"
+#include "frame/history_resource.h"
 
 // The resource model of the graph is bookkeeping: it resolves a size from the
 // description and the frame, it keeps the kind of every handle, it rotates a
@@ -479,6 +480,7 @@ bool cycle_self_test(String &r_error) {
 // resource with two writers, and it does not touch the order.
 bool validation_self_test(String &r_error) {
 	FrameGraph graph;
+	graph.set_validation_enabled(true);
 	graph.begin_frame(make_frame(Vector2i(64, 64)));
 	const ResourceHandle late_written = graph.create_texture("late_written", TextureDesc());
 	const ResourceHandle orphan = graph.create_texture("orphan", TextureDesc());
@@ -711,6 +713,120 @@ bool pool_resize_self_test(String &r_error) {
 	return true;
 }
 
+// Two transients of one frame that overlap in time need two targets. A resize
+// makes every slot of the pool the wrong size at once, so this is where a pool
+// that renumbers its slots while it replaces them hands the same texture to both.
+bool pool_resize_pair_self_test(String &r_error) {
+	FrameGraph graph;
+
+	for (int call = 0; call < 2; call++) {
+		const Vector2i internal = call == 0 ? Vector2i(64, 64) : Vector2i(128, 128);
+		graph.begin_frame(make_frame(internal));
+		// The same description and the same lifetime on purpose: this is the shape of
+		// a G-buffer, where several targets are alive together.
+		const ResourceHandle a = graph.create_texture("a", TextureDesc());
+		const ResourceHandle b = graph.create_texture("b", TextureDesc());
+		const ResourceHandle scene = graph.external_texture("scene", RID());
+		FrameGraph::PassBuilder writer = graph.add_pass("Writer", PASS_COMPUTE, ANCHOR_UPDATE);
+		writer.write(a);
+		writer.write(b);
+		FrameGraph::PassBuilder present = graph.add_pass("Present", PASS_UNSAFE, ANCHOR_PRESENT);
+		present.read(a);
+		present.read(b);
+		present.write(scene);
+
+		String error;
+		if (!check(graph.compile(error), "the compilation of a two target call failed", r_error)) {
+			return false;
+		}
+		const Vector3i expected(internal.x, internal.y, 1);
+		if (!check(graph.get_pool_resolved_size(a) == expected,
+					"one target of the resized call did not get the new size", r_error) ||
+				!check(graph.get_pool_resolved_size(b) == expected,
+						"the other target of the resized call did not get the new size", r_error)) {
+			return false;
+		}
+		const FrameGraph::ResourceRecord *record_a = graph.get_resource(a);
+		const FrameGraph::ResourceRecord *record_b = graph.get_resource(b);
+		if (!check(record_a && record_b, "the call lost one of its targets", r_error)) {
+			return false;
+		}
+		if (!check(record_a->pool_index != record_b->pool_index,
+					"two live targets share one pool slot", r_error)) {
+			return false;
+		}
+		if (!check(graph.get_pool_entry_count() == 2,
+					"the call does not hold two pool slots for its two targets", r_error)) {
+			return false;
+		}
+		graph.end_frame();
+	}
+	return true;
+}
+
+// A history read has to name the frame it wants, a read of the frame this call
+// writes is an ordinary read that has to see its writer, and the ring arithmetic
+// that turns a frame number into a buffer index is checked here because it needs
+// no device.
+bool history_frame_self_test(String &r_error) {
+	HistoryRing ring;
+	ring.reset(3);
+	if (!check(ring.index_for(0) == 0, "the frame this call writes is not the current slot", r_error) ||
+			!check(ring.index_for(1) == 2, "the previous frame is not the one before the slot", r_error) ||
+			!check(ring.index_for(2) == 1, "two frames back is not the oldest of three", r_error) ||
+			!check(ring.index_for(9) == 1, "a frame past the oldest was not clamped to it", r_error)) {
+		return false;
+	}
+	ring.advance();
+	ring.advance();
+	ring.advance();
+	if (!check(ring.slot == 0, "three rotations of a three buffer ring did not return to its slot", r_error)) {
+		return false;
+	}
+	ring.reset(0);
+	if (!check(ring.index_for(2) == 0, "an empty ring handed out an index", r_error)) {
+		return false;
+	}
+
+	FakeHistory owner;
+	FrameGraph graph;
+	graph.set_validation_enabled(true);
+	graph.begin_frame(make_frame(Vector2i(320, 180)));
+	const ResourceHandle history = graph.create_history_texture("history", TextureDesc(), 2, &owner);
+
+	// A read without a frame: `read()` says nothing about which buffer it wants.
+	FrameGraph::PassBuilder nameless = graph.add_pass("Nameless", PASS_COMPUTE, ANCHOR_OPAQUE);
+	nameless.read(history);
+	// A read of the frame this call writes, before the pass that writes it.
+	FrameGraph::PassBuilder early = graph.add_pass("Early", PASS_COMPUTE, ANCHOR_OPAQUE);
+	early.read_history(history, 0);
+	FrameGraph::PassBuilder writer = graph.add_pass("Writer", PASS_COMPUTE, ANCHOR_LIGHTING);
+	writer.write_history(history);
+	// A read of a past frame is not ordered against this call at all.
+	FrameGraph::PassBuilder past = graph.add_pass("Past", PASS_COMPUTE, ANCHOR_TRANSPARENT);
+	past.read_history(history, 1);
+
+	String error;
+	if (!check(graph.compile(error), "the history call did not compile", r_error)) {
+		return false;
+	}
+
+	int without_frame = 0;
+	int later_writer = 0;
+	for (const FrameGraph::ValidationReport &report : graph.get_reports()) {
+		if (report.kind == FrameGraph::ValidationReport::HISTORY_READ_WITHOUT_FRAME) {
+			without_frame++;
+		} else if (report.kind == FrameGraph::ValidationReport::READ_OF_LATER_WRITER) {
+			later_writer++;
+		}
+	}
+	if (!check(without_frame == 1, "a history read that names no frame was not reported once", r_error) ||
+			!check(later_writer == 1, "a current frame history read before its writer was not reported", r_error)) {
+		return false;
+	}
+	return true;
+}
+
 // The validation switch really turns the scan off, the compilation stays inside its
 // budget, and the executor refuses a graph that was never compiled.
 bool settings_self_test(String &r_error) {
@@ -742,9 +858,29 @@ bool settings_self_test(String &r_error) {
 			!check(!graph.get_reports().is_empty(), "the scan reported nothing with the switch on", r_error)) {
 		return false;
 	}
+	// The Present pass is live — it writes the exported target — and it attaches no
+	// record callback, so it would run and do nothing.
+	bool without_record = false;
+	for (const FrameGraph::ValidationReport &report : graph.get_reports()) {
+		without_record = without_record ||
+				(report.kind == FrameGraph::ValidationReport::PASS_WITHOUT_RECORD &&
+						report.message.contains("Present"));
+	}
+	if (!check(without_record, "a live pass with no record callback was not reported", r_error)) {
+		return false;
+	}
 
-	// The budget of the design is 0.1 ms for building the schedule of one call.
-	if (!check(graph.get_statistics().compile_usec < 1000,
+	// The declaration cost of the call is measured next to the compilation, and a
+	// call that declared nothing costs almost nothing.
+	if (!check(graph.get_statistics().declare_usec < 100,
+				"declaring this call took more than the 0.1 ms budget", r_error)) {
+		return false;
+	}
+
+	// The budget of the design is 0.1 ms for declaring and compiling one call. The
+	// six pass call below measures a few microseconds, so the bound has an order of
+	// magnitude of headroom and still fails a compilation that went quadratic.
+	if (!check(graph.get_statistics().compile_usec < 100,
 				"the compilation is over the 0.1 ms budget", r_error)) {
 		return false;
 	}
@@ -770,6 +906,7 @@ bool dump_self_test(String &r_error) {
 	FrameGraph::PassBuilder lighting = graph.add_pass("Lighting", PASS_COMPUTE, ANCHOR_LIGHTING);
 	lighting.read(color);
 	lighting.write(scene);
+	lighting.depends_on(opaque.get_handle());
 	FrameGraph::PassBuilder unused_producer = graph.add_pass("Unused", PASS_COMPUTE, ANCHOR_UPDATE);
 	unused_producer.write(unused);
 	FrameGraph::PassBuilder present = graph.add_pass("Present", PASS_UNSAFE, ANCHOR_PRESENT);
@@ -797,6 +934,17 @@ bool dump_self_test(String &r_error) {
 	if (!check(text.contains("use 0..1"), "the dump lost a lifetime", r_error)) {
 		return false;
 	}
+	// The edge the feature stated, the unsafe pass the graph cannot see into, the
+	// resource flow of the call and the identity a capture would show.
+	if (!check(text.contains("deps 0"), "the dump lost the edge a pass depends on", r_error) ||
+			!check(text.contains("Present") && text.contains(" undeclared"),
+					"the dump does not mark the unsafe pass as undeclared", r_error) ||
+			!check(text.contains("flow color") &&
+							text.contains("written by Opaque; read by Lighting"),
+					"the dump lost who writes and reads a resource", r_error) ||
+			!check(text.contains(" rid "), "the dump lost the resource identity", r_error)) {
+		return false;
+	}
 
 	if (!check(json.begins_with("{\n"), "the json does not open as an object", r_error) ||
 			!check(json.ends_with("}\n"), "the json does not close", r_error) ||
@@ -818,6 +966,29 @@ bool dump_self_test(String &r_error) {
 		}
 	}
 	if (!check(depth == 0, "the json braces are not balanced", r_error)) {
+		return false;
+	}
+
+	// Two frames with different pass lists cannot produce the same dump: the one with
+	// the extra pass says so in both forms.
+	FrameGraph other;
+	other.begin_frame(make_frame(Vector2i(320, 180)));
+	const ResourceHandle other_color = other.create_texture("color", TextureDesc());
+	const ResourceHandle other_scene = other.external_texture("scene_color", RID());
+	other.export_resource(other_scene);
+	FrameGraph::PassBuilder other_opaque = other.add_pass("Opaque", PASS_RASTER, ANCHOR_OPAQUE);
+	other_opaque.write(other_color);
+	FrameGraph::PassBuilder other_extra = other.add_pass("Extra", PASS_COMPUTE, ANCHOR_UPDATE);
+	other_extra.write(other_color);
+	other_extra.keep();
+	FrameGraph::PassBuilder other_present = other.add_pass("Present", PASS_UNSAFE, ANCHOR_PRESENT);
+	other_present.write(other_scene);
+	String other_error;
+	if (!check(other.compile(other_error), "the compilation of the second call failed", r_error)) {
+		return false;
+	}
+	if (!check(other.get_dump_text() != text, "two different pass lists dumped the same text", r_error) ||
+			!check(other.get_dump_json() != json, "two different pass lists dumped the same json", r_error)) {
 		return false;
 	}
 
@@ -894,7 +1065,13 @@ bool run_frame_graph_compile_self_test(String &r_error) {
 	if (!pool_resize_self_test(r_error)) {
 		return false;
 	}
+	if (!pool_resize_pair_self_test(r_error)) {
+		return false;
+	}
 	if (!settings_self_test(r_error)) {
+		return false;
+	}
+	if (!history_frame_self_test(r_error)) {
 		return false;
 	}
 	return true;
@@ -918,6 +1095,7 @@ bool work_list_self_test(String &r_error) {
 
 	{
 		FrameGraph graph;
+		graph.set_validation_enabled(true);
 		graph.begin_frame(make_frame(Vector2i(256, 256)));
 		const ResourceHandle list = graph.create_work_list("visible", list_desc);
 		const ResourceHandle counter = graph.create_buffer("visible_count", counter_desc);
@@ -950,9 +1128,38 @@ bool work_list_self_test(String &r_error) {
 		}
 	}
 
+	// The dispatch half of the pair: a compute pass dispatches from the counter of the
+	// list another compute pass filled, and the counter keeps that producer alive just
+	// as it does for a draw.
+	{
+		FrameGraph graph;
+		graph.set_validation_enabled(true);
+		graph.begin_frame(make_frame(Vector2i(256, 256)));
+		const ResourceHandle list = graph.create_work_list("visible", list_desc);
+		const ResourceHandle counter = graph.create_buffer("visible_count", counter_desc);
+		const ResourceHandle scene = graph.external_texture("scene", RID());
+		FrameGraph::PassBuilder bin = graph.add_pass("Bin", PASS_COMPUTE, ANCHOR_PRE_OPAQUE);
+		bin.write(list);
+		bin.write(counter);
+		FrameGraph::PassBuilder shade = graph.add_pass("Shade", PASS_COMPUTE, ANCHOR_LIGHTING);
+		shade.indirect_dispatch(list, counter);
+		shade.write(scene);
+
+		String error;
+		const FrameGraph::PassRecord *shade_record = graph.get_pass(shade.get_handle());
+		if (!check(graph.compile(error), "the compilation of the dispatch call failed", r_error) ||
+				!check(graph.is_pass_live(bin.get_handle()),
+						"the producer of a dispatched counter was removed", r_error) ||
+				!check(shade_record != nullptr && !shade_record->indirect_without_counter,
+						"a dispatch that names a counter was marked as naming none", r_error)) {
+			return false;
+		}
+	}
+
 	// The same producer, with nobody naming its counter, is removed as any other.
 	{
 		FrameGraph graph;
+		graph.set_validation_enabled(true);
 		graph.begin_frame(make_frame(Vector2i(256, 256)));
 		const ResourceHandle list = graph.create_work_list("visible", list_desc);
 		const ResourceHandle counter = graph.create_buffer("visible_count", counter_desc);
@@ -976,6 +1183,7 @@ bool work_list_self_test(String &r_error) {
 	// A consumer that names no counter cannot know how many items it has.
 	{
 		FrameGraph graph;
+		graph.set_validation_enabled(true);
 		graph.begin_frame(make_frame(Vector2i(256, 256)));
 		const ResourceHandle list = graph.create_work_list("visible", list_desc);
 		const ResourceHandle scene = graph.external_texture("scene", RID());

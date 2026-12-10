@@ -30,6 +30,9 @@
 
 #include "frame/frame_graph.h"
 
+#include "core/io/file_access.h"
+#include "core/os/os.h"
+
 namespace {
 
 const char *resource_kind_name(ResourceKind p_kind) {
@@ -42,6 +45,8 @@ const char *resource_kind_name(ResourceKind p_kind) {
 			return "acceleration";
 		case RESOURCE_LIST:
 			return "list";
+		case RESOURCE_WORK_LIST:
+			return "work_list";
 		default:
 			return "unknown";
 	}
@@ -60,6 +65,12 @@ const char *lifetime_name(ResourceLifetime p_lifetime) {
 	}
 }
 
+String rid_text(const RID &p_rid) {
+	// The same number a RenderDoc capture shows for the resource, so a dump and a
+	// capture of one frame can be read side by side.
+	return p_rid.is_valid() ? vformat("%016x", p_rid.get_id()) : String("-");
+}
+
 String json_escape(const String &p_text) {
 	String escaped = p_text;
 	escaped = escaped.replace("\\", "\\\\");
@@ -71,6 +82,32 @@ String json_escape(const String &p_text) {
 
 String json_string(const String &p_text) {
 	return "\"" + json_escape(p_text) + "\"";
+}
+
+// The dump is off unless the environment asks for it. The settings are read once,
+// and the call counter walks the frames the request covers.
+struct DumpSettings {
+	bool enabled = false;
+	String prefix;
+	int frames_left = 0;
+	int calls_written = 0;
+	bool reported_failure = false;
+};
+
+DumpSettings &dump_settings() {
+	static DumpSettings settings;
+	static bool read = false;
+	if (!read) {
+		read = true;
+		OS *os = OS::get_singleton();
+		if (os) {
+			settings.prefix = os->get_environment("CUSTOM_RENDERER_GRAPH_DUMP");
+			const String frames = os->get_environment("CUSTOM_RENDERER_GRAPH_DUMP_FRAMES");
+			settings.enabled = !settings.prefix.is_empty();
+			settings.frames_left = frames.is_valid_int() ? MAX(frames.to_int(), 0) : 1;
+		}
+	}
+	return settings;
 }
 
 } // namespace
@@ -108,7 +145,45 @@ Vector<String> FrameGraph::_collect_black_frame_reasons() const {
 	return reasons;
 }
 
+void FrameGraph::_write_dump_files() {
+	DumpSettings &settings = dump_settings();
+	if (!settings.enabled || settings.frames_left == 0) {
+		return;
+	}
+	const String index = vformat("%04d", settings.calls_written);
+	const String base = settings.prefix + "_" + index;
+	const String text_path = base + ".txt";
+	const String json_path = base + ".json";
+
+	for (const String &path : { text_path, json_path }) {
+		Ref<FileAccess> file = FileAccess::open(path, FileAccess::WRITE);
+		if (file.is_null()) {
+			if (!settings.reported_failure) {
+				settings.reported_failure = true;
+				ERR_PRINT(vformat("CUSTOM_RENDERER_GRAPH_DUMP: cannot write %s", path));
+			}
+			return;
+		}
+		file->store_string(path == json_path ? get_dump_json() : get_dump_text());
+	}
+	settings.calls_written++;
+	if (settings.frames_left > 0) {
+		settings.frames_left--;
+	}
+}
+
 String FrameGraph::get_dump_text() const {
+	// Where every pass sits in the schedule, so a dependency can be named by order
+	// and not only by name.
+	LocalVector<int> order_of;
+	order_of.resize(passes.size());
+	for (uint32_t index = 0; index < order_of.size(); index++) {
+		order_of[index] = -1;
+	}
+	for (const ScheduleEntry &entry : schedule) {
+		order_of[entry.pass.index] = int(entry.order);
+	}
+
 	String out;
 	out += vformat("frame %dx%d target %dx%d views %d\n",
 			frame_size.internal_size.x, frame_size.internal_size.y,
@@ -137,6 +212,9 @@ String FrameGraph::get_dump_text() const {
 			}
 		} else if (record.kind == RESOURCE_BUFFER) {
 			detail = vformat("%d bytes", int(record.buffer.size));
+		} else if (record.kind == RESOURCE_WORK_LIST) {
+			detail = vformat("%d items of %d bytes", int(record.work_list.capacity),
+					int(record.work_list.element_size));
 		} else if (record.kind == RESOURCE_LIST) {
 			detail = vformat("%d of %d bytes", int(record.list.element_size),
 					int(record.list.capacity));
@@ -150,17 +228,75 @@ String FrameGraph::get_dump_text() const {
 		if (record.last_use < UINT32_MAX && record.first_use != UINT32_MAX) {
 			use = vformat(" use %d..%d", int(record.first_use), int(record.last_use));
 		}
-		out += vformat("resource %-24s %-12s %-9s %s%s%s%s\n", record.name,
+		// A transient has no RID until a pass first asks for it, so the dump says so
+		// rather than inventing one.
+		RID rid = record.resolved_rid;
+		if (!rid.is_valid() && record.pool_index != UINT32_MAX &&
+				record.pool_index < pool.size()) {
+			rid = pool[record.pool_index].rid;
+		}
+		out += vformat("resource %-24s %-12s %-9s %s rid %s%s%s%s\n", record.name,
 				resource_kind_name(record.kind), lifetime_name(record.lifetime),
-				detail, slot, use, record.exported ? " exported" : "");
+				detail, rid_text(rid), slot, use, record.exported ? " exported" : "");
+	}
+
+	// Who produces a resource and who reads it, which is what the removal rule works
+	// on. A history read also names the frame it wants.
+	for (uint32_t resource_index = 0; resource_index < resources.size(); resource_index++) {
+		const ResourceRecord &record = resources[resource_index];
+		String writers;
+		String readers;
+		for (const PassRecord &pass : passes) {
+			for (const PassAccess &access : pass.writes) {
+				if (access.resource.index != resource_index) {
+					continue;
+				}
+				if (!writers.is_empty()) {
+					writers += ", ";
+				}
+				writers += pass.name;
+			}
+			for (const PassAccess &access : pass.reads) {
+				if (access.resource.index != resource_index) {
+					continue;
+				}
+				if (!readers.is_empty()) {
+					readers += ", ";
+				}
+				readers += pass.name;
+				if (access.history) {
+					readers += vformat(" (frame %d)", int(access.frames_back));
+				}
+			}
+		}
+		if (writers.is_empty() && readers.is_empty()) {
+			continue;
+		}
+		out += vformat("flow %-24s written by %s; read by %s\n", record.name,
+				writers.is_empty() ? String("-") : writers,
+				readers.is_empty() ? String("-") : readers);
 	}
 
 	for (const ScheduleEntry &entry : schedule) {
 		const PassRecord &pass = passes[entry.pass.index];
-		out += vformat("schedule %2d %-20s %-8s %-18s reads %d writes %d%s\n",
+		String deps;
+		for (const PassHandle &dependency : pass.dependencies) {
+			if (!deps.is_empty()) {
+				deps += ",";
+			}
+			const int dependency_order = dependency.index < order_of.size()
+					? order_of[dependency.index]
+					: -1;
+			deps += dependency_order >= 0 ? itos(dependency_order) : String("out");
+		}
+		out += vformat("schedule %2d %-20s %-8s %-18s reads %d writes %d deps %s%s%s\n",
 				int(entry.order), pass.name, get_pass_kind_name(pass.kind),
 				get_stage_anchor_name(pass.anchor), int(pass.reads.size()),
-				int(pass.writes.size()), pass.kept ? " kept" : "");
+				int(pass.writes.size()), deps.is_empty() ? String("-") : deps,
+				pass.kept ? " kept" : "",
+				// An unsafe pass records outside the graph, so the graph cannot see
+				// what it reads or writes.
+				pass.kind == PASS_UNSAFE ? " undeclared" : "");
 	}
 
 	for (const RemovedPass &removed : removed_passes) {
@@ -168,13 +304,17 @@ String FrameGraph::get_dump_text() const {
 		out += vformat("removed %s: %s\n",
 				pass ? pass->name : String("(skipped)"), removed.reason);
 	}
+	for (const RemovedPass &skipped : skipped_passes) {
+		out += vformat("skipped %s\n", skipped.reason);
+	}
 
 	for (const ValidationReport &report : reports) {
 		out += vformat("report %s\n", report.message);
 	}
 
-	out += vformat("statistics transient %d bytes, compile %d usec\n",
-			int(statistics.transient_texture_bytes), int(statistics.compile_usec));
+	out += vformat("statistics transient %d bytes, declare %d usec, compile %d usec\n",
+			int(statistics.transient_texture_bytes), int(statistics.declare_usec),
+			int(statistics.compile_usec));
 
 	const Vector<String> reasons = _collect_black_frame_reasons();
 	for (const String &reason : reasons) {
@@ -184,6 +324,15 @@ String FrameGraph::get_dump_text() const {
 }
 
 String FrameGraph::get_dump_json() const {
+	LocalVector<int> order_of;
+	order_of.resize(passes.size());
+	for (uint32_t index = 0; index < order_of.size(); index++) {
+		order_of[index] = -1;
+	}
+	for (const ScheduleEntry &entry : schedule) {
+		order_of[entry.pass.index] = int(entry.order);
+	}
+
 	String out = "{\n";
 	out += vformat("\"internal_size\": [%d, %d],\n", frame_size.internal_size.x,
 			frame_size.internal_size.y);
@@ -193,6 +342,7 @@ String FrameGraph::get_dump_json() const {
 	out += vformat("\"scheduled\": %d,\n", int(schedule.size()));
 	out += vformat("\"removed\": %d,\n", int(removed_passes.size()));
 	out += vformat("\"executed\": %d,\n", int(statistics.executed_passes));
+	out += vformat("\"declare_usec\": %d,\n", int(statistics.declare_usec));
 	out += vformat("\"compile_usec\": %d,\n", int(statistics.compile_usec));
 	out += vformat("\"transient_bytes\": %d,\n", int(statistics.transient_texture_bytes));
 
@@ -203,15 +353,50 @@ String FrameGraph::get_dump_json() const {
 						record.lifetime != LIFETIME_EXTERNAL
 				? record.texture.resolve_size(frame_size)
 				: Vector3i(-1, -1, -1);
+		RID rid = record.resolved_rid;
+		if (!rid.is_valid() && record.pool_index != UINT32_MAX &&
+				record.pool_index < pool.size()) {
+			rid = pool[record.pool_index].rid;
+		}
 		out += vformat("\t{\"name\": %s, \"kind\": %s, \"lifetime\": %s, "
-					   "\"size\": [%d, %d, %d], \"first_use\": %d, \"last_use\": %d, "
-					   "\"pool\": %d, \"generation\": %d, \"exported\": %s}",
+					   "\"size\": [%d, %d, %d], \"rid\": %s, \"first_use\": %d, \"last_use\": %d, "
+					   "\"pool\": %d, \"generation\": %d, \"exported\": %s, "
+					   "\"writers\": [",
 				json_string(record.name), json_string(resource_kind_name(record.kind)),
 				json_string(lifetime_name(record.lifetime)), size.x, size.y, size.z,
+				json_string(rid_text(rid)),
 				record.first_use == UINT32_MAX ? -1 : int(record.first_use),
 				record.last_use == UINT32_MAX ? -1 : int(record.last_use),
 				record.pool_index == UINT32_MAX ? -1 : int(record.pool_index),
 				int(record.generation), record.exported ? "true" : "false");
+		bool first_writer = true;
+		for (const PassRecord &pass : passes) {
+			for (const PassAccess &access : pass.writes) {
+				if (access.resource.index != index) {
+					continue;
+				}
+				out += (first_writer ? "" : ", ") + json_string(pass.name);
+				first_writer = false;
+			}
+		}
+		out += "], \"readers\": [";
+		bool first_reader = true;
+		for (const PassRecord &pass : passes) {
+			for (const PassAccess &access : pass.reads) {
+				if (access.resource.index != index) {
+					continue;
+				}
+				out += first_reader ? "" : ", ";
+				// A plain read names no frame; a history read names one, and zero is a
+				// frame, so the two are not the same field.
+				out += access.history
+						? vformat("{\"pass\": %s, \"frame\": %d}",
+								  json_string(pass.name), int(access.frames_back))
+						: vformat("{\"pass\": %s, \"frame\": null}", json_string(pass.name));
+				first_reader = false;
+			}
+		}
+		out += "]}";
 		out += int(index) + 1 == resources.size() ? "\n" : ",\n";
 	}
 	out += "],\n";
@@ -219,25 +404,55 @@ String FrameGraph::get_dump_json() const {
 	out += "\"schedule\": [\n";
 	for (uint32_t index = 0; index < schedule.size(); index++) {
 		const PassRecord &pass = passes[schedule[index].pass.index];
+		String deps;
+		for (const PassHandle &dependency : pass.dependencies) {
+			if (!deps.is_empty()) {
+				deps += ", ";
+			}
+			const int dependency_order = dependency.index < order_of.size()
+					? order_of[dependency.index]
+					: -1;
+			deps += dependency_order >= 0 ? itos(dependency_order) : String("-1");
+		}
 		out += vformat("\t{\"order\": %d, \"name\": %s, \"kind\": %s, \"anchor\": %s, "
-					   "\"reads\": %d, \"writes\": %d, \"kept\": %s}",
+					   "\"reads\": %d, \"writes\": %d, \"deps\": [%s], \"kept\": %s, "
+					   "\"undeclared\": %s}",
 				int(schedule[index].order), json_string(pass.name),
 				json_string(get_pass_kind_name(pass.kind)),
 				json_string(get_stage_anchor_name(pass.anchor)),
-				int(pass.reads.size()), int(pass.writes.size()),
-				pass.kept ? "true" : "false");
+				int(pass.reads.size()), int(pass.writes.size()), deps,
+				pass.kept ? "true" : "false",
+				pass.kind == PASS_UNSAFE ? "true" : "false");
 		out += int(index) + 1 == schedule.size() ? "\n" : ",\n";
 	}
 	out += "],\n";
 
 	out += "\"removed_passes\": [\n";
+	bool first_removed = true;
 	for (uint32_t index = 0; index < removed_passes.size(); index++) {
 		const RemovedPass &removed = removed_passes[index];
 		const PassRecord *pass = get_pass(removed.pass);
+		if (!first_removed) {
+			out += ",\n";
+		}
+		first_removed = false;
 		out += vformat("\t{\"name\": %s, \"reason\": %s}",
 				json_string(pass ? pass->name : String("")),
 				json_string(removed.reason));
-		out += int(index) + 1 == removed_passes.size() ? "\n" : ",\n";
+	}
+	for (uint32_t index = 0; index < skipped_passes.size(); index++) {
+		if (!first_removed) {
+			out += ",\n";
+		}
+		first_removed = false;
+		// A pass the feature did not add is a different record from one the
+		// compilation dropped: it never entered the graph.
+		out += vformat("\t{\"name\": %s, \"reason\": %s}",
+				json_string(skipped_passes[index].reason),
+				json_string("the feature did not add it"));
+	}
+	if (!first_removed) {
+		out += "\n";
 	}
 	out += "],\n";
 

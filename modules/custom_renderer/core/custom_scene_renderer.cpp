@@ -448,9 +448,18 @@ void CustomSceneRenderer::RenderBufferDataCustom::configure(RenderSceneBuffersRD
 		free_data();
 	}
 	render_buffers = p_render_buffers;
+	// configure() runs again on every reconfigure, so this is where a resize is
+	// noticed. A ring of buffers of the old size cannot serve the new one.
+	const Size2i internal = p_render_buffers->get_internal_size();
+	if (internal != history_size) {
+		viewport_history.recreate();
+		history_size = internal;
+	}
 }
 
 void CustomSceneRenderer::RenderBufferDataCustom::free_data() {
+	viewport_history.release();
+	history_size = Size2i();
 	render_buffers = nullptr;
 }
 

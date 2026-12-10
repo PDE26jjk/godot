@@ -32,6 +32,8 @@
 
 #include "frame/custom_renderer_profiling.h"
 
+#include "core/os/os.h"
+
 const char *get_pass_kind_name(PassKind p_kind) {
 	switch (p_kind) {
 		case PASS_RASTER:
@@ -117,7 +119,25 @@ Vector3i TextureDesc::resolve_size(const FrameSize &p_frame) const {
 	return Vector3i(MAX(extent.x, 1), MAX(extent.y, 1), MAX(third, 1));
 }
 
+namespace {
+
+// The validation scan is a triple loop over resources, passes and accesses, so it
+// does not run unless CUSTOM_RENDERER_GRAPH_VALIDATE=1 says so. The environment is
+// read once: a graph is built per call.
+bool validation_mode_from_environment() {
+	static int cached = -1;
+	if (cached < 0) {
+		OS *os = OS::get_singleton();
+		const String value = os ? os->get_environment("CUSTOM_RENDERER_GRAPH_VALIDATE") : String();
+		cached = value == "1" ? 1 : 0;
+	}
+	return cached == 1;
+}
+
+} // namespace
+
 FrameGraph::FrameGraph() {
+	validation_enabled = validation_mode_from_environment();
 }
 
 FrameGraph::~FrameGraph() {
@@ -144,19 +164,42 @@ void FrameGraph::set_render_target(RID p_framebuffer, RD::DrawFlags p_flags,
 	render_clear_colors = p_clear_colors;
 }
 
+void FrameGraph::set_anchor_hook(AnchorHookFunction p_hook, void *p_userdata) {
+	anchor_hook = p_hook;
+	anchor_hook_userdata = p_userdata;
+}
+
 bool FrameGraph::execute(String &r_error) {
 	ERR_FAIL_COND_V_MSG(!compiled, false, "execute: the graph was not compiled.");
 	RenderingDevice *rd = RD::get_singleton();
 	ERR_FAIL_NULL_V(rd, false);
 
 	statistics.executed_passes = 0;
+	// A host step that has to happen between two anchors runs from here. The anchor
+	// of the first pass is a boundary too, so the hook sees every anchor the schedule
+	// enters and nothing else.
+	StageAnchor current_anchor = ANCHOR_COUNT;
 	for (const ScheduleEntry &entry : schedule) {
 		const PassRecord &pass = passes[entry.pass.index];
-		if (pass.kind == PASS_RASTER && !render_target.is_valid()) {
+		if (pass.anchor != current_anchor) {
+			current_anchor = pass.anchor;
+			if (anchor_hook) {
+				anchor_hook(current_anchor, anchor_hook_userdata);
+			}
+		}
+
+		// A pass states where it draws when the frame has more than one target; a pass
+		// that states none uses the target of the call.
+		const RID target = pass.has_render_target ? pass.framebuffer : render_target;
+		const RD::DrawFlags flags = pass.has_render_target ? pass.draw_flags : render_flags;
+		const Vector<Color> &clears = pass.has_render_target ? pass.clear_colors : render_clear_colors;
+		if (pass.kind == PASS_RASTER && !target.is_valid()) {
 			r_error = vformat("execute: the raster pass %s has no render target.", pass.name);
 			return false;
 		}
 		if (!pass.record) {
+			// Nothing to record: the pass is live but does nothing. The validation scan
+			// reports it, so this is not silent even though it is skipped here.
 			continue;
 		}
 
@@ -174,7 +217,7 @@ bool FrameGraph::execute(String &r_error) {
 
 		switch (pass.kind) {
 			case PASS_RASTER: {
-				context.draw_list = rd->draw_list_begin(render_target, render_flags, render_clear_colors);
+				context.draw_list = rd->draw_list_begin(target, flags, clears);
 				pass.record(context, pass.record_userdata);
 				rd->draw_list_end();
 			} break;
@@ -200,11 +243,16 @@ bool FrameGraph::execute(String &r_error) {
 
 void FrameGraph::begin_frame(const FrameSize &p_size) {
 	reset();
+	// The declaration cost of a call starts here and ends when it is compiled.
+	declare_started_usec = OS::get_singleton() ? OS::get_singleton()->get_ticks_usec() : 0;
 	frame_size = p_size;
 	frame_open = true;
 }
 
 void FrameGraph::end_frame() {
+	// The dump of a call is written when the call ends, so it reports what the
+	// executor saw and not only what was declared.
+	_write_dump_files();
 	// The history belongs to its owner: a viewport rotates it once per call, a world
 	// history once per engine frame. The graph only drops the records.
 	reset();
@@ -373,6 +421,17 @@ void FrameGraph::PassBuilder::keep() {
 	record->kept = true;
 }
 
+void FrameGraph::PassBuilder::render_target(RID p_framebuffer, RD::DrawFlags p_flags,
+		const Vector<Color> &p_clear_colors) {
+	ERR_FAIL_COND_MSG(!graph, "render_target: the builder is not attached to a graph.");
+	PassRecord *record = graph->_get_pass(get_handle(), "render_target");
+	ERR_FAIL_NULL(record);
+	record->framebuffer = p_framebuffer;
+	record->has_render_target = true;
+	record->draw_flags = p_flags;
+	record->clear_colors = p_clear_colors;
+}
+
 RID FrameGraph::PassContext::texture(ResourceHandle p_handle) const {
 	ERR_FAIL_NULL_V(graph, RID());
 	return graph->get_texture_rid(p_handle);
@@ -386,6 +445,11 @@ RID FrameGraph::PassContext::history(ResourceHandle p_handle, uint32_t p_frames_
 RID FrameGraph::PassContext::buffer(ResourceHandle p_handle) const {
 	ERR_FAIL_NULL_V(graph, RID());
 	return graph->get_buffer_rid(p_handle);
+}
+
+RID FrameGraph::PassContext::work_list(ResourceHandle p_handle) const {
+	ERR_FAIL_NULL_V(graph, RID());
+	return graph->get_work_list_rid(p_handle);
 }
 
 RID FrameGraph::PassContext::acceleration_structure(ResourceHandle p_handle) const {
@@ -579,7 +643,12 @@ RID FrameGraph::get_texture_rid(ResourceHandle p_handle) {
 	ResourceRecord *record = _get_record(p_handle, RESOURCE_TEXTURE, "get_texture_rid");
 	ERR_FAIL_NULL_V(record, RID());
 	if (record->lifetime == LIFETIME_HISTORY) {
-		return get_history_rid(p_handle, 0);
+		// A history has one buffer per frame it holds, and frame zero is a real frame,
+		// so there is no default to fall back on. Guessing would hand the pass the
+		// buffer of the wrong frame without saying so.
+		ERR_FAIL_V_MSG(RID(),
+				vformat("get_texture_rid(%s): the handle names a history; a pass has to say which frame it reads, with read_history() and PassContext::history().",
+						record->name));
 	}
 	if (record->pool_index != UINT32_MAX) {
 		// The compilation assigned this transient to a pooled resource, which is

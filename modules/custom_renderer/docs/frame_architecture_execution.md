@@ -427,11 +427,16 @@ dump with that reason, which is a different record from a pass that was culled.
    that computes a size and that callback may belong to an object of an earlier
    frame. Matching therefore compares the static fields and the stored size
    against the size this call's description resolves to. When the size moved, as
-   a resize makes it move, the entry is freed during that compilation and a new
-   one is created; nothing is handed a target of the old size.
-3. Aliasing of storage is out of scope (D5): pooled RIDs are reused, memory is
+   a resize makes it move, the entry is taken over **in place**: its RID is freed
+   and the slot is refilled with the new identity. Removing the entry from the
+   vector instead would shift every later index, and the resources this
+   compilation already assigned would point at the slot of another one — two
+   transients of one frame would render into the same texture. A slot that
+   another resource of this call already holds is never taken over, whatever its
+   size.
+5. Aliasing of storage is out of scope (D5): pooled RIDs are reused, memory is
    not overlapped.
-4. A pooled resource changes identity when it is handed out again, so nothing
+6. A pooled resource changes identity when it is handed out again, so nothing
    may outlive it by RID alone. That covers the uniform set caches, keyed by
    `(RID, generation)` as D3 states, and equally a framebuffer built from
    transient attachments: it is rebuilt when its attachment set changes, not
@@ -449,6 +454,16 @@ the render buffer custom data and is recreated on resize, so it rotates once per
 call; the world history is owned by the feature that owns the effect and rotates
 once per engine frame. Because the graph holds neither, a graph that lives one
 call is still enough for both.
+
+Three rules keep a frame number from being guessed:
+
+- `read_history()` names the frame, `write_history()` produces the frame this
+  call writes, and frame zero is a real frame rather than "unspecified".
+- `read()` of a history resource names no frame at all, so the scan reports it as
+  `HISTORY_READ_WITHOUT_FRAME`, and `get_texture_rid()` of a history refuses with
+  an error instead of silently handing out the buffer of frame zero.
+- A read of frame zero is an ordinary read of this call and is ordered against
+  its writer; only a read of a past frame is exempt.
 
 ### 5.6 Snapshots
 
@@ -474,18 +489,31 @@ the gain, but its result never enters the baseline of tasks 1.5 and 7.2.
 before them and reopens after, because the present step records its own lists
 inside the engine's post-process call.
 
-Compile time is measured with `OS::get_ticks_usec()` around declaration and
-compilation and reported in the frame statistics against the 0.1 ms budget.
+A frame draws into more than one target — the G-buffer and the scene colour are
+separate framebuffers — so a raster pass states its own with
+`PassBuilder::render_target()`. A pass that states none uses the target of the
+call, which is what a graph with one target needs.
+
+The executor calls a hook once before the first pass of each anchor, so a host
+step that has to happen between two anchors has a place to run: task 6.5 uses it
+to call `CUSTOM_RENDERER_GRAPH`'s `end_frame` before the present step.
+
+Both halves of the budget are measured with `OS::get_ticks_usec()`: the
+declaration, from `begin_frame()` to `compile()`, and the compilation itself,
+and both are reported in the frame statistics against the 0.1 ms budget.
 
 ### 5.8 Validation
 
-Static, after compile: a transient read with no earlier writer, a declared read
-whose writer comes later, more than one writer, an undeclared access, a history
-read without a frame, an indirect consumer without a counter, a pass that
-assumes another frame convention. Dynamic, at record time: a RID the graph did
-not hand the pass, compared against the resource's `(RID, generation)`.
+Static, after the removal so that it can tell a pass that runs from one the
+compilation dropped: a transient read with no earlier writer, a declared read
+whose writer comes later, more than one writer, a history read without a frame,
+an indirect consumer without a counter, a live pass with no record callback, a
+pass that assumes another frame convention. Dynamic, at record time: a RID the
+graph did not hand the pass, compared against the resource's `(RID, generation)`.
 
-A report never changes the order. `CUSTOM_RENDERER_GRAPH_VALIDATE=1` enables it.
+A report never changes the order. `CUSTOM_RENDERER_GRAPH_VALIDATE=1` enables it;
+with the switch off the scan does not run at all, because it is a triple loop
+over resources, passes and accesses.
 
 ### 5.9 Callbacks in a record
 
@@ -697,6 +725,39 @@ The self-test entry point sits in `register_types.cpp` behind
 `CUSTOM_RENDERER_GRAPH_SELFTEST`, the same shape the module already uses for the
 indirect count check. Task 2.7 replaces it with the structural self-test.
 
+### 7.13 Third review of tasks 2.3-2.7, and the fixes
+
+The review of 2.3-2.7 found one silent rendering defect and a set of gaps. Fixed
+in this pass, each with the check that now covers it:
+
+| Defect | Fix | Covered by |
+| --- | --- | --- |
+| Replacing a stale pool slot used `pool.remove_at()`, which shifts every later index while the `pool_index` already written this compilation does not move. After a resize, two overlapping transients of the same format ended up in one slot and rendered into the same texture — the shape of a G-buffer | the slot is refilled in place, and a slot another resource of the call holds is never taken over | `pool_resize_pair`, which fails on the old code at the first `pool_index` comparison |
+| `get_texture_rid()` of a history silently returned the buffer of frame zero | it refuses, and the scan reports `HISTORY_READ_WITHOUT_FRAME` for `read()` of a history | `history_frame` |
+| A history read of frame zero was skipped by the writer check like any past frame | only a read of a past frame is exempt | `history_frame` |
+| `HistoryRing` could not be checked without a device | the ring arithmetic is its own type | `history_frame`: three buffers, frame 0/1/2, clamping, three rotations back to the slot |
+| The viewport history had no owner | `RenderBufferDataCustom` holds one and rebuilds it when the internal size changes in `configure()`, which the engine calls again on every reconfigure | code path; the buffers need a device |
+| `CUSTOM_RENDERER_GRAPH_VALIDATE` was never read, so the scan ran on every compile | the constructor reads it once; the default is off | `settings` |
+| A live pass with no record callback was skipped silently | the scan reports `PASS_WITHOUT_RECORD` | `settings` |
+| One render target per graph | a raster pass states its own with `PassBuilder::render_target()` | code path |
+| No place for a host step between two anchors | `set_anchor_hook()` runs once before the first pass of each anchor | code path |
+| Only the compilation was measured | the declaration is measured too, `declare_usec` beside `compile_usec` | `settings` |
+| The dump carried no edges, no `undeclared` mark, no RID, no resource flow and wrote no file | all five, and `CUSTOM_RENDERER_GRAPH_DUMP` / `_FRAMES` write one text and one JSON file per call | `dump`, and a manual run of the self-test with both variables set |
+| The dump test did not compare two different pass lists | the second call's dump must differ in both forms | `dump` |
+
+The `dump` check now also asserts the edge (`deps 0`), the `undeclared` mark of
+the unsafe pass, a `flow` line with the writer and the reader, and the presence
+of the identity field. A file-writing run was made with
+`CUSTOM_RENDERER_GRAPH_DUMP=R:/Temp/graphdump/self` and
+`_FRAMES=2`: four files appeared, `self_0000.txt/.json` and
+`self_0001.txt/.json`, and no third pair, which is what the frame count means.
+
+What this pass does not cover, and why: `execute()` needs a rendering device and
+the graph is not part of a frame yet, so the order of the callbacks, the `UNSAFE`
+pass between two compute passes and the skipped callback of a removed pass are
+checked when 6.1 puts the graph into `_render_scene()`. The self-test says the
+same thing in its own comment.
+
 ### 7.12 Task 2.8, work lists and indirect calls
 
 A work list is its own resource kind: the storage of the items, the size of one
@@ -839,10 +900,12 @@ Known cost, recorded for 2.11: the generation only grows, so a frame that
 alternates between two shapes creates a fresh set of `(RID, generation)` keys on
 every call and nothing evicts the old ones. The caches have to own that eviction.
 
-Still open, and needing a decision rather than a fix: whether the profile stage
-`Record BaseColor Pass` and the debug label `CR: Base Color And Editor Overlay`
-get renamed. The first one is matched by the benchmark tool and its tests, so the
-rename has to move all three call sites together.
+The two `BaseColor` labels were renamed afterwards: the profile stage is
+`Record Scene Passes`, because it covers the recording of every surface pass of
+the frame and the deferred path records inside it too, and the draw command
+label is `CR: Fallback And Editor Overlay`. The benchmark tool, the required
+stage list of its script and the assertion of its test moved in the same commit,
+which a benchmark run with `status=success` confirms.
 
 ### 7.7 Review fixes of 2.3
 

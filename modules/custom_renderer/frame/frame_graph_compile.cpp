@@ -322,6 +322,33 @@ bool FrameGraph::PoolEntry::matches_static(const ResourceRecord &p_record) const
 	return false;
 }
 
+void FrameGraph::_fill_pool_entry(PoolEntry &r_entry, const ResourceRecord &p_record, const Vector3i &p_size) {
+	r_entry.kind = p_record.kind;
+	if (p_record.kind == RESOURCE_TEXTURE) {
+		r_entry.texture_type = p_record.texture.type;
+		r_entry.format = p_record.texture.format;
+		r_entry.usage_bits = p_record.texture.usage_bits;
+		r_entry.mipmaps = p_record.texture.mipmaps;
+		r_entry.array_layers = p_record.texture.array_layers;
+		r_entry.depth = p_record.texture.depth;
+	} else if (p_record.kind == RESOURCE_WORK_LIST) {
+		r_entry.buffer_size = p_record.work_list.element_size * p_record.work_list.capacity;
+		r_entry.buffer_usage = uint32_t(RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
+	} else {
+		r_entry.buffer_size = p_record.buffer.size;
+		r_entry.buffer_usage = p_record.buffer.usage;
+	}
+	r_entry.resolved_size = p_size;
+	r_entry.owner = p_record.name;
+	// A slot that is taken over serves a description no cache has seen under this
+	// identity: the RID of the old one is freed and the next one is created from
+	// scratch, so the generation starts at one instead of advancing.
+	r_entry.generation = 1;
+	r_entry.rid = RID();
+	r_entry.in_use = false;
+	r_entry.last_use = 0;
+}
+
 void FrameGraph::_assign_pool() {
 	for (uint32_t order = 0; order < schedule.size(); order++) {
 		for (uint32_t entry = 0; entry < pool.size(); entry++) {
@@ -350,7 +377,9 @@ void FrameGraph::_assign_pool() {
 			int reuse = -1;
 			int stale = -1;
 			for (uint32_t entry = 0; entry < pool.size(); entry++) {
-				if (!pool[entry].matches_static(record)) {
+				if (pool[entry].in_use || !pool[entry].matches_static(record)) {
+					// A slot another resource of this call already holds cannot be taken,
+					// whatever its size: its RID is in use right now.
 					continue;
 				}
 				if (pool[entry].resolved_size != resolved) {
@@ -361,41 +390,26 @@ void FrameGraph::_assign_pool() {
 					}
 					continue;
 				}
-				if (!pool[entry].in_use) {
-					reuse = int(entry);
-					break;
-				}
+				reuse = int(entry);
+				break;
 			}
 
 			if (reuse < 0 && stale >= 0) {
-				PoolEntry &gone = pool.write[stale];
+				// The slot is taken over in place. Removing it from the vector would
+				// shift every later index, and the resources this compilation already
+				// assigned would point at the entry of another one: two transients of
+				// one frame would end up sharing a texture.
+				PoolEntry &slot = pool.write[stale];
 				RenderingDevice *rd = RD::get_singleton();
-				if (rd && gone.rid.is_valid()) {
-					rd->free_rid(gone.rid);
+				if (rd && slot.rid.is_valid()) {
+					rd->free_rid(slot.rid);
 				}
-				pool.remove_at(stale);
-			}
-
-			if (reuse < 0) {
+				slot.rid = RID();
+				_fill_pool_entry(slot, record, resolved);
+				reuse = stale;
+			} else if (reuse < 0) {
 				PoolEntry entry;
-				entry.kind = record.kind;
-				if (record.kind == RESOURCE_TEXTURE) {
-					entry.texture_type = record.texture.type;
-					entry.format = record.texture.format;
-					entry.usage_bits = record.texture.usage_bits;
-					entry.mipmaps = record.texture.mipmaps;
-					entry.array_layers = record.texture.array_layers;
-					entry.depth = record.texture.depth;
-				} else if (record.kind == RESOURCE_WORK_LIST) {
-					entry.buffer_size = record.work_list.element_size * record.work_list.capacity;
-					entry.buffer_usage = uint32_t(RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
-				} else {
-					entry.buffer_size = record.buffer.size;
-					entry.buffer_usage = record.buffer.usage;
-				}
-				entry.resolved_size = resolved;
-				entry.owner = record.name;
-				entry.generation = 1;
+				_fill_pool_entry(entry, record, resolved);
 				pool.push_back(entry);
 				reuse = int(pool.size()) - 1;
 			} else if (pool[reuse].owner != record.name) {
@@ -446,6 +460,10 @@ bool FrameGraph::compile(String &r_error) {
 	ERR_FAIL_COND_V_MSG(!frame_open, false, "compile: the call is not open.");
 
 	const uint64_t started_usec = OS::get_singleton() ? OS::get_singleton()->get_ticks_usec() : 0;
+	// The other half of the budget: what the features spent declaring the call.
+	statistics.declare_usec = started_usec > declare_started_usec
+			? started_usec - declare_started_usec
+			: 0;
 	schedule.clear();
 	pass_order.clear();
 	removed_passes.clear();
@@ -476,10 +494,12 @@ bool FrameGraph::compile(String &r_error) {
 		return false;
 	}
 
+	_cull_passes();
+	// The scan runs after the removal so that it can tell a pass that will run from
+	// one the compilation dropped.
 	if (validation_enabled) {
 		_validate_static();
 	}
-	_cull_passes();
 	_assign_lifetimes();
 	_assign_pool();
 

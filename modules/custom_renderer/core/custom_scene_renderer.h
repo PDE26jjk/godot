@@ -32,6 +32,7 @@
 #define CUSTOM_SCENE_RENDERER_H
 
 #include "core/custom_shading_strategy.h"
+#include "frame/history_resource.h"
 
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
 
@@ -48,8 +49,18 @@ class CustomSceneRenderer : public RendererSceneRenderRD {
 
 		RenderSceneBuffersRD *render_buffers = nullptr;
 
+		// The histories of this viewport. They hold the internal size, so a resize
+		// makes every buffer of a ring the wrong size and the whole ring is rebuilt;
+		// the implementation of the effect rotates it once per call.
+		HistoryResource viewport_history;
+		Size2i history_size;
+
 	public:
 		RID get_color_only_fb();
+
+		// The histories whose scope is this viewport. A feature reaches them through
+		// the scene context of the call.
+		HistoryResource &get_viewport_history() { return viewport_history; }
 
 		virtual void configure(RenderSceneBuffersRD *p_render_buffers) override;
 		virtual void free_data() override;

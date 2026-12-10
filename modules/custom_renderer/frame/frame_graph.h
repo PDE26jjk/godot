@@ -95,6 +95,8 @@ public:
 		uint32_t executed_passes = 0;
 		// The cost of building the schedule, against the 0.1 ms budget.
 		uint64_t compile_usec = 0;
+		// The cost of the declarations of the call, from begin_frame() to compile().
+		uint64_t declare_usec = 0;
 
 		uint64_t transient_texture_bytes = 0;
 	};
@@ -128,6 +130,7 @@ public:
 		RID texture(ResourceHandle p_handle) const;
 		RID history(ResourceHandle p_handle, uint32_t p_frames_back) const;
 		RID buffer(ResourceHandle p_handle) const;
+		RID work_list(ResourceHandle p_handle) const;
 		RID acceleration_structure(ResourceHandle p_handle) const;
 		void *list(ResourceHandle p_handle) const;
 		uint32_t generation(ResourceHandle p_handle) const;
@@ -153,6 +156,14 @@ public:
 		// Set by an indirect declaration that names no counter, so the validation can
 		// report it after the compilation cleared the reports.
 		bool indirect_without_counter = false;
+
+		// Where a raster pass draws. A pass states its own target, because a frame
+		// draws into more than one: the G-buffer and the scene colour are separate
+		// framebuffers. A pass that states none uses the target of the call.
+		RID framebuffer;
+		bool has_render_target = false;
+		RD::DrawFlags draw_flags = RD::DRAW_DEFAULT_ALL;
+		Vector<Color> clear_colors;
 	};
 
 	// What a feature holds while it declares one pass. It is a thin view of one
@@ -179,6 +190,11 @@ public:
 		// removal, and the owner resolves the buffer.
 		void read_history(ResourceHandle p_resource, uint32_t p_frames_back);
 		void write_history(ResourceHandle p_resource);
+		// Where this raster pass draws, when the call draws into more than one target.
+		// A pass that states none uses the target the call set.
+		void render_target(RID p_framebuffer,
+				RD::DrawFlags p_flags = RD::DRAW_DEFAULT_ALL,
+				const Vector<Color> &p_clear_colors = Vector<Color>());
 		// An indirect draw or dispatch reads its work list and the counter that says how
 		// many items it holds. Naming the counter is what keeps its producer: the read is
 		// an ordinary read of that buffer, so the removal rule needs no special case.
@@ -209,10 +225,18 @@ public:
 	bool is_frame_open() const { return frame_open; }
 
 	// The target the raster passes open their list on. The graph does not own it and
-	// does not decide how it is cleared beyond what the caller states.
+	// does not decide how it is cleared beyond what the caller states. A pass that
+	// draws elsewhere states its own with PassBuilder::render_target().
 	void set_render_target(RID p_framebuffer,
 			RD::DrawFlags p_flags = RD::DRAW_DEFAULT_ALL,
 			const Vector<Color> &p_clear_colors = Vector<Color>());
+
+	// Called once before the first pass of each anchor, so a host step that has to
+	// happen between two anchors — the end of the frame before the present step —
+	// has a place to run. The executor does the same relocation rule as the
+	// callbacks: a function pointer and a user pointer.
+	typedef void (*AnchorHookFunction)(StageAnchor p_anchor, void *p_userdata);
+	void set_anchor_hook(AnchorHookFunction p_hook, void *p_userdata = nullptr);
 
 	// Runs the schedule. Each pass gets a marker, its own list, its callback and a
 	// closed list; an unsafe pass gets no list at all. Returns false when the graph
@@ -242,6 +266,13 @@ public:
 			// An indirect consumer that names no counter, so nothing says how many
 			// items it has to draw or dispatch.
 			INDIRECT_WITHOUT_COUNTER,
+			// A history read that named no frame. `read()` of a history resource says
+			// nothing about which buffer it wants, and frame zero is a real frame, so
+			// the access has to name it with `read_history()`.
+			HISTORY_READ_WITHOUT_FRAME,
+			// A pass that survived the removal and has nothing to record, so it would
+			// run and do nothing.
+			PASS_WITHOUT_RECORD,
 		};
 
 		Kind kind = READ_WITHOUT_WRITER;
@@ -346,6 +377,10 @@ private:
 	RID render_target;
 	RD::DrawFlags render_flags = RD::DRAW_DEFAULT_ALL;
 	Vector<Color> render_clear_colors;
+	AnchorHookFunction anchor_hook = nullptr;
+	void *anchor_hook_userdata = nullptr;
+	// When the call was opened, so the statistics can report the cost of declaring it.
+	uint64_t declare_started_usec = 0;
 
 
 	// A pooled resource: one description, one RID that is created on demand, and
@@ -407,6 +442,9 @@ private:
 	void _cull_passes();
 	void _assign_lifetimes();
 	void _assign_pool();
+	// Fills a slot with the identity of one resource. The RID is created later, on
+	// the first use, so a slot no pass touches allocates nothing.
+	void _fill_pool_entry(PoolEntry &r_entry, const ResourceRecord &p_record, const Vector3i &p_size);
 	bool _validate_static();
 	bool _pass_reads(uint32_t p_pass, ResourceHandle p_resource) const;
 	bool _pass_writes(uint32_t p_pass, ResourceHandle p_resource) const;
@@ -418,6 +456,9 @@ private:
 	void _refresh_statistics();
 	// The reasons the scheduled passes cannot put anything on the screen.
 	Vector<String> _collect_black_frame_reasons() const;
+	// Writes the two dump files of this call when CUSTOM_RENDERER_GRAPH_DUMP asks
+	// for it and the request still covers frames.
+	void _write_dump_files();
 };
 
 // Exercises the resource model of the graph without a rendering device: the four
