@@ -30,6 +30,8 @@
 
 #include "frame/frame_graph.h"
 
+#include "core/os/os.h"
+
 // The compilation of one call: it puts the authored passes in order, drops the
 // ones whose results reach nothing, gives every transient its lifetime and
 // assigns the pooled resources. It never lets a declaration change the order.
@@ -436,6 +438,7 @@ RID FrameGraph::_acquire_pool_rid(PoolEntry &r_entry) {
 bool FrameGraph::compile(String &r_error) {
 	ERR_FAIL_COND_V_MSG(!frame_open, false, "compile: the call is not open.");
 
+	const uint64_t started_usec = OS::get_singleton() ? OS::get_singleton()->get_ticks_usec() : 0;
 	schedule.clear();
 	pass_order.clear();
 	removed_passes.clear();
@@ -466,7 +469,9 @@ bool FrameGraph::compile(String &r_error) {
 		return false;
 	}
 
-	_validate_static();
+	if (validation_enabled) {
+		_validate_static();
+	}
 	_cull_passes();
 	_assign_lifetimes();
 	_assign_pool();
@@ -478,6 +483,7 @@ bool FrameGraph::compile(String &r_error) {
 	compiled = true;
 	statistics.passes = uint32_t(schedule.size());
 	statistics.removed_passes = uint32_t(removed_passes.size());
+	statistics.compile_usec = OS::get_singleton() ? OS::get_singleton()->get_ticks_usec() - started_usec : 0;
 	return true;
 }
 

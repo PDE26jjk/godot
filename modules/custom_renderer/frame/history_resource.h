@@ -1,5 +1,5 @@
 /**************************************************************************/
-/*  history_resource.h                                                        */
+/*  history_resource.h                                                    */
 /**************************************************************************/
 /*                         This file is part of:                          */
 /*                             GODOT ENGINE                               */
@@ -28,11 +28,50 @@
 /* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
 /**************************************************************************/
 
-
 #ifndef HISTORY_RESOURCE_H
 #define HISTORY_RESOURCE_H
 
-// Filled by task 2.4 of the frame architecture change. The
-// interface it declares is agreed in docs/frame_architecture_execution.md.
+#include "frame/frame_graph_types.h"
+
+#include "core/string/ustring.h"
+#include "core/templates/hash_map.h"
+#include "core/templates/vector.h"
+
+// The buffers of the histories a scope keeps. One instance belongs to a viewport,
+// which recreates it on resize and rotates it once per call, and one to a feature
+// that owns a world history, which rotates it once per engine frame. The graph
+// never owns one.
+class HistoryResource : public FrameGraphHistory {
+public:
+	// A resize gives every history a new size, so the old buffers are released and
+	// the next request creates the new ones.
+	void recreate();
+
+	void rotate();
+	void release();
+
+	// The number of buffers a history of this name holds, and whether it exists.
+	uint32_t get_buffer_count(const String &p_name) const;
+	bool has(const String &p_name) const;
+
+	~HistoryResource() override;
+
+	RID get_buffer(const String &p_name, const TextureDesc &p_desc, const Vector3i &p_size,
+			uint32_t p_buffer_count, uint32_t p_frames_back) override;
+
+private:
+	struct Entry {
+		TextureDesc desc;
+		Vector3i size;
+		uint32_t buffer_count = 0;
+		Vector<RID> buffers;
+		uint32_t slot = 0;
+	};
+
+	HashMap<String, Entry> entries;
+
+	void _release_entry(Entry &r_entry);
+	RID _create_buffer(const TextureDesc &p_desc, const Vector3i &p_size);
+};
 
 #endif // HISTORY_RESOURCE_H

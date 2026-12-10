@@ -439,15 +439,16 @@ dump with that reason, which is a different record from a pass that was culled.
 
 ### 5.5 History
 
-`read_history(handle, frames_back)` resolves to
-`buffers[(slot + count - frames_back) % count]`, `write_history` to
-`buffers[slot]`. A read that names no frame is reported and no frame is assumed.
-Buffers rotate at the end of the call, in `FrameGraph::end_frame()`, and only
-when the call reached the end.
+The graph owns no history buffer. `read_history(handle, frames_back)` and
+`write_history(handle)` record which frame a pass names, and the graph asks the
+owner for that buffer through `FrameGraphHistory::get_buffer(name, desc, count,
+frames_back)`. A frame past the count is clamped to the oldest one.
 
-Two scopes: viewport history lives in the render buffer custom data and is
-recreated on resize; world history is owned by the feature and rotates once per
-engine frame.
+Two scopes, and the owner is what separates them: the viewport history lives in
+the render buffer custom data and is recreated on resize, so it rotates once per
+call; the world history is owned by the feature that owns the effect and rotates
+once per engine frame. Because the graph holds neither, a graph that lives one
+call is still enough for both.
 
 ### 5.6 Snapshots
 
@@ -695,6 +696,63 @@ Two choices of the model that the later tasks build on:
 The self-test entry point sits in `register_types.cpp` behind
 `CUSTOM_RENDERER_GRAPH_SELFTEST`, the same shape the module already uses for the
 indirect count check. Task 2.7 replaces it with the structural self-test.
+
+### 7.10 Task 2.4 owners, and task 2.5
+
+`HistoryResource` is the concrete owner the graph was missing. It holds one entry
+per history name, creates the buffers on the first request, and rotates them on
+`rotate()`. Who calls `rotate()` and when is the only difference between the two
+scopes of the design: the viewport instance lives in the render buffer custom
+data and rotates once per call, the world instance belongs to the feature and
+rotates once per engine frame. `recreate()` drops the buffers of one scope, which
+is what a resize does, and the next request creates them at the new size.
+
+`AsyncReadback` holds one request at a time and never waits: it asks the device
+for the pixels and hands them to a plain callback when they arrive, which is
+usually a frame later. It is a `RefCounted` because the device wants a `Callable`
+and `callable_mp` is how the engine builds one.
+
+Task 2.5 adds the executor the recording needs:
+
+- `execute()` walks the schedule, emits one `RENDER_TIMESTAMP("CR: " + name)` per
+  pass, opens the list of the pass's kind, calls the callback with a
+  `PassContext` that carries that list, and closes it. A raster pass gets a draw
+  list, a compute, copy or ray tracing pass a compute list, and an `UNSAFE` pass
+  gets none: it records its own, which is what the engine post process needs.
+- `set_render_target(framebuffer, flags, colors)` states where the raster passes
+  draw. The graph does not own the target and does not decide the clear beyond
+  what the caller states; the G-buffer pass of 6.3 will state its own.
+- `CUSTOM_RENDERER_GRAPH_VALIDATE` reaches `set_validation_enabled()`; with the
+  switch off the scan does not run at all, which matters because it is a triple
+  loop over resources, passes and accesses.
+- `compile()` measures itself with `OS::get_ticks_usec()` and stores the result in
+  the statistics, against the 0.1 ms budget.
+
+What the self-test can check without a device: a fresh graph is not compiled and
+has no schedule, the scan reports with the switch on and stays silent with it
+off, and the compilation of a six pass call stays under the budget. Execution
+itself needs a device and is checked in 6.x.
+
+### 7.9 Task 2.4, history ownership
+
+The graph no longer holds history buffers. It keeps the name, the description and
+the buffer count of a history resource, plus a pointer to the owner, and
+`get_history_rid()` asks that owner which buffer a frame number means. The two
+scopes of the design then differ only in who owns the buffers and when they
+rotate: the viewport history in the render buffer custom data, recreated on
+resize; the world history in the feature, rotated once per engine frame.
+
+`read_history(handle, frames_back)` and `write_history(handle)` are ordinary
+accesses for the order and the removal, so a pass that writes a history survives
+even though nothing in the graph reads it. A history read is exempt from the
+read-before-writer report, because it names a past frame rather than this one.
+
+The self-test uses a fake owner that records what it was asked for: a read of two
+frames back reaches the owner as two, a read of nine frames back with a three
+buffer history reaches it as two, and a pass that only writes a history stays in
+the schedule. What is still missing is the device-backed owner and its wiring:
+the resize recreation belongs with the render buffer custom data, and the
+per-feature rotation with the feature that produces the effect.
 
 ### 7.8 Anchors, keep(), and the pool after the second review
 

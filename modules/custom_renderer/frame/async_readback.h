@@ -1,5 +1,5 @@
 /**************************************************************************/
-/*  async_readback.h                                                          */
+/*  async_readback.h                                                      */
 /**************************************************************************/
 /*                         This file is part of:                          */
 /*                             GODOT ENGINE                               */
@@ -28,11 +28,39 @@
 /* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
 /**************************************************************************/
 
-
 #ifndef ASYNC_READBACK_H
 #define ASYNC_READBACK_H
 
-// Filled by task 2.4 of the frame architecture change. The
-// interface it declares is agreed in docs/frame_architecture_execution.md.
+#include "core/object/ref_counted.h"
+#include "core/string/ustring.h"
+#include "core/templates/vector.h"
+#include "servers/rendering/rendering_device.h"
+
+// One texture readback at a time, for a diagnostic that wants the pixels of a frame
+// the device already drew. The caller never waits: it asks, and the answer arrives
+// in the callback whenever the device is done, which is usually a frame later.
+class AsyncReadback : public RefCounted {
+	GDCLASS(AsyncReadback, RefCounted);
+
+public:
+	typedef void (*Callback)(const Vector<uint8_t> &p_data, void *p_userdata);
+
+	// Returns false when a request is already in flight, or when the device refused
+	// this one. The callback is not called in that case.
+	bool request(RID p_texture, uint32_t p_layer, Callback p_callback, void *p_userdata);
+	bool is_pending() const { return pending.is_valid(); }
+	// Drops the callback of the request in flight; the device still finishes it.
+	void cancel();
+
+protected:
+	static void _bind_methods() {}
+
+private:
+	RID pending;
+	Callback callback = nullptr;
+	void *userdata = nullptr;
+
+	void _on_complete(const Variant &p_result);
+};
 
 #endif // ASYNC_READBACK_H

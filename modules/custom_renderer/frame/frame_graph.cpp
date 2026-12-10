@@ -30,6 +30,8 @@
 
 #include "frame/frame_graph.h"
 
+#include "frame/custom_renderer_profiling.h"
+
 const char *get_pass_kind_name(PassKind p_kind) {
 	switch (p_kind) {
 		case PASS_RASTER:
@@ -124,11 +126,6 @@ FrameGraph::~FrameGraph() {
 
 void FrameGraph::release() {
 	reset();
-	for (uint32_t index = 0; index < histories.size(); index++) {
-		_release_history(histories.write[index]);
-	}
-	histories.clear();
-	history_by_name.clear();
 	RenderingDevice *rd = RD::get_singleton();
 	for (uint32_t index = 0; index < pool.size(); index++) {
 		PoolEntry &entry = pool.write[index];
@@ -140,6 +137,67 @@ void FrameGraph::release() {
 	pool.clear();
 }
 
+void FrameGraph::set_render_target(RID p_framebuffer, RD::DrawFlags p_flags,
+		const Vector<Color> &p_clear_colors) {
+	render_target = p_framebuffer;
+	render_flags = p_flags;
+	render_clear_colors = p_clear_colors;
+}
+
+bool FrameGraph::execute(String &r_error) {
+	ERR_FAIL_COND_V_MSG(!compiled, false, "execute: the graph was not compiled.");
+	RenderingDevice *rd = RD::get_singleton();
+	ERR_FAIL_NULL_V(rd, false);
+
+	statistics.executed_passes = 0;
+	for (const ScheduleEntry &entry : schedule) {
+		const PassRecord &pass = passes[entry.pass.index];
+		if (pass.kind == PASS_RASTER && !render_target.is_valid()) {
+			r_error = vformat("execute: the raster pass %s has no render target.", pass.name);
+			return false;
+		}
+		if (!pass.record) {
+			continue;
+		}
+
+		// One marker per pass, so the profiler shows the graph and not a block.
+		const String label = "CR: " + pass.name;
+		RENDER_TIMESTAMP(label);
+
+		PassContext context;
+		context.graph = this;
+		context.pass = entry.pass;
+		context.name = pass.name;
+		context.kind = pass.kind;
+		context.anchor = pass.anchor;
+		context.frame = frame_size;
+
+		switch (pass.kind) {
+			case PASS_RASTER: {
+				context.draw_list = rd->draw_list_begin(render_target, render_flags, render_clear_colors);
+				pass.record(context, pass.record_userdata);
+				rd->draw_list_end();
+			} break;
+			case PASS_COMPUTE:
+			case PASS_COPY:
+			case PASS_RAYTRACE: {
+				context.compute_list = rd->compute_list_begin();
+				pass.record(context, pass.record_userdata);
+				rd->compute_list_end();
+			} break;
+			case PASS_UNSAFE: {
+				// No list of its own: the callback records whatever the engine call it
+				// wraps needs, which is how the post process step works.
+				pass.record(context, pass.record_userdata);
+			} break;
+			default:
+				break;
+		}
+		statistics.executed_passes++;
+	}
+	return true;
+}
+
 void FrameGraph::begin_frame(const FrameSize &p_size) {
 	reset();
 	frame_size = p_size;
@@ -147,28 +205,8 @@ void FrameGraph::begin_frame(const FrameSize &p_size) {
 }
 
 void FrameGraph::end_frame() {
-	// The slot of a history moves once per call, after every pass of the call has
-	// read the frame it named. A call that failed drops its records without
-	// rotating, so the next call reads the frame it expected. A history no
-	// feature asked for in this call is released here.
-	Vector<HistoryStorage> kept;
-	for (uint32_t index = 0; index < histories.size(); index++) {
-		HistoryStorage storage = histories[index];
-		if (!storage.touched) {
-			_release_history(storage);
-			continue;
-		}
-		if (storage.buffer_count > 0) {
-			storage.slot = (storage.slot + 1) % storage.buffer_count;
-		}
-		storage.touched = false;
-		kept.push_back(storage);
-	}
-	histories = kept;
-	history_by_name.clear();
-	for (uint32_t index = 0; index < histories.size(); index++) {
-		history_by_name.insert(histories[index].name, index);
-	}
+	// The history belongs to its owner: a viewport rotates it once per call, a world
+	// history once per engine frame. The graph only drops the records.
 	reset();
 }
 
@@ -190,6 +228,8 @@ void FrameGraph::reset() {
 	resources.clear();
 	passes.clear();
 	list_storage.clear();
+	render_target = RID();
+	render_clear_colors.clear();
 	frame_open = false;
 	compiled = false;
 	statistics = Statistics();
@@ -263,6 +303,30 @@ void FrameGraph::PassBuilder::write(ResourceHandle p_resource) {
 	record->writes.push_back(access);
 }
 
+void FrameGraph::PassBuilder::read_history(ResourceHandle p_resource, uint32_t p_frames_back) {
+	ERR_FAIL_COND_MSG(!graph, "read_history: the builder is not attached to a graph.");
+	PassRecord *record = graph->_get_pass(get_handle(), "read_history");
+	ERR_FAIL_NULL(record);
+	ERR_FAIL_COND_MSG(!p_resource.is_valid(), "read_history: the resource handle is invalid.");
+	PassAccess access;
+	access.resource = p_resource;
+	access.history = true;
+	access.frames_back = p_frames_back;
+	record->reads.push_back(access);
+}
+
+void FrameGraph::PassBuilder::write_history(ResourceHandle p_resource) {
+	ERR_FAIL_COND_MSG(!graph, "write_history: the builder is not attached to a graph.");
+	PassRecord *record = graph->_get_pass(get_handle(), "write_history");
+	ERR_FAIL_NULL(record);
+	ERR_FAIL_COND_MSG(!p_resource.is_valid(), "write_history: the resource handle is invalid.");
+	PassAccess access;
+	access.resource = p_resource;
+	access.history = true;
+	access.frames_back = 0;
+	record->writes.push_back(access);
+}
+
 void FrameGraph::PassBuilder::depends_on(PassHandle p_pass) {
 	ERR_FAIL_COND_MSG(!graph, "depends_on: the builder is not attached to a graph.");
 	PassRecord *record = graph->_get_pass(get_handle(), "depends_on");
@@ -289,6 +353,11 @@ void FrameGraph::PassBuilder::keep() {
 RID FrameGraph::PassContext::texture(ResourceHandle p_handle) const {
 	ERR_FAIL_NULL_V(graph, RID());
 	return graph->get_texture_rid(p_handle);
+}
+
+RID FrameGraph::PassContext::history(ResourceHandle p_handle, uint32_t p_frames_back) const {
+	ERR_FAIL_NULL_V(graph, RID());
+	return graph->get_history_rid(p_handle, p_frames_back);
 }
 
 RID FrameGraph::PassContext::buffer(ResourceHandle p_handle) const {
@@ -382,33 +451,17 @@ ResourceHandle FrameGraph::external_acceleration_structure(const String &p_name,
 	return handle;
 }
 
-ResourceHandle FrameGraph::create_history_texture(const String &p_name, const TextureDesc &p_desc, uint32_t p_buffer_count) {
+ResourceHandle FrameGraph::create_history_texture(const String &p_name, const TextureDesc &p_desc,
+		uint32_t p_buffer_count, FrameGraphHistory *p_owner) {
 	ResourceHandle handle = _add_resource(p_name, RESOURCE_TEXTURE);
 	ResourceRecord &record = resources.write[handle.index];
 	record.lifetime = LIFETIME_HISTORY;
 	record.texture = p_desc;
 	record.history_buffer_count = MAX(p_buffer_count, 1u);
-
-	// The buffers outlive the call, so they sit beside the records and are found
-	// again by name. A history that a feature stops asking for is released with
-	// the graph rather than with the call.
-	uint32_t storage_index = UINT32_MAX;
-	const uint32_t *existing = history_by_name.getptr(p_name);
-	if (existing) {
-		storage_index = *existing;
-	} else {
-		storage_index = uint32_t(histories.size());
-		histories.push_back(HistoryStorage());
-		history_by_name.insert(p_name, storage_index);
-	}
-	HistoryStorage &storage = histories.write[storage_index];
-	storage.name = p_name;
-	storage.desc = p_desc;
-	storage.buffer_count = record.history_buffer_count;
-	storage.touched = true;
-
-	record.history_buffers = storage.buffers;
-	record.history_slot = storage.slot;
+	ERR_FAIL_NULL_V_MSG(p_owner, handle,
+			vformat("create_history_texture(%s): a history needs the owner of its buffers.",
+					p_name));
+	record.history_owner = p_owner;
 	_refresh_statistics();
 	return handle;
 }
@@ -461,15 +514,6 @@ void FrameGraph::_release_resolved(ResourceRecord &r_record) {
 	}
 }
 
-void FrameGraph::_release_history(HistoryStorage &r_storage) {
-	RenderingDevice *rd = RD::get_singleton();
-	for (uint32_t index = 0; index < r_storage.buffers.size(); index++) {
-		if (rd && r_storage.buffers[index].is_valid()) {
-			rd->free_rid(r_storage.buffers[index]);
-		}
-	}
-	r_storage.buffers.clear();
-}
 
 FrameGraph::ResourceRecord *FrameGraph::_get_record(ResourceHandle p_handle, ResourceKind p_kind, const char *p_where) {
 	ERR_FAIL_COND_V_MSG(!p_handle.is_valid(), nullptr,
@@ -535,36 +579,15 @@ RID FrameGraph::get_history_rid(ResourceHandle p_handle, uint32_t p_frames_back)
 	ERR_FAIL_NULL_V(record, RID());
 	ERR_FAIL_COND_V_MSG(record->lifetime != LIFETIME_HISTORY, RID(),
 			"get_history_rid: the handle does not name a history resource.");
+	ERR_FAIL_NULL_V_MSG(record->history_owner, RID(),
+			vformat("get_history_rid(%s): the history has no owner.", record->name));
 
-	const uint32_t *storage_index = history_by_name.getptr(record->name);
-	ERR_FAIL_NULL_V(storage_index, RID());
-	HistoryStorage &storage = histories.write[*storage_index];
-	ERR_FAIL_COND_V(storage.buffer_count == 0, RID());
-
-	if (storage.buffers.size() < int(storage.buffer_count)) {
-		RenderingDevice *rd = RD::get_singleton();
-		ERR_FAIL_NULL_V(rd, RID());
-		const Vector3i extent = storage.desc.resolve_size(frame_size);
-		RD::TextureFormat format;
-		format.format = storage.desc.format;
-		format.width = uint32_t(extent.x);
-		format.height = uint32_t(extent.y);
-		format.texture_type = storage.desc.type;
-		format.usage_bits = storage.desc.usage_bits;
-		format.mipmaps = storage.desc.mipmaps;
-		format.array_layers = storage.desc.array_layers;
-		format.depth = storage.desc.type == RD::TEXTURE_TYPE_3D ? uint32_t(extent.z) : MAX(storage.desc.depth, 1u);
-		while (storage.buffers.size() < int(storage.buffer_count)) {
-			storage.buffers.push_back(rd->texture_create(format, RD::TextureView()));
-		}
-	}
-
-	record->history_buffers = storage.buffers;
-	record->history_slot = storage.slot;
-
-	const uint32_t frames_back = MIN(p_frames_back, storage.buffer_count - 1);
-	const uint32_t slot = (storage.slot + storage.buffer_count - frames_back) % storage.buffer_count;
-	return storage.buffers[slot];
+	// The owner decides which buffer a frame number means; the graph only names it and
+	// hands over the size it resolved for this call.
+	const uint32_t frames_back = MIN(p_frames_back, record->history_buffer_count - 1);
+	const Vector3i size = record->texture.resolve_size(frame_size);
+	return record->history_owner->get_buffer(record->name, record->texture, size,
+			record->history_buffer_count, frames_back);
 }
 
 Vector3i FrameGraph::get_texture_size(ResourceHandle p_handle) const {

@@ -1,5 +1,5 @@
 /**************************************************************************/
-/*  history_resource.cpp                                                      */
+/*  history_resource.cpp                                                  */
 /**************************************************************************/
 /*                         This file is part of:                          */
 /*                             GODOT ENGINE                               */
@@ -28,11 +28,102 @@
 /* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
 /**************************************************************************/
 
+#include "frame/history_resource.h"
 
-// Filled by task 2.4 of the frame architecture change.
-// See docs/frame_architecture_execution.md for the agreement it follows.
+HistoryResource::~HistoryResource() {
+	release();
+}
 
-namespace {
-// Keeps the module archive free of LNK4221 while this file is empty.
-constexpr int kUnimplementedTranslationUnit = 0;
-} // namespace
+void HistoryResource::_release_entry(Entry &r_entry) {
+	RenderingDevice *rd = RD::get_singleton();
+	for (uint32_t index = 0; index < r_entry.buffers.size(); index++) {
+		if (rd && r_entry.buffers[index].is_valid()) {
+			rd->free_rid(r_entry.buffers[index]);
+		}
+	}
+	r_entry.buffers.clear();
+}
+
+RID HistoryResource::_create_buffer(const TextureDesc &p_desc, const Vector3i &p_size) {
+	RenderingDevice *rd = RD::get_singleton();
+	ERR_FAIL_NULL_V(rd, RID());
+
+	RD::TextureFormat format;
+	format.format = p_desc.format;
+	format.width = uint32_t(p_size.x);
+	format.height = uint32_t(p_size.y);
+	format.texture_type = p_desc.type;
+	format.usage_bits = p_desc.usage_bits;
+	format.mipmaps = p_desc.mipmaps;
+	format.array_layers = p_desc.array_layers;
+	format.depth = p_desc.type == RD::TEXTURE_TYPE_3D ? uint32_t(p_size.z) : MAX(p_desc.depth, 1u);
+	return rd->texture_create(format, RD::TextureView());
+}
+
+RID HistoryResource::get_buffer(const String &p_name, const TextureDesc &p_desc, const Vector3i &p_size,
+		uint32_t p_buffer_count, uint32_t p_frames_back) {
+	const uint32_t count = MAX(p_buffer_count, 1u);
+	Entry *entry = entries.getptr(p_name);
+	if (!entry) {
+		entries.insert(p_name, Entry());
+		entry = entries.getptr(p_name);
+	}
+
+	// A history that changed its size or its buffer count is rebuilt as a whole, so a
+	// resize never leaves a buffer of the old size in the ring.
+	if (entry->buffer_count != count || entry->size != p_size) {
+		_release_entry(*entry);
+		entry->desc = p_desc;
+		entry->size = p_size;
+		entry->buffer_count = count;
+		entry->slot = 0;
+	}
+
+	while (entry->buffers.size() < int(count)) {
+		const RID buffer = _create_buffer(p_desc, p_size);
+		if (!buffer.is_valid()) {
+			return RID();
+		}
+		entry->buffers.push_back(buffer);
+	}
+
+	const uint32_t frames_back = MIN(p_frames_back, count - 1);
+	const uint32_t index = (entry->slot + count - frames_back) % count;
+	return entry->buffers[index];
+}
+
+void HistoryResource::recreate() {
+	for (const KeyValue<String, Entry> &pair : entries) {
+		Entry &entry = entries[pair.key];
+		_release_entry(entry);
+		entry.buffer_count = 0;
+		entry.slot = 0;
+		entry.size = Vector3i();
+	}
+}
+
+void HistoryResource::rotate() {
+	for (const KeyValue<String, Entry> &pair : entries) {
+		Entry &entry = entries[pair.key];
+		if (entry.buffer_count == 0) {
+			continue;
+		}
+		entry.slot = (entry.slot + 1) % entry.buffer_count;
+	}
+}
+
+void HistoryResource::release() {
+	for (const KeyValue<String, Entry> &pair : entries) {
+		_release_entry(entries[pair.key]);
+	}
+	entries.clear();
+}
+
+uint32_t HistoryResource::get_buffer_count(const String &p_name) const {
+	const Entry *entry = entries.getptr(p_name);
+	return entry ? entry->buffer_count : 0;
+}
+
+bool HistoryResource::has(const String &p_name) const {
+	return entries.has(p_name);
+}

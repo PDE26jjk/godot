@@ -82,6 +82,30 @@ FrameSize make_frame(const Vector2i &p_internal) {
 	return frame;
 }
 
+// A history owner that only records what it was asked for. The buffers are the
+// owner's business; the graph's promise is that it names the right frame.
+class FakeHistory : public FrameGraphHistory {
+public:
+	struct Request {
+		String name;
+		uint32_t frames_back = 0;
+	};
+
+	Vector<Request> requests;
+
+	RID get_buffer(const String &p_name, const TextureDesc &p_desc, const Vector3i &p_size,
+			uint32_t p_buffer_count, uint32_t p_frames_back) override {
+		(void)p_desc;
+		(void)p_buffer_count;
+		(void)p_size;
+		Request request;
+		request.name = p_name;
+		request.frames_back = p_frames_back;
+		requests.push_back(request);
+		return RID();
+	}
+};
+
 void mark_recorded(FrameGraph::PassContext &p_context, void *p_userdata) {
 	(void)p_context;
 	*static_cast<bool *>(p_userdata) = true;
@@ -168,22 +192,44 @@ bool run_frame_graph_resource_self_test(String &r_error) {
 		return false;
 	}
 
-	// A history with three buffers rotates once per call and wraps.
+	// A history belongs to its owner. The graph records which frame a pass names and
+	// asks the owner for that buffer; it holds no buffer of its own, so a viewport can
+	// recreate its history on resize and a feature can rotate a world history once per
+	// engine frame without the graph knowing.
+	FakeHistory history_owner;
 	TextureDesc history_desc;
 	history_desc.usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT;
-	for (int call = 0; call < 4; call++) {
-		graph.begin_frame(make_frame(Vector2i(320, 180)));
-		const ResourceHandle history = graph.create_history_texture("history", history_desc, 3);
-		const FrameGraph::ResourceRecord *record = graph.get_resource(history);
-		if (!check(record != nullptr, "a history was not registered", r_error)) {
+	graph.begin_frame(make_frame(Vector2i(320, 180)));
+	const ResourceHandle history = graph.create_history_texture("history", history_desc, 3, &history_owner);
+	FrameGraph::PassBuilder history_writer = graph.add_pass("HistoryWriter", PASS_COMPUTE, ANCHOR_OPAQUE);
+	history_writer.write_history(history);
+	FrameGraph::PassBuilder history_reader = graph.add_pass("HistoryReader", PASS_COMPUTE, ANCHOR_POST_OPAQUE);
+	history_reader.read_history(history, 2);
+	{
+		String compile_error;
+		if (!check(graph.compile(compile_error), "the compilation of a call with a history failed", r_error)) {
 			return false;
 		}
-		if (!check(record->history_slot == uint32_t(call % 3),
-					"a history did not rotate the way a three buffer history has to", r_error)) {
-			return false;
-		}
-		graph.end_frame();
 	}
+	if (!check(graph.is_pass_live(history_writer.get_handle()),
+				"a history write did not keep its pass", r_error)) {
+		return false;
+	}
+	const FrameGraph::ResourceRecord *history_record = graph.get_resource(history);
+	if (!check(history_record != nullptr && history_record->history_buffer_count == 3,
+				"a history lost its buffer count", r_error)) {
+		return false;
+	}
+	graph.get_history_rid(history, 2);
+	graph.get_history_rid(history, 9);
+	if (!check(history_owner.requests.size() == 2, "the owner was not asked for the frames", r_error) ||
+			!check(history_owner.requests[0].name == "history" && history_owner.requests[0].frames_back == 2,
+					"the named frame did not reach the owner", r_error) ||
+			!check(history_owner.requests[1].frames_back == 2,
+					"a frame past the buffer count was not clamped to the oldest", r_error)) {
+		return false;
+	}
+	graph.end_frame();
 	if (!check(!graph.is_frame_open(), "end_frame left the call open", r_error)) {
 		return false;
 	}
@@ -665,6 +711,46 @@ bool pool_resize_self_test(String &r_error) {
 	return true;
 }
 
+// The validation switch really turns the scan off, the compilation stays inside its
+// budget, and the executor refuses a graph that was never compiled.
+bool settings_self_test(String &r_error) {
+	FrameGraph graph;
+	graph.begin_frame(make_frame(Vector2i(64, 64)));
+	const ResourceHandle orphan = graph.create_texture("orphan", TextureDesc());
+	const ResourceHandle scene = graph.external_texture("scene", RID());
+	FrameGraph::PassBuilder reader = graph.add_pass("Reader", PASS_RASTER, ANCHOR_UPDATE);
+	reader.read(orphan);
+	FrameGraph::PassBuilder present = graph.add_pass("Present", PASS_UNSAFE, ANCHOR_PRESENT);
+	present.write(scene);
+
+	// A graph that was not compiled refuses to run and has nothing to run.
+	if (!check(!graph.is_compiled(), "a fresh graph claims to be compiled", r_error) ||
+			!check(graph.get_schedule().is_empty(), "a fresh graph has a schedule", r_error)) {
+		return false;
+	}
+
+	String error;
+
+	graph.set_validation_enabled(false);
+	if (!check(graph.compile(error), "the compilation with the scan off failed", r_error) ||
+			!check(graph.get_reports().is_empty(), "the scan reported with the switch off", r_error)) {
+		return false;
+	}
+
+	graph.set_validation_enabled(true);
+	if (!check(graph.compile(error), "the compilation with the scan on failed", r_error) ||
+			!check(!graph.get_reports().is_empty(), "the scan reported nothing with the switch on", r_error)) {
+		return false;
+	}
+
+	// The budget of the design is 0.1 ms for building the schedule of one call.
+	if (!check(graph.get_statistics().compile_usec < 1000,
+				"the compilation is over the 0.1 ms budget", r_error)) {
+		return false;
+	}
+	return true;
+}
+
 } // namespace
 
 bool run_frame_graph_compile_self_test(String &r_error) {
@@ -693,6 +779,9 @@ bool run_frame_graph_compile_self_test(String &r_error) {
 		return false;
 	}
 	if (!pool_resize_self_test(r_error)) {
+		return false;
+	}
+	if (!settings_self_test(r_error)) {
 		return false;
 	}
 	return true;

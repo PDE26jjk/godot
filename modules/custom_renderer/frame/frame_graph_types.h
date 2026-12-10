@@ -33,6 +33,7 @@
 
 #include "core/math/vector2i.h"
 #include "core/math/vector3i.h"
+#include "core/string/ustring.h"
 #include "core/templates/rid.h"
 #include "servers/rendering/rendering_device.h"
 
@@ -184,6 +185,23 @@ struct BufferDesc {
 // because a bottom level one needs its geometry and a top level one needs its
 // instances. It enters the graph as an external resource only; what a traced
 // pass adds is the instance mask and the ray flags it declares.
+
+// What holds the buffers of a history. The graph does not own them: the lifetime
+// table of the design gives the viewport history to the render buffer custom data,
+// which recreates it on resize, and the world history to the feature that owns the
+// effect, which rotates it once per engine frame. The graph only names the frame
+// it wants and the owner resolves it.
+class FrameGraphHistory {
+public:
+	virtual ~FrameGraphHistory() = default;
+
+	// The buffer of `p_frames_back` frames ago; zero is the frame the call writes.
+	// A call that names more frames than the history holds gets the oldest one. The
+	// size is already resolved against the call, because the owner is the one that
+	// creates the texture and it must not resolve a description of an earlier call.
+	virtual RID get_buffer(const String &p_name, const TextureDesc &p_desc,
+			const Vector3i &p_size, uint32_t p_buffer_count, uint32_t p_frames_back) = 0;
+};
 
 // A CPU-side list. The surface pass writes one and the passes that draw from it
 // read it, so the graph has to know who produces and who consumes it even though

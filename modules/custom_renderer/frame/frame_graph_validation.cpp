@@ -69,6 +69,11 @@ bool FrameGraph::_validate_static() {
 				if (!(access.resource == handle)) {
 					continue;
 				}
+				if (access.history) {
+					// A history read names a past frame, so it is not ordered against the
+					// write this call makes.
+					break;
+				}
 				if (first_writer < 0) {
 					// An external resource needs no writer in this frame, and an optional
 					// read binds a neutral default when no producer exists, so neither is

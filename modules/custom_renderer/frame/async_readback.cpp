@@ -1,5 +1,5 @@
 /**************************************************************************/
-/*  async_readback.cpp                                                        */
+/*  async_readback.cpp                                                    */
 /**************************************************************************/
 /*                         This file is part of:                          */
 /*                             GODOT ENGINE                               */
@@ -28,11 +28,46 @@
 /* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
 /**************************************************************************/
 
+#include "frame/async_readback.h"
 
-// Filled by task 2.4 of the frame architecture change.
-// See docs/frame_architecture_execution.md for the agreement it follows.
+#include "core/object/callable_mp.h"
 
-namespace {
-// Keeps the module archive free of LNK4221 while this file is empty.
-constexpr int kUnimplementedTranslationUnit = 0;
-} // namespace
+bool AsyncReadback::request(RID p_texture, uint32_t p_layer, Callback p_callback, void *p_userdata) {
+	RenderingDevice *rd = RD::get_singleton();
+	ERR_FAIL_NULL_V(rd, false);
+	ERR_FAIL_COND_V_MSG(pending.is_valid(), false,
+			"AsyncReadback: a request is already in flight.");
+	ERR_FAIL_COND_V(!p_texture.is_valid(), false);
+	ERR_FAIL_NULL_V(p_callback, false);
+
+	const Error error = rd->texture_get_data_async(
+			p_texture, p_layer, callable_mp(this, &AsyncReadback::_on_complete));
+	if (error != OK) {
+		return false;
+	}
+	pending = p_texture;
+	callback = p_callback;
+	userdata = p_userdata;
+	return true;
+}
+
+void AsyncReadback::cancel() {
+	callback = nullptr;
+	userdata = nullptr;
+}
+
+void AsyncReadback::_on_complete(const Variant &p_result) {
+	pending = RID();
+	Callback fn = callback;
+	void *data = userdata;
+	callback = nullptr;
+	userdata = nullptr;
+	if (!fn) {
+		return;
+	}
+	const Vector<uint8_t> empty;
+	const Vector<uint8_t> &pixels = p_result.get_type() == Variant::PACKED_BYTE_ARRAY
+			? static_cast<const Vector<uint8_t> &>(p_result)
+			: empty;
+	fn(pixels, data);
+}

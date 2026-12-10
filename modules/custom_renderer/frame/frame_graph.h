@@ -64,10 +64,9 @@ public:
 		RID resolved_rid;
 		uint32_t generation = 0;
 
-		// History only: how many frames it keeps and which one this frame writes.
+		// History only: how many frames it holds and who holds them.
 		uint32_t history_buffer_count = 0;
-		uint32_t history_slot = 0;
-		Vector<RID> history_buffers;
+		FrameGraphHistory *history_owner = nullptr;
 
 		bool exported = false;
 
@@ -88,17 +87,23 @@ public:
 		uint32_t externals = 0;
 		uint32_t histories = 0;
 
-		// Filled by compile().
+		// Filled by compile() and execute().
 		uint32_t passes = 0;
 		uint32_t removed_passes = 0;
+		uint32_t executed_passes = 0;
+		// The cost of building the schedule, against the 0.1 ms budget.
+		uint64_t compile_usec = 0;
 
 		uint64_t transient_texture_bytes = 0;
 	};
 
-	// What a pass declared about one resource.
+	// What a pass declared about one resource. A history access also names the frame:
+	// zero is the frame the call writes, one the frame before it.
 	struct PassAccess {
 		ResourceHandle resource;
 		bool optional = false;
+		bool history = false;
+		uint32_t frames_back = 0;
 	};
 
 	// What the callback of a pass receives. It hands out the resources the pass
@@ -112,7 +117,14 @@ public:
 		StageAnchor anchor = ANCHOR_UPDATE;
 		FrameSize frame;
 
+		// The list the pass records into. A raster pass gets a draw list, a compute or
+		// copy pass a compute list, and an unsafe pass gets none because it opens its
+		// own, which is what the engine post process needs.
+		RD::DrawListID draw_list = 0;
+		RD::ComputeListID compute_list = 0;
+
 		RID texture(ResourceHandle p_handle) const;
+		RID history(ResourceHandle p_handle, uint32_t p_frames_back) const;
 		RID buffer(ResourceHandle p_handle) const;
 		RID acceleration_structure(ResourceHandle p_handle) const;
 		void *list(ResourceHandle p_handle) const;
@@ -157,6 +169,11 @@ public:
 		void read(ResourceHandle p_resource);
 		void read_optional(ResourceHandle p_resource);
 		void write(ResourceHandle p_resource);
+		// A history read names how many frames back it looks; a history write names the
+		// frame this call produces. Both are ordinary accesses for the order and the
+		// removal, and the owner resolves the buffer.
+		void read_history(ResourceHandle p_resource, uint32_t p_frames_back);
+		void write_history(ResourceHandle p_resource);
 		void depends_on(PassHandle p_pass);
 		void record(PassRecordFunction p_callback, void *p_userdata = nullptr);
 		// A statement about this pass, not about a resource: it runs even when
@@ -180,6 +197,17 @@ public:
 
 	const FrameSize &get_frame_size() const { return frame_size; }
 	bool is_frame_open() const { return frame_open; }
+
+	// The target the raster passes open their list on. The graph does not own it and
+	// does not decide how it is cleared beyond what the caller states.
+	void set_render_target(RID p_framebuffer,
+			RD::DrawFlags p_flags = RD::DRAW_DEFAULT_ALL,
+			const Vector<Color> &p_clear_colors = Vector<Color>());
+
+	// Runs the schedule. Each pass gets a marker, its own list, its callback and a
+	// closed list; an unsafe pass gets no list at all. Returns false when the graph
+	// was not compiled, or when a raster pass has no target.
+	bool execute(String &r_error);
 
 	// One entry of the compiled schedule, in the order the passes run.
 	struct ScheduleEntry {
@@ -216,6 +244,8 @@ public:
 	// form a cycle inside one, and then no schedule is built.
 	bool compile(String &r_error);
 
+	bool is_compiled() const { return compiled; }
+
 	const Vector<ScheduleEntry> &get_schedule() const { return schedule; }
 	const Vector<PassHandle> &get_pass_order() const { return pass_order; }
 	const Vector<RemovedPass> &get_removed_passes() const { return removed_passes; }
@@ -237,9 +267,11 @@ public:
 	ResourceHandle external_buffer(const String &p_name, RID p_buffer);
 	ResourceHandle external_acceleration_structure(const String &p_name, RID p_structure);
 
-	// A resource that keeps its content across frames. `p_buffer_count` is the
-	// number of frames it holds, so two is previous and current.
-	ResourceHandle create_history_texture(const String &p_name, const TextureDesc &p_desc, uint32_t p_buffer_count);
+	// A resource that keeps its content across frames. `p_buffer_count` is the number
+	// of frames it holds, so two is previous and current. The buffers belong to
+	// `p_owner`; the graph records who reads which frame and owns nothing.
+	ResourceHandle create_history_texture(const String &p_name, const TextureDesc &p_desc,
+			uint32_t p_buffer_count, FrameGraphHistory *p_owner);
 
 	// Resolution. The RID of a transient is created on the first call and stays
 	// the same for the rest of the call.
@@ -283,20 +315,13 @@ public:
 	void skip_pass(const String &p_name, StageAnchor p_anchor, const String &p_reason);
 
 private:
-	// The buffers of a history outlive the call, so they are kept beside the
-	// per-call records and found again by name when a feature asks for the same
-	// history in the next frame.
-	struct HistoryStorage {
-		String name;
-		TextureDesc desc;
-		uint32_t buffer_count = 0;
-		Vector<RID> buffers;
-		uint32_t slot = 0;
-		bool touched = false;
-	};
-
 	FrameSize frame_size;
 	bool frame_open = false;
+
+	RID render_target;
+	RD::DrawFlags render_flags = RD::DRAW_DEFAULT_ALL;
+	Vector<Color> render_clear_colors;
+
 
 	// A pooled resource: one description, one RID that is created on demand, and
 	// the generation it currently serves. A record that points here must not keep
@@ -341,15 +366,12 @@ private:
 	Vector<ValidationReport> reports;
 	bool compiled = false;
 	bool validation_enabled = true;
-	Vector<HistoryStorage> histories;
-	HashMap<String, uint32_t> history_by_name;
 	Statistics statistics;
 
 	ResourceHandle _add_resource(const String &p_name, ResourceKind p_kind);
 	bool _resolve_texture(ResourceRecord &r_record);
 	bool _resolve_buffer(ResourceRecord &r_record);
 	void _release_resolved(ResourceRecord &r_record);
-	void _release_history(HistoryStorage &r_storage);
 
 	ResourceRecord *_get_record(ResourceHandle p_handle, ResourceKind p_kind, const char *p_where);
 	PassRecord *_get_pass(PassHandle p_handle, const char *p_where);
