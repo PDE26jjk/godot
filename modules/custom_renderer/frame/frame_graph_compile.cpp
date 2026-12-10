@@ -93,7 +93,7 @@ void collect_cycle(const Vector<FrameGraph::PassRecord> &p_passes,
 } // namespace
 
 bool FrameGraph::_pass_reads(uint32_t p_pass, ResourceHandle p_resource) const {
-	if (size_t(p_pass) >= passes.size()) {
+	if (int(p_pass) >= passes.size()) {
 		return false;
 	}
 	for (const PassAccess &access : passes[p_pass].reads) {
@@ -105,7 +105,7 @@ bool FrameGraph::_pass_reads(uint32_t p_pass, ResourceHandle p_resource) const {
 }
 
 bool FrameGraph::_pass_writes(uint32_t p_pass, ResourceHandle p_resource) const {
-	if (size_t(p_pass) >= passes.size()) {
+	if (int(p_pass) >= passes.size()) {
 		return false;
 	}
 	for (const PassAccess &access : passes[p_pass].writes) {
@@ -131,7 +131,7 @@ bool FrameGraph::_validate_edges(String &r_error) const {
 	for (uint32_t index = 0; index < passes.size(); index++) {
 		const PassRecord &pass = passes[index];
 		for (const PassHandle &dependency : pass.dependencies) {
-			if (!dependency.is_valid() || size_t(dependency.index) >= passes.size()) {
+			if (!dependency.is_valid() || int(dependency.index) >= passes.size()) {
 				r_error = vformat("pass %s names a dependency that does not exist", pass.name);
 				return false;
 			}

@@ -255,6 +255,14 @@ public:
 	void set_validation_enabled(bool p_enabled) { validation_enabled = p_enabled; }
 	bool is_validation_enabled() const { return validation_enabled; }
 
+	// The report of one call: the schedule in order, the passes that were removed
+	// with their reason, the lifetime of every resource, the pooled slot of each
+	// transient with its generation, the reports of the scan and the statistics. The
+	// text form is for a log, the JSON form is for a tool; both carry the reasons a
+	// frame draws nothing, because that is the question a dump answers.
+	String get_dump_text() const;
+	String get_dump_json() const;
+
 	// Transient resources. The description is kept as written; the size is
 	// resolved against the frame when the resource is resolved.
 	ResourceHandle create_texture(const String &p_name, const TextureDesc &p_desc);
@@ -391,6 +399,8 @@ private:
 	const ResourceRecord *_get_record(ResourceHandle p_handle, ResourceKind p_kind, const char *p_where) const;
 
 	void _refresh_statistics();
+	// The reasons the scheduled passes cannot put anything on the screen.
+	Vector<String> _collect_black_frame_reasons() const;
 };
 
 // Exercises the resource model of the graph without a rendering device: the four
@@ -403,5 +413,9 @@ bool run_frame_graph_resource_self_test(String &r_error);
 // of what reaches no sink, the reports of the validation scan and the assignment
 // of the pooled resources. Also started by CUSTOM_RENDERER_GRAPH_SELFTEST=1.
 bool run_frame_graph_compile_self_test(String &r_error);
+
+// Builds a small call, compiles it, dumps it in both forms and checks the dump
+// against what the call is. Also started by CUSTOM_RENDERER_GRAPH_SELFTEST=1.
+bool run_frame_graph_dump_self_test(String &r_error);
 
 #endif // FRAME_GRAPH_H

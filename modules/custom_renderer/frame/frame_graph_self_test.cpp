@@ -753,6 +753,119 @@ bool settings_self_test(String &r_error) {
 
 } // namespace
 
+namespace {
+
+// The dump has to say what the call is, in a form a log and a tool can both use,
+// and it has to answer the question a dump is opened for: why is the frame empty.
+bool dump_self_test(String &r_error) {
+	FrameGraph graph;
+	graph.begin_frame(make_frame(Vector2i(320, 180)));
+	const ResourceHandle color = graph.create_texture("color", TextureDesc());
+	const ResourceHandle unused = graph.create_texture("unused", TextureDesc());
+	const ResourceHandle scene = graph.external_texture("scene_color", RID());
+	graph.export_resource(scene);
+
+	FrameGraph::PassBuilder opaque = graph.add_pass("Opaque", PASS_RASTER, ANCHOR_OPAQUE);
+	opaque.write(color);
+	FrameGraph::PassBuilder lighting = graph.add_pass("Lighting", PASS_COMPUTE, ANCHOR_LIGHTING);
+	lighting.read(color);
+	lighting.write(scene);
+	FrameGraph::PassBuilder unused_producer = graph.add_pass("Unused", PASS_COMPUTE, ANCHOR_UPDATE);
+	unused_producer.write(unused);
+	FrameGraph::PassBuilder present = graph.add_pass("Present", PASS_UNSAFE, ANCHOR_PRESENT);
+
+	String error;
+	if (!check(graph.compile(error), "the compilation of the dumped call failed", r_error)) {
+		return false;
+	}
+
+	const String text = graph.get_dump_text();
+	const String json = graph.get_dump_json();
+
+	if (!check(text.contains("frame 320x180"), "the dump lost the frame size", r_error) ||
+			!check(text.contains("passes 3 scheduled, 1 removed"), "the dump lost the counts", r_error) ||
+			!check(text.contains("schedule  0 Lighting") == false, "the order in the dump is not the schedule", r_error) ||
+			!check(text.contains("Opaque"), "the dump lost a pass", r_error) ||
+			!check(text.contains("removed Unused: nothing reads what it writes"),
+					"the dump lost the reason a pass was removed", r_error) ||
+			!check(text.contains("scene_color") && text.contains("exported"),
+					"the dump lost the exported resource", r_error) ||
+			!check(text.contains("black ") == false, "the dump reports a black frame that is not one", r_error)) {
+		return false;
+	}
+	// `color` is written at order 0 and read at order 1, so its lifetime is 0..1.
+	if (!check(text.contains("use 0..1"), "the dump lost a lifetime", r_error)) {
+		return false;
+	}
+
+	if (!check(json.begins_with("{\n"), "the json does not open as an object", r_error) ||
+			!check(json.ends_with("}\n"), "the json does not close", r_error) ||
+			!check(json.contains("\"scheduled\": 3"), "the json lost the schedule count", r_error) ||
+			!check(json.contains("\"name\": \"Opaque\""), "the json lost a pass", r_error) ||
+			!check(json.contains("\"anchor\": \"POST_OPAQUE\"") == false,
+					"the json reports a pass at an anchor it is not at", r_error) ||
+			!check(json.contains("\"black_frame\": []"), "the json reports a black frame that is not one", r_error)) {
+		return false;
+	}
+	// Every brace the json opens, it closes.
+	int depth = 0;
+	for (int index = 0; index < json.length(); index++) {
+		const char32_t character = json[index];
+		depth += character == '{' ? 1 : 0;
+		depth -= character == '}' ? 1 : 0;
+		if (depth < 0) {
+			break;
+		}
+	}
+	if (!check(depth == 0, "the json braces are not balanced", r_error)) {
+		return false;
+	}
+
+	// A call whose only pass writes something nobody reads has nothing to draw, and
+	// the dump has to say why.
+	FrameGraph empty;
+	empty.begin_frame(make_frame(Vector2i(64, 64)));
+	const ResourceHandle lonely = empty.create_texture("lonely", TextureDesc());
+	FrameGraph::PassBuilder lonely_pass = empty.add_pass("Lonely", PASS_COMPUTE, ANCHOR_UPDATE);
+	lonely_pass.write(lonely);
+	String empty_error;
+	if (!check(empty.compile(empty_error), "the compilation of the empty call failed", r_error)) {
+		return false;
+	}
+	const String empty_text = empty.get_dump_text();
+	const String empty_json = empty.get_dump_json();
+	if (!check(empty_text.contains("black the call has no pass in its schedule"),
+				"the dump of an empty call does not say why", r_error) ||
+			!check(empty_text.contains("black no scheduled pass writes an exported resource") == false,
+					"the dump of an empty call reports two reasons where one applies", r_error) ||
+			!check(empty_json.contains("\"black_frame\": [\"the call has no pass in its schedule\"]"),
+					"the json of an empty call does not say why", r_error)) {
+		return false;
+	}
+
+	// A call that draws nothing and reaches no target has its own reason.
+	FrameGraph unwritten;
+	unwritten.begin_frame(make_frame(Vector2i(64, 64)));
+	const ResourceHandle kept = unwritten.create_texture("kept", TextureDesc());
+	FrameGraph::PassBuilder kept_pass = unwritten.add_pass("Kept", PASS_COMPUTE, ANCHOR_UPDATE);
+	kept_pass.write(kept);
+	kept_pass.keep();
+	String unwritten_error;
+	if (!check(unwritten.compile(unwritten_error), "the compilation of the kept call failed", r_error)) {
+		return false;
+	}
+	const String unwritten_text = unwritten.get_dump_text();
+	if (!check(unwritten_text.contains("black no scheduled pass writes an exported resource"),
+				"the dump does not report that nothing reaches a target", r_error) ||
+			!check(unwritten_text.contains("Kept") && unwritten_text.contains("kept"),
+					"the dump lost the pass that asked to be kept", r_error)) {
+		return false;
+	}
+	return true;
+}
+
+} // namespace
+
 bool run_frame_graph_compile_self_test(String &r_error) {
 	if (!cull_self_test(r_error)) {
 		return false;
@@ -785,4 +898,8 @@ bool run_frame_graph_compile_self_test(String &r_error) {
 		return false;
 	}
 	return true;
+}
+
+bool run_frame_graph_dump_self_test(String &r_error) {
+	return dump_self_test(r_error);
 }

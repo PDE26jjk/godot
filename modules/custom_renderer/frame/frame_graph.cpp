@@ -251,14 +251,14 @@ FrameGraph::PassBuilder FrameGraph::add_pass(const String &p_name, PassKind p_ki
 FrameGraph::PassRecord *FrameGraph::_get_pass(PassHandle p_handle, const char *p_where) {
 	ERR_FAIL_COND_V_MSG(!p_handle.is_valid(), nullptr,
 			vformat("%s: an invalid pass handle was used.", p_where));
-	ERR_FAIL_COND_V_MSG(size_t(p_handle.index) >= passes.size(), nullptr,
+	ERR_FAIL_COND_V_MSG(int(p_handle.index) >= passes.size(), nullptr,
 			vformat("%s: pass %d is past the %d passes of this call.", p_where,
 					int(p_handle.index), int(passes.size())));
 	return &passes.write[p_handle.index];
 }
 
 const FrameGraph::PassRecord *FrameGraph::get_pass(PassHandle p_handle) const {
-	if (!p_handle.is_valid() || size_t(p_handle.index) >= passes.size()) {
+	if (!p_handle.is_valid() || int(p_handle.index) >= passes.size()) {
 		return nullptr;
 	}
 	return &passes[p_handle.index];
@@ -521,7 +521,7 @@ FrameGraph::ResourceRecord *FrameGraph::_get_record(ResourceHandle p_handle, Res
 	ERR_FAIL_COND_V_MSG(p_handle.kind != uint32_t(p_kind), nullptr,
 			vformat("%s: handle %d names kind %d, not %d.", p_where,
 					int(p_handle.index), int(p_handle.kind), int(p_kind)));
-	ERR_FAIL_COND_V_MSG(size_t(p_handle.index) >= resources.size(), nullptr,
+	ERR_FAIL_COND_V_MSG(int(p_handle.index) >= resources.size(), nullptr,
 			vformat("%s: handle %d is past the %d resources of this call.", p_where,
 					int(p_handle.index), int(resources.size())));
 	return &resources.write[p_handle.index];
@@ -529,7 +529,7 @@ FrameGraph::ResourceRecord *FrameGraph::_get_record(ResourceHandle p_handle, Res
 
 const FrameGraph::ResourceRecord *FrameGraph::_get_record(ResourceHandle p_handle, ResourceKind p_kind, const char *p_where) const {
 	if (!p_handle.is_valid() || p_handle.kind != uint32_t(p_kind) ||
-			size_t(p_handle.index) >= resources.size()) {
+			int(p_handle.index) >= resources.size()) {
 		return nullptr;
 	}
 	return &resources[p_handle.index];
@@ -604,7 +604,7 @@ uint32_t FrameGraph::get_buffer_size(ResourceHandle p_handle) const {
 
 void *FrameGraph::get_list_data(ResourceHandle p_handle) const {
 	if (!p_handle.is_valid() || p_handle.kind != uint32_t(RESOURCE_LIST) ||
-			size_t(p_handle.index) >= list_storage.size()) {
+			int(p_handle.index) >= list_storage.size()) {
 		return nullptr;
 	}
 	return const_cast<uint8_t *>(list_storage[p_handle.index].ptr());
@@ -617,7 +617,7 @@ uint32_t FrameGraph::get_list_capacity(ResourceHandle p_handle) const {
 }
 
 Vector3i FrameGraph::get_pool_resolved_size(ResourceHandle p_handle) const {
-	if (!p_handle.is_valid() || size_t(p_handle.index) >= resources.size()) {
+	if (!p_handle.is_valid() || int(p_handle.index) >= resources.size()) {
 		return Vector3i();
 	}
 	const uint32_t pool_index = resources[p_handle.index].pool_index;
@@ -628,21 +628,21 @@ Vector3i FrameGraph::get_pool_resolved_size(ResourceHandle p_handle) const {
 }
 
 uint32_t FrameGraph::get_generation(ResourceHandle p_handle) const {
-	if (!p_handle.is_valid() || size_t(p_handle.index) >= resources.size()) {
+	if (!p_handle.is_valid() || int(p_handle.index) >= resources.size()) {
 		return 0;
 	}
 	return resources[p_handle.index].generation;
 }
 
 const FrameGraph::ResourceRecord *FrameGraph::get_resource(ResourceHandle p_handle) const {
-	if (!p_handle.is_valid() || size_t(p_handle.index) >= resources.size()) {
+	if (!p_handle.is_valid() || int(p_handle.index) >= resources.size()) {
 		return nullptr;
 	}
 	return &resources[p_handle.index];
 }
 
 void FrameGraph::export_resource(ResourceHandle p_handle) {
-	if (!p_handle.is_valid() || size_t(p_handle.index) >= resources.size()) {
+	if (!p_handle.is_valid() || int(p_handle.index) >= resources.size()) {
 		ERR_FAIL_MSG("export_resource: an invalid resource handle was used.");
 	}
 	resources.write[p_handle.index].exported = true;

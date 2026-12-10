@@ -697,6 +697,50 @@ The self-test entry point sits in `register_types.cpp` behind
 `CUSTOM_RENDERER_GRAPH_SELFTEST`, the same shape the module already uses for the
 indirect count check. Task 2.7 replaces it with the structural self-test.
 
+### 7.11 Tasks 2.6 and 2.7, the dump and its check
+
+`get_dump_text()` and `get_dump_json()` report the same call in two forms: the
+frame and target size, the counts, every resource with its kind, lifetime, size,
+lifetime range, pooled slot and generation, the schedule in order with the kind and
+the anchor of each pass, the removed passes with their reason, the reports of the
+scan and the statistics. An external resource says `host` instead of a size,
+because the graph never learned one and must not invent it.
+
+A real dump of a three pass call:
+
+```
+frame 320x180 target 320x180 views 1
+passes 3 scheduled, 1 removed, 0 executed
+resources 3 texture, 0 buffer, 0 acceleration, 0 list; 2 transient, 1 external, 0 history
+resource color                    texture      transient 320x180x1 pool 0 generation 1 use 0..1
+resource unused                   texture      transient 320x180x1
+resource scene_color              texture      external  host use 1..1 exported
+schedule  0 Opaque               raster   OPAQUE             reads 0 writes 1
+schedule  1 Lighting             compute  LIGHTING           reads 1 writes 1
+schedule  2 Present              unsafe   PRESENT            reads 0 writes 0
+removed Unused: nothing reads what it writes
+statistics transient 921600 bytes, compile 7 usec
+```
+
+The dump also answers the question it is opened for: why does the frame draw
+nothing. `_collect_black_frame_reasons()` names the two cases the graph can see —
+no call open or no pass in the schedule, and a schedule where nothing writes an
+exported resource and no `UNSAFE` pass runs. They carry the prefix `black` in the
+text form and fill `black_frame` in the JSON form.
+
+Task 2.7 turns the dump into a check: `dump_self_test` builds a call, compiles it,
+and asserts the dump against what the call is. It checks the counts, the reason of
+the removed pass, the lifetime range of a resource, the exported resource, that a
+frame that does draw reports no black reason, the balance of the JSON braces, and
+the two black frame cases, one of which must report exactly one reason and not
+two. A failing check now crashes a `dev_build` through `CRASH_NOW_MSG` instead of
+printing, so the check cannot pass unnoticed.
+
+What 2.7 does not do yet, and why: running the schedule on a device. The graph is
+not part of the frame yet, so a device-backed execution would need a framebuffer
+and a shader that exist only for the test. That belongs to 6.x, where the passes
+are real; the dump check here is the structural half of the same task.
+
 ### 7.10 Task 2.4 owners, and task 2.5
 
 `HistoryResource` is the concrete owner the graph was missing. It holds one entry
