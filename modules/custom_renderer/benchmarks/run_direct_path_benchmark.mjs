@@ -15,7 +15,7 @@ export const REQUIRED_STAGES = [
   "Upload Batching Data",
   "Upload Camera Data",
   "Prepare Complete",
-  "Record BaseColor Pass",
+  "Record Scene Passes",
   "Post Process + Tonemap",
   "Scene Complete",
 ];

@@ -685,7 +685,7 @@ void CustomSceneRenderer::_render_scene(RenderDataRD *p_render_data, const Color
 				shadow_stats.cpu_usec);
 	}
 
-	CUSTOM_RENDERER_PROFILE_STAGE("Record BaseColor Pass");
+	CUSTOM_RENDERER_PROFILE_STAGE("Record Scene Passes");
 	shading_strategy->render(p_render_data, framebuffer, clear_color);
 	const bool use_msaa = p_render_data->render_buffers->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED;
 	if (use_msaa) {

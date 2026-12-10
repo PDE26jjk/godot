@@ -2853,7 +2853,7 @@ void ClusteredShadingStrategy::render(RenderDataRD *p_render_data, RID p_framebu
 
 	Vector<Color> clear_colors;
 	clear_colors.push_back(p_clear_color);
-	rd->draw_command_begin_label("CR: Base Color And Editor Overlay");
+	rd->draw_command_begin_label("CR: Fallback And Editor Overlay");
 	const RD::DrawListID draw_list = rd->draw_list_begin(p_framebuffer, RD::DRAW_CLEAR_ALL, clear_colors, 0.0f, 0);
 	RendererStatistics::get_singleton().set_draw_list_active(true);
 

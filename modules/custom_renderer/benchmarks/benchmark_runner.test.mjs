@@ -52,7 +52,7 @@ function createRun(cpuMedian, gpuMedian, counters = { visible_surfaces: 1977 }) 
       structural_counters: counters,
       stages: {
         "Scene Setup": { cpu: { median_msec: 1 }, gpu: { median_msec: 0.1 } },
-        "Record BaseColor Pass": { cpu: { median_msec: 5 }, gpu: { median_msec: 4 } },
+        "Record Scene Passes": { cpu: { median_msec: 5 }, gpu: { median_msec: 4 } },
       },
     },
     artifacts: { image: { path: "run.png", hash_md5: "image" } },
@@ -152,11 +152,11 @@ test("markdown summary exposes stability and dominant stages", () => {
       gpu_variation_percent: 2,
     },
     dominant: {
-      cpu: { name: "Record BaseColor Pass", median_msec: 5 },
-      gpu: { name: "Record BaseColor Pass", median_msec: 4 },
+      cpu: { name: "Record Scene Passes", median_msec: 5 },
+      gpu: { name: "Record Scene Passes", median_msec: 4 },
     },
     runs: [createRun(10, 5)],
   });
   assert.match(markdown, /Stability: `stable`/);
-  assert.match(markdown, /Record BaseColor Pass/);
+  assert.match(markdown, /Record Scene Passes/);
 });

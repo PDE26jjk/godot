@@ -77,7 +77,7 @@ const char *const EXPECTED_STAGES[] = {
 	"Build Indirect Groups",
 	"Upload Batching Data",
 	"Prepare Complete",
-	"Record BaseColor Pass",
+	"Record Scene Passes",
 	"Upload Deferred Shadows",
 	"Record Opaque Surface Pass",
 	"Record Deferred Lighting",
