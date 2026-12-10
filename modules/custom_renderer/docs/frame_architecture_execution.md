@@ -109,6 +109,12 @@ Rider's `Before launch -> Build` runs exactly this. With no change it finishes
 in one to two seconds and compiles nothing. `scons` is never run for an
 incremental build.
 
+Editing a `.glsl` takes **two** runs of the wrapper. The first run regenerates
+the `*.glsl.gen.h`, which the SCons daemon does as a deferred step after ninja has
+already decided that the objects are up to date; the second run compiles them.
+The sign that the first run did its job is a second run that lists `Compiling`
+for the files that include the header, and a third run that is idle again.
+
 Set `VSLANG=1033` for the build process when the MSVC output is localized,
 otherwise `Note: including file` lines can be missing from `.ninja_deps` and the
 target reports `#deps 0`.
@@ -312,10 +318,13 @@ The extraction is not a pure move for two helpers:
 - `sample_shadow_pcss`: the deferred version writes the four
   `debug_pcss_*`/`debug_shadow_*` globals and the forward version does not.
 
-The shared include therefore has to select the behaviour per shader, with a
-define that each source sets, and the image comparison of task 1.3 has to pass
-for both paths. `D_GGX`, `V_GGX`, `schlick_fresnel` and `sample_light_shadow` are
-equivalent modulo formatting and can be shared without a define.
+The shared include therefore selects the behaviour per shader with
+`CUSTOM_RENDERER_SHADOW_UV_BOUNDS` and `CUSTOM_RENDERER_SHADOW_DEBUG_STATE`,
+which only the deferred source defines; the forward path keeps the cost it has
+today. `D_GGX`, `V_GGX`, `schlick_fresnel`, `sample_shadow_filtered` and
+`sample_light_shadow` are equivalent and became shared without a define, and
+`sample_omni_shadow` differs only by a hoisted local, so one text serves both.
+Section 7.3 holds the comparison that established this.
 
 The generated headers also remove the reason the long literals are split into
 adjacent `R"glsl(...)"` pieces (`MSVC` has a 64 KiB literal limit), so a source
@@ -557,6 +566,61 @@ Result, from an independent comparison against `git show HEAD:`:
 The pipeline identities still change once, because the build now hashes the
 generated header text rather than the source literal.
 
-The deduplication of the shared helpers into `shaders/include/` follows as 1.4b
-with its own comparison, because `sample_shadow_pcf` and `sample_shadow_pcss` are
-not equivalent today (section 4.2).
+### 7.3 Task 1.4b, shared helpers
+
+`D_GGX`, `V_GGX`, `schlick_fresnel`, `sample_shadow_pcf`, `sample_shadow_pcss`,
+`sample_omni_shadow`, `sample_shadow_filtered` and `sample_light_shadow` now live
+in the three includes. Before merging, every pair was compared after renaming its
+parameters to positions, so formatting and parameter names could not hide a
+difference:
+
+| Helper | Result of the comparison |
+| --- | --- |
+| `D_GGX`, `V_GGX`, `schlick_fresnel` | same logic |
+| `sample_shadow_filtered`, `sample_light_shadow` | same logic |
+| `sample_shadow_pcf` | the deferred copy alone returns 1.0 outside the UV range |
+| `sample_shadow_pcss` | the deferred copy alone writes the four debug globals |
+| `sample_omni_shadow` | the deferred copy hoists one local, same values |
+
+The shared text is the deferred one, and the two differences sit behind
+`CUSTOM_RENDERER_SHADOW_UV_BOUNDS` and `CUSTOM_RENDERER_SHADOW_DEBUG_STATE`,
+which only the deferred source defines. The forward source keeps its behaviour
+and its cost: no extra bounds test, no write to a global that does not exist.
+
+Result: the skinned and the material compatibility fixtures keep their exact PNG
+hash, and the benchmark still reports every deferred stage with
+`structural=true` and the same timing range (CPU 7.47 ms against 7.68 ms before,
+GPU 4.13 ms against 3.95 ms).
+
+### 7.4 Task 1.5, baseline
+
+Image hashes of the cleaned renderer, 1280x720, Vulkan, MSAA off, shadows on:
+
+| Fixture | SHA-256 |
+| --- | --- |
+| `tests/editor_skinned_fixture.tscn` | `dbdf6bc4e7244376203e06df9ee37bd7e2413deb6ebc4beef50cd4ef7e374766` |
+| `tests/forward_material_compatibility_fixture.tscn` | `445a78a665fdc85223f07a16a9ada966f4c9bf8372754cd742d82fa66d903e20` |
+| `tests/transparent_wrapper.tscn` | `0a219633092d54e6d4657a561286affe747774dab7494f8f71f3acb9cd1fb51f` |
+
+Benchmark of the main scene, three runs of 300 warmup and 120 measured frames:
+
+| Run | CPU median | CPU p95 | GPU median | GPU p95 |
+| --- | --- | --- | --- | --- |
+| 1 | 7.543 ms | 8.553 ms | 4.127 ms | 4.194 ms |
+| 2 | 7.508 ms | 9.181 ms | 4.168 ms | 4.266 ms |
+| 3 | 7.506 ms | 9.577 ms | 4.160 ms | 4.259 ms |
+
+The tool reports `status=failed` for this run because
+`structural_counters_identical` is false, and that is not a regression: the same
+scene at the same frame reports a different number of batch-eligible surfaces per
+process. Across the three runs, `batch_eligible_surfaces` and `deferred_surfaces`
+were 7, 4 and 5, `geometry_pool_surfaces` 581, 578 and 579, and the record total
+583, 580 and 581. A handful of surfaces therefore land on the deferred path in
+one process and on the geometry pool in another. Until that acquisition is made
+deterministic, the structural check of task 7.2 has to compare the counters with
+the tolerance the oscillation needs, or the change has to make the conversion
+deterministic first; the two readings cannot both be true today.
+
+Pipeline identities change once here, in 1.4, because the shader text now comes
+from the generated header. 1.4b changes them a second time for the four shaders
+whose text it rewrites.
