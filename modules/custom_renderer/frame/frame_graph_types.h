@@ -1,5 +1,5 @@
 /**************************************************************************/
-/*  frame_graph_types.h                                                       */
+/*  frame_graph_types.h                                                   */
 /**************************************************************************/
 /*                         This file is part of:                          */
 /*                             GODOT ENGINE                               */
@@ -28,11 +28,157 @@
 /* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
 /**************************************************************************/
 
-
 #ifndef FRAME_GRAPH_TYPES_H
 #define FRAME_GRAPH_TYPES_H
 
-// Filled by task 2.1 of the frame architecture change. The
-// interface it declares is agreed in docs/frame_architecture_execution.md.
+#include "core/math/vector2i.h"
+#include "core/math/vector3i.h"
+#include "core/templates/rid.h"
+#include "servers/rendering/rendering_device.h"
+
+#include <functional>
+
+// The frame graph has one record per resource and one per pass, and passes name
+// the records by handle. A handle carries the index and the kind it names, so a
+// buffer handle can never be read as a texture one; the kind is checked wherever
+// a handle is resolved instead of being trusted.
+enum ResourceKind {
+	RESOURCE_TEXTURE,
+	RESOURCE_BUFFER,
+	RESOURCE_ACCELERATION_STRUCTURE,
+	RESOURCE_LIST,
+	RESOURCE_KIND_COUNT,
+};
+
+enum PassKind {
+	PASS_RASTER,
+	PASS_COMPUTE,
+	PASS_COPY,
+	PASS_RAYTRACE,
+	PASS_UNSAFE,
+	PASS_KIND_COUNT,
+};
+
+// The anchors of the design, in the position of the engine callback they mirror.
+// A pass may only name an anchor, never a number, so the order of the frame is
+// written down once.
+enum StageAnchor {
+	ANCHOR_UPDATE = 0,
+	ANCHOR_SHADOWS,
+	ANCHOR_PRE_OPAQUE,
+	ANCHOR_OPAQUE,
+	ANCHOR_POST_OPAQUE,
+	ANCHOR_LIGHTING,
+	ANCHOR_FORWARD,
+	ANCHOR_TRANSPARENT,
+	ANCHOR_POST_TRANSPARENT,
+	ANCHOR_PRESENT,
+	ANCHOR_COUNT,
+};
+
+// A transient lives for one frame and is handed out by the pool. An external
+// resource is owned by someone else and only enters the graph. A history keeps
+// its buffers across frames and rotates at the end of the call.
+enum ResourceLifetime {
+	LIFETIME_TRANSIENT,
+	LIFETIME_EXTERNAL,
+	LIFETIME_HISTORY,
+};
+
+// How a transient texture gets its size. `TEXTURE_SIZE_INTERNAL` follows the
+// frame, `TEXTURE_SIZE_SCALED` divides that size, `TEXTURE_SIZE_EXPLICIT` is the
+// number the feature wrote down, and `TEXTURE_SIZE_COMPUTED` asks the feature.
+enum TextureSizeMode {
+	TEXTURE_SIZE_INTERNAL,
+	TEXTURE_SIZE_SCALED,
+	TEXTURE_SIZE_EXPLICIT,
+	TEXTURE_SIZE_COMPUTED,
+};
+
+// The sizes one call renders into. A feature that derives a size reads them from
+// here instead of the render buffers, so a sub-view can size its own targets.
+struct FrameSize {
+	Vector2i internal_size;
+	Vector2i target_size;
+	uint32_t view_count = 1;
+
+	bool operator==(const FrameSize &p_other) const {
+		return internal_size == p_other.internal_size &&
+				target_size == p_other.target_size &&
+				view_count == p_other.view_count;
+	}
+};
+
+struct ResourceHandle {
+	uint32_t index = UINT32_MAX;
+	uint32_t kind = RESOURCE_KIND_COUNT;
+
+	bool is_valid() const { return index != UINT32_MAX; }
+	void invalidate() {
+		index = UINT32_MAX;
+		kind = RESOURCE_KIND_COUNT;
+	}
+
+	bool operator==(const ResourceHandle &p_other) const {
+		return index == p_other.index && kind == p_other.kind;
+	}
+	bool operator!=(const ResourceHandle &p_other) const {
+		return !(*this == p_other);
+	}
+};
+
+struct PassHandle {
+	uint32_t index = UINT32_MAX;
+
+	bool is_valid() const { return index != UINT32_MAX; }
+	void invalidate() { index = UINT32_MAX; }
+
+	bool operator==(const PassHandle &p_other) const { return index == p_other.index; }
+	bool operator!=(const PassHandle &p_other) const { return index != p_other.index; }
+};
+
+// What a feature describes for one transient texture. The description is what
+// the pool matches on, so it holds every property that makes two textures
+// interchangeable; anything that is not here cannot be pooled together.
+struct TextureDesc {
+	RD::TextureType type = RD::TEXTURE_TYPE_2D;
+	RD::DataFormat format = RD::DATA_FORMAT_R8G8B8A8_UNORM;
+	uint32_t usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT;
+	uint32_t mipmaps = 1;
+	uint32_t array_layers = 1;
+	// Only a 3D texture uses this; a 2D array states its layer count instead.
+	uint32_t depth = 1;
+
+	TextureSizeMode size_mode = TEXTURE_SIZE_INTERNAL;
+	Vector2i size; // TEXTURE_SIZE_EXPLICIT only.
+	uint32_t downsample = 1; // TEXTURE_SIZE_SCALED: 2 is half, 4 is quarter.
+	std::function<Vector3i(const FrameSize &)> compute_size;
+
+	// Fills a two dimensional size and the third dimension from the description,
+	// so a caller never has to know which mode was used.
+	Vector3i resolve_size(const FrameSize &p_frame) const;
+	bool matches(const TextureDesc &p_other, const FrameSize &p_frame) const;
+};
+
+struct BufferDesc {
+	uint32_t size = 0;
+	BitField<RD::StorageBufferUsage> usage;
+	// A frame ring keeps one buffer per frame in flight; 1 is a single buffer.
+	uint32_t frame_slots = 1;
+};
+
+// An acceleration structure is built by the feature that owns the scene data,
+// because a bottom level one needs its geometry and a top level one needs its
+// instances. It enters the graph as an external resource only; what a traced
+// pass adds is the instance mask and the ray flags it declares.
+
+// A CPU-side list. The surface pass writes one and the passes that draw from it
+// read it, so the graph has to know who produces and who consumes it even though
+// no GPU resource is involved.
+struct ListDesc {
+	String type_name;
+	uint32_t element_size = 0;
+	uint32_t capacity = 0;
+};
 
 #endif // FRAME_GRAPH_TYPES_H

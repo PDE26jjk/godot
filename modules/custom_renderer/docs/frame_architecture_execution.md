@@ -199,12 +199,13 @@ file its content; every other file stays an empty placeholder until then.
 | File | Filled at |
 | --- | --- |
 | `frame/frame_graph_types.h` | 2.1 |
+| `register_types.cpp` (self-test entry) | 2.1, replaced by 2.7 |
 | `frame/frame_graph.h` | 2.1 |
 | `frame/frame_graph.cpp` | 2.1, 2.2 |
 | `frame/frame_graph_compile.cpp` | 2.3 |
 | `frame/frame_graph_validation.cpp` | 2.3, 2.5, 2.11 |
 | `frame/frame_graph_dump.cpp` | 2.6 |
-| `frame/frame_graph_self_test.cpp` | 2.7, 2.8, 2.9, 2.10, 2.11 |
+| `frame/frame_graph_self_test.cpp` | 2.1, 2.7, 2.8, 2.9, 2.10, 2.11 |
 | `frame/gpu_work_list.h` / `.cpp` | 2.8 |
 | `frame/history_resource.h` / `.cpp` | 2.4 |
 | `frame/async_readback.h` / `.cpp` | 2.4 |
@@ -620,6 +621,42 @@ one process and on the geometry pool in another. Until that acquisition is made
 deterministic, the structural check of task 7.2 has to compare the counters with
 the tolerance the oscillation needs, or the change has to make the conversion
 deterministic first; the two readings cannot both be true today.
+
+### 7.5 Task 2.1, graph resources
+
+The resource model of the graph is written and runs: a handle carries the kind it
+names, a transient states its size one of four ways, an external resource keeps
+the RID it was registered with, a list carries CPU storage, and a history keeps
+its buffers across calls and rotates its slot at the end of one.
+
+The check is a self-test that needs no device, so it runs at module startup:
+
+```powershell
+CUSTOM_RENDERER_GRAPH_SELFTEST=1 godot.windows.editor.dev.x86_64.console.exe --headless --path <project> --quit
+```
+
+It asserts, in order: an explicit 3D size of (64, 32, 8); an internal size that
+follows the frame; a half size; a computed quarter size; a scaled size that
+rounds up, since a quarter of 1001 has to be 251; the same four after the frame
+shrinks to 800x400, where only the explicit one must not move; a list with data
+and capacity; an external resource whose lifetime is external; a three buffer
+history that visits slots 0, 1, 2 and 0 across four calls; the statistics of a
+call; and that `reset()` leaves no record behind. A run prints
+`[FrameGraph] resource self-test passed`.
+
+Two choices of the model that the later tasks build on:
+
+- An acceleration structure exists as an external resource only. The device builds
+  one from geometry (`blas_create`) or from an instance count (`tlas_create`), so
+  the feature that owns the scene data creates it and the graph carries it.
+  Task 2.10 adds what a traced pass declares about it.
+- The buffers of a history live beside the per-call records, keyed by name,
+  because a record is dropped at the end of the call and the buffers must not be.
+  A history that no feature asks for in a call is released at the end of it.
+
+The self-test entry point sits in `register_types.cpp` behind
+`CUSTOM_RENDERER_GRAPH_SELFTEST`, the same shape the module already uses for the
+indirect count check. Task 2.7 replaces it with the structural self-test.
 
 Pipeline identities change once here, in 1.4, because the shader text now comes
 from the generated header. 1.4b changes them a second time for the four shaders

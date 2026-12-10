@@ -1,5 +1,5 @@
 /**************************************************************************/
-/*  frame_graph.cpp                                                           */
+/*  frame_graph.cpp                                                       */
 /**************************************************************************/
 /*                         This file is part of:                          */
 /*                             GODOT ENGINE                               */
@@ -28,11 +28,423 @@
 /* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
 /**************************************************************************/
 
+#include "frame/frame_graph.h"
 
-// Filled by task 2.1 of the frame architecture change.
-// See docs/frame_architecture_execution.md for the agreement it follows.
+#include "core/os/os.h"
 
-namespace {
-// Keeps the module archive free of LNK4221 while this file is empty.
-constexpr int kUnimplementedTranslationUnit = 0;
-} // namespace
+Vector3i TextureDesc::resolve_size(const FrameSize &p_frame) const {
+	Vector2i extent = size;
+	switch (size_mode) {
+		case TEXTURE_SIZE_EXPLICIT: {
+			extent = size;
+		} break;
+		case TEXTURE_SIZE_INTERNAL: {
+			extent = p_frame.internal_size;
+		} break;
+		case TEXTURE_SIZE_SCALED: {
+			const int divisor = int(MAX(downsample, 1u));
+			extent.x = (p_frame.internal_size.x + divisor - 1) / divisor;
+			extent.y = (p_frame.internal_size.y + divisor - 1) / divisor;
+		} break;
+		case TEXTURE_SIZE_COMPUTED: {
+			if (compute_size) {
+				return compute_size(p_frame);
+			}
+			extent = p_frame.internal_size;
+		} break;
+	}
+	const int third = type == RD::TEXTURE_TYPE_3D ? int(depth) : int(array_layers);
+	return Vector3i(MAX(extent.x, 1), MAX(extent.y, 1), MAX(third, 1));
+}
+
+bool TextureDesc::matches(const TextureDesc &p_other, const FrameSize &p_frame) const {
+	if (type != p_other.type || format != p_other.format ||
+			usage_bits != p_other.usage_bits || mipmaps != p_other.mipmaps ||
+			array_layers != p_other.array_layers || depth != p_other.depth) {
+		return false;
+	}
+	return resolve_size(p_frame) == p_other.resolve_size(p_frame);
+}
+
+FrameGraph::FrameGraph() {
+}
+
+FrameGraph::~FrameGraph() {
+	reset();
+	for (uint32_t index = 0; index < histories.size(); index++) {
+		_release_history(histories.write[index]);
+	}
+}
+
+void FrameGraph::begin_frame(const FrameSize &p_size) {
+	reset();
+	frame_size = p_size;
+	frame_open = true;
+}
+
+void FrameGraph::end_frame() {
+	// The slot of a history moves once per call, after every pass of the call has
+	// read the frame it named. A call that failed drops its records without
+	// rotating, so the next call reads the frame it expected. A history no
+	// feature asked for in this call is released here.
+	Vector<HistoryStorage> kept;
+	for (uint32_t index = 0; index < histories.size(); index++) {
+		HistoryStorage storage = histories[index];
+		if (!storage.touched) {
+			_release_history(storage);
+			continue;
+		}
+		if (storage.buffer_count > 0) {
+			storage.slot = (storage.slot + 1) % storage.buffer_count;
+		}
+		storage.touched = false;
+		kept.push_back(storage);
+	}
+	histories = kept;
+	history_by_name.clear();
+	for (uint32_t index = 0; index < histories.size(); index++) {
+		history_by_name.insert(histories[index].name, index);
+	}
+	reset();
+}
+
+void FrameGraph::reset() {
+	for (uint32_t index = 0; index < resources.size(); index++) {
+		ResourceRecord &record = resources.write[index];
+		if (record.lifetime == LIFETIME_TRANSIENT) {
+			_release_resolved(record);
+		}
+	}
+	resources.clear();
+	list_storage.clear();
+	frame_open = false;
+	statistics = Statistics();
+}
+
+ResourceHandle FrameGraph::_add_resource(const String &p_name, ResourceKind p_kind) {
+	ResourceHandle handle;
+	handle.index = uint32_t(resources.size());
+	handle.kind = uint32_t(p_kind);
+
+	ResourceRecord record;
+	record.name = p_name;
+	record.kind = p_kind;
+	resources.push_back(record);
+	list_storage.resize(resources.size());
+	return handle;
+}
+
+ResourceHandle FrameGraph::create_texture(const String &p_name, const TextureDesc &p_desc) {
+	ResourceHandle handle = _add_resource(p_name, RESOURCE_TEXTURE);
+	ResourceRecord &record = resources.write[handle.index];
+	record.texture = p_desc;
+	record.lifetime = LIFETIME_TRANSIENT;
+	_refresh_statistics();
+	return handle;
+}
+
+ResourceHandle FrameGraph::create_buffer(const String &p_name, const BufferDesc &p_desc) {
+	ResourceHandle handle = _add_resource(p_name, RESOURCE_BUFFER);
+	ResourceRecord &record = resources.write[handle.index];
+	record.buffer = p_desc;
+	record.lifetime = LIFETIME_TRANSIENT;
+	_refresh_statistics();
+	return handle;
+}
+
+ResourceHandle FrameGraph::create_list(const String &p_name, const ListDesc &p_desc) {
+	ResourceHandle handle = _add_resource(p_name, RESOURCE_LIST);
+	ResourceRecord &record = resources.write[handle.index];
+	record.list = p_desc;
+	record.lifetime = LIFETIME_TRANSIENT;
+	list_storage.write[handle.index].resize(size_t(p_desc.element_size) * size_t(p_desc.capacity));
+	_refresh_statistics();
+	return handle;
+}
+
+ResourceHandle FrameGraph::external_texture(const String &p_name, RID p_texture) {
+	ResourceHandle handle = _add_resource(p_name, RESOURCE_TEXTURE);
+	ResourceRecord &record = resources.write[handle.index];
+	record.lifetime = LIFETIME_EXTERNAL;
+	record.external_rid = p_texture;
+	record.resolved_rid = p_texture;
+	_refresh_statistics();
+	return handle;
+}
+
+ResourceHandle FrameGraph::external_buffer(const String &p_name, RID p_buffer) {
+	ResourceHandle handle = _add_resource(p_name, RESOURCE_BUFFER);
+	ResourceRecord &record = resources.write[handle.index];
+	record.lifetime = LIFETIME_EXTERNAL;
+	record.external_rid = p_buffer;
+	record.resolved_rid = p_buffer;
+	_refresh_statistics();
+	return handle;
+}
+
+ResourceHandle FrameGraph::external_acceleration_structure(const String &p_name, RID p_structure) {
+	ResourceHandle handle = _add_resource(p_name, RESOURCE_ACCELERATION_STRUCTURE);
+	ResourceRecord &record = resources.write[handle.index];
+	record.lifetime = LIFETIME_EXTERNAL;
+	record.external_rid = p_structure;
+	record.resolved_rid = p_structure;
+	_refresh_statistics();
+	return handle;
+}
+
+ResourceHandle FrameGraph::create_history_texture(const String &p_name, const TextureDesc &p_desc, uint32_t p_buffer_count) {
+	ResourceHandle handle = _add_resource(p_name, RESOURCE_TEXTURE);
+	ResourceRecord &record = resources.write[handle.index];
+	record.lifetime = LIFETIME_HISTORY;
+	record.texture = p_desc;
+	record.history_buffer_count = MAX(p_buffer_count, 1u);
+
+	// The buffers outlive the call, so they sit beside the records and are found
+	// again by name. A history that a feature stops asking for is released with
+	// the graph rather than with the call.
+	uint32_t storage_index = UINT32_MAX;
+	const uint32_t *existing = history_by_name.getptr(p_name);
+	if (existing) {
+		storage_index = *existing;
+	} else {
+		storage_index = uint32_t(histories.size());
+		histories.push_back(HistoryStorage());
+		history_by_name.insert(p_name, storage_index);
+	}
+	HistoryStorage &storage = histories.write[storage_index];
+	storage.name = p_name;
+	storage.desc = p_desc;
+	storage.buffer_count = record.history_buffer_count;
+	storage.touched = true;
+
+	record.history_buffers = storage.buffers;
+	record.history_slot = storage.slot;
+	_refresh_statistics();
+	return handle;
+}
+
+bool FrameGraph::_resolve_texture(ResourceRecord &r_record) {
+	if (r_record.resolved_rid.is_valid()) {
+		return true;
+	}
+	RenderingDevice *rd = RD::get_singleton();
+	ERR_FAIL_NULL_V(rd, false);
+
+	const Vector3i extent = r_record.texture.resolve_size(frame_size);
+	RD::TextureFormat format;
+	format.format = r_record.texture.format;
+	format.width = uint32_t(extent.x);
+	format.height = uint32_t(extent.y);
+	format.texture_type = r_record.texture.type;
+	format.usage_bits = r_record.texture.usage_bits;
+	format.mipmaps = r_record.texture.mipmaps;
+	format.array_layers = r_record.texture.array_layers;
+	format.depth = r_record.texture.type == RD::TEXTURE_TYPE_3D ? uint32_t(extent.z) : MAX(r_record.texture.depth, 1u);
+
+	r_record.resolved_rid = rd->texture_create(format, RD::TextureView());
+	return r_record.resolved_rid.is_valid();
+}
+
+bool FrameGraph::_resolve_buffer(ResourceRecord &r_record) {
+	if (r_record.resolved_rid.is_valid()) {
+		return true;
+	}
+	RenderingDevice *rd = RD::get_singleton();
+	ERR_FAIL_NULL_V(rd, false);
+	ERR_FAIL_COND_V(r_record.buffer.size == 0, false);
+
+	r_record.resolved_rid = rd->storage_buffer_create(
+			r_record.buffer.size, Span<uint8_t>(), r_record.buffer.usage);
+	return r_record.resolved_rid.is_valid();
+}
+
+void FrameGraph::_release_resolved(ResourceRecord &r_record) {
+	if (r_record.lifetime != LIFETIME_TRANSIENT) {
+		return;
+	}
+	if (r_record.resolved_rid.is_valid()) {
+		RenderingDevice *rd = RD::get_singleton();
+		if (rd) {
+			rd->free_rid(r_record.resolved_rid);
+		}
+		r_record.resolved_rid = RID();
+	}
+}
+
+void FrameGraph::_release_history(HistoryStorage &r_storage) {
+	RenderingDevice *rd = RD::get_singleton();
+	for (uint32_t index = 0; index < r_storage.buffers.size(); index++) {
+		if (rd && r_storage.buffers[index].is_valid()) {
+			rd->free_rid(r_storage.buffers[index]);
+		}
+	}
+	r_storage.buffers.clear();
+}
+
+FrameGraph::ResourceRecord *FrameGraph::_get_record(ResourceHandle p_handle, ResourceKind p_kind, const char *p_where) {
+	ERR_FAIL_COND_V_MSG(!p_handle.is_valid(), nullptr,
+			vformat("%s: an invalid resource handle was used.", p_where));
+	ERR_FAIL_COND_V_MSG(p_handle.kind != uint32_t(p_kind), nullptr,
+			vformat("%s: handle %d names kind %d, not %d.", p_where,
+					int(p_handle.index), int(p_handle.kind), int(p_kind)));
+	ERR_FAIL_COND_V_MSG(size_t(p_handle.index) >= resources.size(), nullptr,
+			vformat("%s: handle %d is past the %d resources of this call.", p_where,
+					int(p_handle.index), int(resources.size())));
+	return &resources.write[p_handle.index];
+}
+
+const FrameGraph::ResourceRecord *FrameGraph::_get_record(ResourceHandle p_handle, ResourceKind p_kind, const char *p_where) const {
+	if (!p_handle.is_valid() || p_handle.kind != uint32_t(p_kind) ||
+			size_t(p_handle.index) >= resources.size()) {
+		return nullptr;
+	}
+	return &resources[p_handle.index];
+}
+
+RID FrameGraph::get_texture_rid(ResourceHandle p_handle) {
+	ResourceRecord *record = _get_record(p_handle, RESOURCE_TEXTURE, "get_texture_rid");
+	ERR_FAIL_NULL_V(record, RID());
+	if (record->lifetime == LIFETIME_HISTORY) {
+		return get_history_rid(p_handle, 0);
+	}
+	if (!_resolve_texture(*record)) {
+		return RID();
+	}
+	return record->resolved_rid;
+}
+
+RID FrameGraph::get_buffer_rid(ResourceHandle p_handle) {
+	ResourceRecord *record = _get_record(p_handle, RESOURCE_BUFFER, "get_buffer_rid");
+	ERR_FAIL_NULL_V(record, RID());
+	if (!_resolve_buffer(*record)) {
+		return RID();
+	}
+	return record->resolved_rid;
+}
+
+RID FrameGraph::get_acceleration_structure_rid(ResourceHandle p_handle) {
+	ResourceRecord *record = _get_record(p_handle, RESOURCE_ACCELERATION_STRUCTURE, "get_acceleration_structure_rid");
+	ERR_FAIL_NULL_V(record, RID());
+	return record->resolved_rid;
+}
+
+RID FrameGraph::get_history_rid(ResourceHandle p_handle, uint32_t p_frames_back) {
+	ResourceRecord *record = _get_record(p_handle, RESOURCE_TEXTURE, "get_history_rid");
+	ERR_FAIL_NULL_V(record, RID());
+	ERR_FAIL_COND_V_MSG(record->lifetime != LIFETIME_HISTORY, RID(),
+			"get_history_rid: the handle does not name a history resource.");
+
+	const uint32_t *storage_index = history_by_name.getptr(record->name);
+	ERR_FAIL_NULL_V(storage_index, RID());
+	HistoryStorage &storage = histories.write[*storage_index];
+	ERR_FAIL_COND_V(storage.buffer_count == 0, RID());
+
+	if (storage.buffers.is_empty()) {
+		RenderingDevice *rd = RD::get_singleton();
+		ERR_FAIL_NULL_V(rd, RID());
+		const Vector3i extent = storage.desc.resolve_size(frame_size);
+		RD::TextureFormat format;
+		format.format = storage.desc.format;
+		format.width = uint32_t(extent.x);
+		format.height = uint32_t(extent.y);
+		format.texture_type = storage.desc.type;
+		format.usage_bits = storage.desc.usage_bits;
+		format.mipmaps = storage.desc.mipmaps;
+		format.array_layers = storage.desc.array_layers;
+		format.depth = storage.desc.type == RD::TEXTURE_TYPE_3D ? uint32_t(extent.z) : MAX(storage.desc.depth, 1u);
+		for (uint32_t index = 0; index < storage.buffer_count; index++) {
+			storage.buffers.push_back(rd->texture_create(format, RD::TextureView()));
+		}
+	}
+
+	record->history_buffers = storage.buffers;
+	record->history_slot = storage.slot;
+
+	const uint32_t frames_back = MIN(p_frames_back, storage.buffer_count - 1);
+	const uint32_t slot = (storage.slot + storage.buffer_count - frames_back) % storage.buffer_count;
+	return storage.buffers[slot];
+}
+
+Vector3i FrameGraph::get_texture_size(ResourceHandle p_handle) const {
+	const ResourceRecord *record = _get_record(p_handle, RESOURCE_TEXTURE, "get_texture_size");
+	ERR_FAIL_NULL_V(record, Vector3i());
+	return record->texture.resolve_size(frame_size);
+}
+
+uint32_t FrameGraph::get_buffer_size(ResourceHandle p_handle) const {
+	const ResourceRecord *record = _get_record(p_handle, RESOURCE_BUFFER, "get_buffer_size");
+	ERR_FAIL_NULL_V(record, 0);
+	return record->buffer.size;
+}
+
+void *FrameGraph::get_list_data(ResourceHandle p_handle) const {
+	if (!p_handle.is_valid() || p_handle.kind != uint32_t(RESOURCE_LIST) ||
+			size_t(p_handle.index) >= list_storage.size()) {
+		return nullptr;
+	}
+	return const_cast<uint8_t *>(list_storage[p_handle.index].ptr());
+}
+
+uint32_t FrameGraph::get_list_capacity(ResourceHandle p_handle) const {
+	const ResourceRecord *record = _get_record(p_handle, RESOURCE_LIST, "get_list_capacity");
+	ERR_FAIL_NULL_V(record, 0);
+	return record->list.capacity;
+}
+
+uint32_t FrameGraph::get_generation(ResourceHandle p_handle) const {
+	if (!p_handle.is_valid() || size_t(p_handle.index) >= resources.size()) {
+		return 0;
+	}
+	return resources[p_handle.index].generation;
+}
+
+const FrameGraph::ResourceRecord *FrameGraph::get_resource(ResourceHandle p_handle) const {
+	if (!p_handle.is_valid() || size_t(p_handle.index) >= resources.size()) {
+		return nullptr;
+	}
+	return &resources[p_handle.index];
+}
+
+void FrameGraph::keep(ResourceHandle p_handle) {
+	if (!p_handle.is_valid() || size_t(p_handle.index) >= resources.size()) {
+		ERR_FAIL_MSG("keep: an invalid resource handle was used.");
+	}
+	resources.write[p_handle.index].kept = true;
+}
+
+void FrameGraph::_refresh_statistics() {
+	statistics = Statistics();
+	for (uint32_t index = 0; index < resources.size(); index++) {
+		const ResourceRecord &record = resources[index];
+		switch (record.kind) {
+			case RESOURCE_TEXTURE: {
+				statistics.textures++;
+				if (record.lifetime == LIFETIME_TRANSIENT) {
+					const Vector3i extent = record.texture.resolve_size(frame_size);
+					// The dump reports the exact format; this is an order of magnitude
+					// for the budget, so it assumes eight bytes per texel.
+					statistics.transient_texture_bytes +=
+							uint64_t(extent.x) * uint64_t(extent.y) * uint64_t(extent.z) * 8;
+				}
+			} break;
+			case RESOURCE_BUFFER: {
+				statistics.buffers++;
+			} break;
+			case RESOURCE_ACCELERATION_STRUCTURE: {
+				statistics.acceleration_structures++;
+			} break;
+			case RESOURCE_LIST: {
+				statistics.lists++;
+			} break;
+			default:
+				break;
+		}
+		if (record.lifetime == LIFETIME_TRANSIENT) {
+			statistics.transients++;
+		} else if (record.lifetime == LIFETIME_EXTERNAL) {
+			statistics.externals++;
+		} else {
+			statistics.histories++;
+		}
+	}
+}

@@ -31,9 +31,11 @@
 #include "register_types.h"
 
 #include "core/custom_renderer_diagnostics.h"
+#include "frame/frame_graph.h"
 #include "tools/direct_path_benchmark.h"
 #include "core/custom_scene_renderer.h"
 #include "core/config/engine.h"
+#include "core/os/os.h"
 #include "core/object/class_db.h"
 #include "servers/rendering/renderer_rd/renderer_compositor_rd.h"
 
@@ -46,6 +48,16 @@ static CustomRendererDiagnostics *custom_renderer_diagnostics = nullptr;
 void initialize_custom_renderer_module(ModuleInitializationLevel p_level) {
 	if (p_level == MODULE_INITIALIZATION_LEVEL_SERVERS) {
 		RendererCompositorRD::set_custom_scene_render_factory(create_custom_scene_renderer);
+		// The resource model of the frame graph needs no device, so its self-test
+		// runs here, before a frame exists. Task 2.7 replaces this entry point.
+		if (OS::get_singleton()->get_environment("CUSTOM_RENDERER_GRAPH_SELFTEST") == "1") {
+			String error;
+			if (run_frame_graph_resource_self_test(error)) {
+				print_line("[FrameGraph] resource self-test passed");
+			} else {
+				ERR_PRINT(vformat("[FrameGraph] resource self-test failed: %s", error));
+			}
+		}
 		return;
 	}
 
