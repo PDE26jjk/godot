@@ -1388,6 +1388,10 @@ namespace {
 struct SubViewProbe {
 	RID output;
 	ResourceHandle handle;
+	ResourceHandle child_output;
+	ResourceHandle scratch;
+	Vector2i scratch_size;
+	Projection child_projection;
 	// texture_update fills a whole layer, so the child writes exactly the texture it
 	// was given and not one byte more.
 	uint32_t byte_count = 0;
@@ -1407,7 +1411,9 @@ void sub_view_fill(FrameGraph::PassContext &p_context, void *p_userdata) {
 	for (int index = 0; index < bytes.size(); index++) {
 		bytes.write[index] = uint8_t(index);
 	}
-	if (rd->texture_update(probe->output, 0, bytes) != OK) {
+	const RD::TextureFormat scratch_format = rd->texture_get_format(p_context.texture(probe->scratch));
+	probe->scratch_size = Vector2i(scratch_format.width, scratch_format.height);
+	if (rd->texture_update(p_context.texture(probe->child_output), 0, bytes) != OK) {
 		return;
 	}
 	probe->child_ran = true;
@@ -1416,9 +1422,12 @@ void sub_view_fill(FrameGraph::PassContext &p_context, void *p_userdata) {
 void sub_view_record(FrameGraph &p_graph, SceneContext &p_context, ResourceHandle p_output,
 		void *p_userdata) {
 	SubViewProbe *probe = static_cast<SubViewProbe *>(p_userdata);
+	probe->child_output = p_output;
+	probe->child_projection = p_context.get_view_projection();
+	probe->scratch = p_graph.create_texture("Subview internal test target", TextureDesc());
 	FrameGraph::PassBuilder fill = p_graph.add_pass("SubViewFill", PASS_UNSAFE, ANCHOR_UPDATE);
-	fill.read(p_output);
 	fill.write(p_output);
+	fill.write(probe->scratch);
 	fill.record(sub_view_fill, probe);
 }
 
@@ -1835,6 +1844,8 @@ bool run_frame_graph_device_self_test(String &r_error) {
 		SceneContext::SubViewDesc desc;
 		desc.name = "probe view";
 		desc.frame_size = make_frame(Vector2i(width, height));
+		desc.inputs.internal_size = Vector2i(2, 3);
+		desc.inputs.jitter = Vector2(0.25, 0.5);
 		desc.output = sub_output;
 		const ResourceHandle output = context.render_sub_view(desc, sub_view_record, &probe);
 		probe.handle = output;
@@ -1861,6 +1872,12 @@ bool run_frame_graph_device_self_test(String &r_error) {
 		context.end();
 		const Vector<uint8_t> written = rd->texture_get_data(sub_output, 0);
 		if (!check(probe.child_ran, "the sub-view graph did not run", r_error) ||
+				!check(probe.scratch_size == desc.inputs.internal_size &&
+								context.get_internal_size() == Vector2i(64, 64),
+						"the sub-view did not allocate its own internal texture size", r_error) ||
+				!check(probe.child_projection == apply_subpixel_jitter(desc.camera_projection,
+								desc.inputs.jitter, desc.inputs.internal_size, desc.camera_orthogonal),
+						"the sub-view did not apply jitter at its own internal size", r_error) ||
 				!check(probe.parent_read, "the frame did not read what the sub-view wrote",
 						r_error) ||
 				!check(probe.read_through_context,

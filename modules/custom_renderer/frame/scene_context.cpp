@@ -185,24 +185,21 @@ void SceneContext::end() {
 }
 
 void SceneContext::set_jitter(const Vector2 &p_jitter) {
-	ERR_FAIL_COND_MSG(graph && graph->get_pass_count() > 0,
-			"set_jitter: the inputs are set before the first pass of the call.");
+	ERR_FAIL_COND_MSG(inputs_applied || (graph && graph->get_pass_count() > 0),
+			"set_jitter: the frame inputs have already been applied or passes have been declared.");
 	inputs.jitter = p_jitter;
-	inputs_applied = false;
 }
 
 void SceneContext::set_exposure_normalization(float p_exposure) {
-	ERR_FAIL_COND_MSG(graph && graph->get_pass_count() > 0,
-			"set_exposure_normalization: the inputs are set before the first pass of the call.");
+	ERR_FAIL_COND_MSG(inputs_applied || (graph && graph->get_pass_count() > 0),
+			"set_exposure_normalization: the frame inputs have already been applied or passes have been declared.");
 	inputs.exposure_normalization = p_exposure;
-	inputs_applied = false;
 }
 
 void SceneContext::set_internal_size(const Vector2i &p_internal_size) {
-	ERR_FAIL_COND_MSG(graph && graph->get_pass_count() > 0,
-			"set_internal_size: the inputs are set before the first pass of the call.");
+	ERR_FAIL_COND_MSG(inputs_applied || (graph && graph->get_pass_count() > 0),
+			"set_internal_size: the frame inputs have already been applied or passes have been declared.");
 	inputs.internal_size = p_internal_size;
-	inputs_applied = false;
 }
 
 void SceneContext::apply_frame_wide_inputs() {
@@ -481,6 +478,8 @@ ResourceHandle SceneContext::render_sub_view(const SubViewDesc &p_desc,
 			p_desc.camera_transform, p_desc.camera_projection, p_desc.camera_orthogonal,
 			frame_slot, get_frame_number());
 	owned->context->viewport_history = p_desc.history;
+	owned->context->inputs = p_desc.inputs;
+	owned->context->apply_frame_wide_inputs();
 	// The frame writes the dump of this call; a sub-view of it does not take the file
 	// name the frame would have got.
 	owned->context->get_graph().set_dump_suppressed(true);
@@ -490,9 +489,6 @@ ResourceHandle SceneContext::render_sub_view(const SubViewDesc &p_desc,
 	const ResourceHandle sub_output = owned->context->get_graph().external_texture(
 			p_desc.name, p_desc.output);
 	p_record(owned->context->get_graph(), *owned->context, sub_output, p_userdata);
-	// The recorder sets the sub-view's own inputs — its jitter, its internal size — and
-	// they have to be in its matrices before its passes are compiled, not at the end.
-	owned->context->apply_frame_wide_inputs();
 
 	String error;
 	if (!owned->context->get_graph().compile(error)) {

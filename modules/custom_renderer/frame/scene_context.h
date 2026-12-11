@@ -177,6 +177,8 @@ public:
 	struct SubViewDesc {
 		String name;
 		FrameSize frame_size;
+		// Applied before the output and the recorder's resources are declared.
+		FrameWideInputs inputs;
 		Transform3D camera_transform;
 		Projection camera_projection;
 		RID output;
