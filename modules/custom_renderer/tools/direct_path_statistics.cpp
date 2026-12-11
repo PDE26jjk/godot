@@ -106,6 +106,7 @@ Dictionary DirectPathFrameCounters::to_dictionary() const {
 	result["scene_gate_reason"] = scene_gate_reason;
 	result["pipeline_pre_draw_wait_usec"] = pipeline_pre_draw_wait_usec;
 	result["active_pipeline_cache_size"] = active_pipeline_cache_size;
+	result["live_surface_variants"] = live_surface_variants;
 	result["deferred_surfaces"] = deferred_surfaces;
 	result["forward_pbr_surfaces"] = forward_pbr_surfaces;
 	result["deferred_fallbacks"] = deferred_fallbacks;
@@ -231,6 +232,10 @@ void RendererStatistics::set_pipeline_cache_limit(uint32_t p_limit) {
 
 void RendererStatistics::set_active_pipeline_cache_size(uint32_t p_size) {
 	frame_counters.active_pipeline_cache_size = p_size;
+}
+
+void RendererStatistics::set_live_surface_variants(uint32_t p_size) {
+	frame_counters.live_surface_variants = p_size;
 }
 
 void RendererStatistics::set_device_pipeline_cache_info(bool p_enabled, const String &p_uuid) {

@@ -38,11 +38,142 @@
 #include "frame/clustered_shading_strategy_internal.h"
 #include "servers/rendering/rendering_device_binds.h"
 #include "shaders/clustered_deferred_surface.glsl.gen.h"
+#include "tools/direct_path_statistics.h"
 
 void OpaqueGBufferFeature::Variant::apply_to_pipeline_identity(CustomPipelineCache::Identity &r_identity) const {
 	r_identity.shader_semantic_hash = material_shader_semantic_hash(shader_source.utf8().get_data());
 	r_identity.shading_features = features;
 	r_identity.color_blend = RD::PipelineColorBlendState::create_disabled(base_color_count + outputs.size());
+}
+
+OpaqueGBufferFeature::VariantCache::Entry::~Entry() {
+	pipelines.release();
+	RenderingDevice *rd = RD::get_singleton();
+	if (rd && shader.is_valid()) {
+		rd->free_rid(shader);
+	}
+}
+
+OpaqueGBufferFeature::VariantCache::~VariantCache() {
+	release();
+}
+
+void OpaqueGBufferFeature::VariantCache::frame_begin(uint64_t p_engine_frame) {
+	engine_frame = p_engine_frame;
+	frame_open = true;
+	RendererStatistics::get_singleton().set_live_surface_variants(get_live_count());
+}
+
+void OpaqueGBufferFeature::VariantCache::frame_end() {
+	for (Entry *entry : entries) {
+		entry->pipelines.frame_end();
+	}
+	frame_open = false;
+}
+
+RID OpaqueGBufferFeature::VariantCache::_compile_shader(const String &p_source, String &r_error) {
+	RenderingDevice *rd = RD::get_singleton();
+	if (!rd) {
+		r_error = "A rendering device is required to build a surface variant.";
+		return RID();
+	}
+	Ref<RDShaderFile> file;
+	file.instantiate();
+	if (file->parse_versions_from_text(p_source) != OK) {
+		r_error = "Could not compile the assembled surface shader variant.";
+		return RID();
+	}
+	const RID shader = rd->shader_create_from_spirv(file->get_spirv_stages(), "CustomSurfaceVariant");
+	if (!shader.is_valid()) {
+		r_error = "Could not create the assembled surface shader variant.";
+	}
+	return shader;
+}
+
+OpaqueGBufferFeature::VariantCache::Pipeline OpaqueGBufferFeature::VariantCache::get_pipeline(
+		const Variant &p_variant, const CustomPipelineCache::Identity &p_identity,
+		RSE::PipelineSource p_source, String &r_error) {
+	r_error = String();
+	if (!frame_open || RendererStatistics::get_singleton().is_draw_list_active()) {
+		r_error = "Surface variant pipelines must be requested during frame preparation.";
+		return {};
+	}
+	Entry *entry = nullptr;
+	int oldest = -1;
+	for (int i = 0; i < entries.size(); i++) {
+		Entry *candidate = entries[i];
+		if (candidate->features == p_variant.features && candidate->source == p_variant.shader_source) {
+			entry = candidate;
+			break;
+		}
+		// A variant used by any view in this frame may still be needed by its passes.
+		if (candidate->last_frame != engine_frame &&
+				(oldest < 0 || candidate->last_use < entries[oldest]->last_use)) {
+			oldest = i;
+		}
+	}
+	const bool new_variant = !entry;
+	const bool cache_full = uint32_t(entries.size()) >= budget;
+	if (new_variant) {
+		if (cache_full && oldest < 0) {
+			r_error = vformat("The surface shader variant budget (%d) is exhausted for frame %d. Use a runtime binding for another feature combination.",
+					budget, engine_frame);
+			return {};
+		}
+		const RID shader = _compile_shader(p_variant.shader_source, r_error);
+		if (!shader.is_valid()) {
+			return {};
+		}
+		entry = memnew(Entry);
+		entry->source = p_variant.shader_source;
+		entry->features = p_variant.features;
+		entry->shader = shader;
+	}
+	CustomPipelineCache::Identity identity = p_identity;
+	identity.shader = entry->shader;
+	p_variant.apply_to_pipeline_identity(identity);
+	const RID pipeline = entry->pipelines.get_pipeline(identity, p_source);
+	if (!pipeline.is_valid()) {
+		r_error = "Could not create the render pipeline for the surface shader variant.";
+		if (new_variant) {
+			memdelete(entry);
+		}
+		return {};
+	}
+	entry->last_frame = engine_frame;
+	entry->last_use = ++use_count;
+	if (new_variant) {
+		if (cache_full) {
+			memdelete(entries[oldest]);
+			entries.write[oldest] = entry;
+		} else {
+			entries.push_back(entry);
+		}
+		RendererStatistics::get_singleton().set_live_surface_variants(get_live_count());
+	}
+	return { entry->shader, pipeline };
+}
+
+bool OpaqueGBufferFeature::VariantCache::warm_up(const Vector<WarmupRequest> &p_requests, String &r_error) {
+	for (const WarmupRequest &request : p_requests) {
+		if (!request.variant) {
+			r_error = "A surface warm-up request has no variant.";
+			return false;
+		}
+		if (!get_pipeline(*request.variant, request.identity, RSE::PIPELINE_SOURCE_SURFACE, r_error).pipeline.is_valid()) {
+			return false;
+		}
+	}
+	return true;
+}
+
+void OpaqueGBufferFeature::VariantCache::release() {
+	for (Entry *entry : entries) {
+		memdelete(entry);
+	}
+	entries.clear();
+	frame_open = false;
+	RendererStatistics::get_singleton().set_live_surface_variants(0);
 }
 
 bool OpaqueGBufferFeature::build_variant(const SurfaceOutputs &p_outputs, const Vector<StringName> &p_enabled,
@@ -175,6 +306,8 @@ void main() {
 	color_desc.usage_bits |= RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT;
 	Vector<uint8_t> base_pixels;
 	RID previous_target;
+	CustomPipelineCache::Identity base_target;
+	CustomPipelineCache::Identity extended_target;
 	for (const Variant &variant : { without_output, with_output }) {
 		context.begin_inputs(graph, size, RD::DATA_FORMAT_R8G8B8A8_UNORM,
 				Transform3D(), Projection(), false, 0);
@@ -210,6 +343,11 @@ void main() {
 		CustomPipelineCache::Identity identity;
 		identity.shader = shader;
 		identity.framebuffer_format = rd->framebuffer_get_format(target);
+		if (extra.is_empty()) {
+			base_target.framebuffer_format = identity.framebuffer_format;
+		} else {
+			extended_target.framebuffer_format = identity.framebuffer_format;
+		}
 		variant.apply_to_pipeline_identity(identity);
 		pipeline = cache.get_pipeline(identity, RSE::PIPELINE_SOURCE_DRAW);
 		const bool executed = pipeline.is_valid() && graph.execute(r_error) && graph.get_reports().is_empty();
@@ -234,6 +372,42 @@ void main() {
 			}
 		}
 		context.end();
+	}
+
+	Variant third = with_output;
+	third.features = 1;
+	Variant fourth = with_output;
+	fourth.features = 2;
+	VariantCache cache(3);
+	cache.frame_begin(1);
+	if (!cache.warm_up({ { &without_output, base_target }, { &with_output, extended_target },
+				{ &third, extended_target } },
+				r_error)) {
+		return false;
+	}
+	const auto third_pipeline = cache.get_pipeline(third, extended_target, RSE::PIPELINE_SOURCE_DRAW, r_error);
+	const auto oldest = cache.get_pipeline(with_output, extended_target, RSE::PIPELINE_SOURCE_DRAW, r_error);
+	const auto base_pipeline = cache.get_pipeline(without_output, base_target, RSE::PIPELINE_SOURCE_DRAW, r_error);
+	// Refresh the third entry, making the extended variant the least recently used.
+	cache.get_pipeline(third, extended_target, RSE::PIPELINE_SOURCE_DRAW, r_error);
+	if (!third_pipeline.pipeline.is_valid() || !oldest.pipeline.is_valid() || !base_pipeline.pipeline.is_valid() ||
+			cache.get_live_count() != 3 ||
+			cache.get_pipeline(fourth, extended_target, RSE::PIPELINE_SOURCE_DRAW, r_error).pipeline.is_valid() ||
+			!r_error.contains("budget (3)") ||
+			RendererStatistics::get_singleton().get_frame_snapshot().live_surface_variants != 3) {
+		r_error = "surface warm-up or per-frame variant budget did not work";
+		return false;
+	}
+	cache.frame_end();
+	cache.frame_begin(2);
+	const auto replacement = cache.get_pipeline(fourth, extended_target, RSE::PIPELINE_SOURCE_DRAW, r_error);
+	const bool evicted_oldest = !rd->render_pipeline_is_valid(oldest.pipeline) &&
+			rd->render_pipeline_is_valid(base_pipeline.pipeline) &&
+			rd->render_pipeline_is_valid(third_pipeline.pipeline);
+	cache.frame_end();
+	if (!replacement.pipeline.is_valid() || !evicted_oldest || cache.get_live_count() != 3) {
+		r_error = "surface variant cache did not evict its least recently used entry";
+		return false;
 	}
 	return true;
 }

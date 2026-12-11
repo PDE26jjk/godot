@@ -87,6 +87,7 @@ private:
 	uint32_t next_request_token = 1;
 	bool direct_creation = false;
 	bool force_failure = false;
+	bool track_cache_snapshot = true;
 
 	void _create_pipeline(CreationKey p_key);
 	RID _create_pipeline_immediate(const Identity &p_identity);
@@ -94,7 +95,7 @@ private:
 	void _refresh_statistics() const;
 
 public:
-	CustomPipelineCache();
+	explicit CustomPipelineCache(bool p_track_cache_snapshot = true);
 	~CustomPipelineCache();
 
 	RID get_pipeline(const Identity &p_identity, RSE::PipelineSource p_source);

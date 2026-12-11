@@ -48,6 +48,52 @@ public:
 		void apply_to_pipeline_identity(CustomPipelineCache::Identity &r_identity) const;
 	};
 
+	class VariantCache {
+	public:
+		struct Pipeline {
+			RID shader;
+			RID pipeline;
+		};
+
+		struct WarmupRequest {
+			const Variant *variant = nullptr;
+			CustomPipelineCache::Identity identity;
+		};
+
+		explicit VariantCache(uint32_t p_budget) : budget(p_budget) {}
+		~VariantCache();
+		VariantCache(const VariantCache &) = delete;
+		VariantCache &operator=(const VariantCache &) = delete;
+
+		void frame_begin(uint64_t p_engine_frame);
+		void frame_end();
+		Pipeline get_pipeline(const Variant &p_variant, const CustomPipelineCache::Identity &p_identity,
+				RSE::PipelineSource p_source, String &r_error);
+		bool warm_up(const Vector<WarmupRequest> &p_requests, String &r_error);
+		void release();
+		uint32_t get_live_count() const { return entries.size(); }
+
+	private:
+		struct Entry {
+			String source;
+			ShadingFeatureMask features = 0;
+			RID shader;
+			CustomPipelineCache pipelines{ false };
+			uint64_t last_frame = 0;
+			uint64_t last_use = 0;
+
+			~Entry();
+		};
+
+		Vector<Entry *> entries;
+		uint32_t budget = 0;
+		uint64_t engine_frame = 0;
+		uint64_t use_count = 0;
+		bool frame_open = false;
+
+		static RID _compile_shader(const String &p_source, String &r_error);
+	};
+
 	static bool build_variant(const SurfaceOutputs &p_outputs, const Vector<StringName> &p_enabled,
 			const String &p_shader_source, uint32_t p_base_color_count, ShadingFeatureMask p_features,
 			Variant &r_variant, String &r_error);

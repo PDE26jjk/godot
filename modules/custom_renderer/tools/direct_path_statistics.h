@@ -107,6 +107,7 @@ struct DirectPathFrameCounters {
 	uint32_t scene_gate_reason = 255;
 	uint64_t pipeline_pre_draw_wait_usec = 0;
 	uint32_t active_pipeline_cache_size = 0;
+	uint32_t live_surface_variants = 0;
 	uint32_t deferred_surfaces = 0;
 	uint32_t forward_pbr_surfaces = 0;
 	uint32_t deferred_fallbacks = 0;
@@ -170,6 +171,7 @@ public:
 	void record_pipeline_pre_draw_wait(uint64_t p_usec);
 	void set_pipeline_cache_limit(uint32_t p_limit);
 	void set_active_pipeline_cache_size(uint32_t p_size);
+	void set_live_surface_variants(uint32_t p_size);
 	void set_device_pipeline_cache_info(bool p_enabled, const String &p_uuid);
 	void set_batching_storage_snapshot(
 			uint32_t p_frame_slot,

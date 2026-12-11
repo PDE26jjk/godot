@@ -280,7 +280,8 @@ String CustomPipelineCache::Identity::get_runtime_diagnostic_string() const {
 	return result;
 }
 
-CustomPipelineCache::CustomPipelineCache() {
+CustomPipelineCache::CustomPipelineCache(bool p_track_cache_snapshot) :
+		track_cache_snapshot(p_track_cache_snapshot) {
 	const String direct_setting = OS::get_singleton()->get_environment("CUSTOM_RENDERER_PIPELINE_CREATION");
 	direct_creation = direct_setting == "direct";
 	force_failure = OS::get_singleton()->get_environment("CUSTOM_RENDERER_PIPELINE_FORCE_FAILURE") == "1";
@@ -426,6 +427,9 @@ void CustomPipelineCache::_evict_all() {
 }
 
 void CustomPipelineCache::_refresh_statistics() const {
+	if (!track_cache_snapshot) {
+		return;
+	}
 	RendererStatistics &statistics = RendererStatistics::get_singleton();
 	statistics.set_pipeline_cache_limit(max_entries);
 	statistics.set_active_pipeline_cache_size(pipelines.size());

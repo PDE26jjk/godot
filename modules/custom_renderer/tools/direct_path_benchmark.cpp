@@ -109,6 +109,7 @@ const char *const COUNTER_KEYS[] = {
 	"pipeline_cache_limit",
 	"pipeline_pre_draw_wait_usec",
 	"active_pipeline_cache_size",
+	"live_surface_variants",
 	"batching_frame_slot",
 	"batching_instance_records",
 	"batching_material_records",
