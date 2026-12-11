@@ -93,6 +93,7 @@ bool RenderFeatureRegistry::initialize(String &r_error) {
 		}
 	}
 	bindings.entries.clear();
+	bindings.layouts.clear();
 	bindings.declaration_error = String();
 	for (RenderFeature *feature : ordered) {
 		bindings.declaring_feature = feature->get_name();

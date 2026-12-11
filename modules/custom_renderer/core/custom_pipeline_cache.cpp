@@ -213,6 +213,7 @@ bool CustomPipelineCache::Identity::operator==(const Identity &p_other) const {
 			view_count == p_other.view_count &&
 			input_mask == p_other.input_mask &&
 			shader_semantic_hash == p_other.shader_semantic_hash &&
+			shading_features == p_other.shading_features &&
 			color_format == p_other.color_format &&
 			depth_format == p_other.depth_format &&
 			vrs_enabled == p_other.vrs_enabled &&
@@ -234,6 +235,9 @@ uint32_t CustomPipelineCache::Identity::hash(const Identity &p_identity) {
 	hash = hash_murmur3_one_32(p_identity.view_count, hash);
 	hash = hash_murmur3_one_32(p_identity.input_mask, hash);
 	hash = hash_murmur3_one_64(p_identity.shader_semantic_hash, hash);
+	if (p_identity.shading_features != 0) {
+		hash = hash_murmur3_one_64(p_identity.shading_features, hash);
+	}
 	hash = hash_murmur3_one_32(p_identity.color_format, hash);
 	hash = hash_murmur3_one_32(p_identity.depth_format, hash);
 	hash = hash_murmur3_one_32(p_identity.vrs_enabled, hash);
@@ -243,6 +247,9 @@ uint32_t CustomPipelineCache::Identity::hash(const Identity &p_identity) {
 String CustomPipelineCache::Identity::get_stable_diagnostic_string() const {
 	String result = "schema=" + itos(schema_version);
 	result += "|shader=" + hex64(shader_semantic_hash);
+	if (shading_features != 0) {
+		result += "|shading_features=" + hex64(shading_features);
+	}
 	result += "|attachments=color:" + itos(color_format);
 	result += ",depth:" + itos(depth_format);
 	result += ",samples:" + itos(multisample.sample_count);
@@ -533,6 +540,7 @@ bool CustomPipelineCache::run_identity_self_test(String &r_error) {
 			!expect_semantic_change("view_count", [](Identity &identity) { identity.view_count++; }) ||
 			!expect_semantic_change("input_mask", [](Identity &identity) { identity.input_mask++; }) ||
 			!expect_semantic_change("shader_semantic_hash", [](Identity &identity) { identity.shader_semantic_hash++; }) ||
+			!expect_semantic_change("shading_features", [](Identity &identity) { identity.shading_features = 1; }) ||
 			!expect_semantic_change("color_format", [](Identity &identity) { identity.color_format = RD::DATA_FORMAT_R8G8B8A8_UNORM; }) ||
 			!expect_semantic_change("depth_format", [](Identity &identity) { identity.depth_format = RD::DATA_FORMAT_D32_SFLOAT; }) ||
 			!expect_semantic_change("vrs_enabled", [](Identity &identity) { identity.vrs_enabled = false; }) ||

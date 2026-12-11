@@ -48,6 +48,21 @@ public:
 		FALLBACK_COUNT,
 	};
 
+	// Set zero is the existing renderer ABI. Every feature layout occupies its
+	// own subsequent set, regardless of which feature publishes a named resource.
+	struct DescriptorSet {
+		struct Read {
+			uint32_t binding = 0;
+			ResourceHandle resource;
+		};
+
+		uint32_t index = 0;
+		Vector<Read> reads;
+
+		ShadingFeatureMask get_mask() const;
+		RID create(FrameGraph::PassContext &p_pass, RID p_shader, RID p_sampler = RID()) const;
+	};
+
 	class Frame {
 		friend class RenderFeatureRegistry;
 
@@ -63,16 +78,18 @@ public:
 		void clear();
 		bool publish(const StringName &p_name, ResourceHandle p_resource);
 		ResourceHandle read_optional(FrameGraph::PassBuilder &p_pass, const StringName &p_name);
+		DescriptorSet read_set(FrameGraph::PassBuilder &p_pass, const StringName &p_feature);
 	};
 
 	~ShadingBindings();
 
 	// These declarations are collected from enabled features at startup.
-	void declare_optional(const StringName &p_name, Fallback p_fallback);
+	void declare_optional(const StringName &p_name, Fallback p_fallback, uint32_t p_binding = 0);
 	void offer(const StringName &p_name, ResourceKind p_kind);
 	void release();
 
 	static bool run_device_self_test(String &r_error);
+	static bool run_descriptor_self_test(String &r_error);
 
 private:
 	friend class RenderFeatureRegistry;
@@ -83,7 +100,17 @@ private:
 		StringName producer;
 	};
 
+	struct Layout {
+		struct Input {
+			StringName name;
+			uint32_t binding = 0;
+		};
+		uint32_t index = 0;
+		Vector<Input> inputs;
+	};
+
 	HashMap<StringName, Binding> entries;
+	HashMap<StringName, Layout> layouts;
 	StringName declaring_feature;
 	String declaration_error;
 	RID fallback_rids[FALLBACK_COUNT];

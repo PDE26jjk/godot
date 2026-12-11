@@ -36,12 +36,14 @@
 
 #include "frame/render_feature.h"
 #include "frame/scene_context.h"
+#include "core/custom_pipeline_cache.h"
+#include "servers/rendering/rendering_device_binds.h"
 
 ShadingBindings::~ShadingBindings() {
 	release();
 }
 
-void ShadingBindings::declare_optional(const StringName &p_name, Fallback p_fallback) {
+void ShadingBindings::declare_optional(const StringName &p_name, Fallback p_fallback, uint32_t p_binding) {
 	ERR_FAIL_COND(declaring_feature.is_empty());
 	if (p_name.is_empty() || p_fallback <= NO_FALLBACK || p_fallback >= FALLBACK_COUNT) {
 		declaration_error = vformat("Render feature '%s' declared an invalid default for '%s'.", declaring_feature, p_name);
@@ -56,6 +58,26 @@ void ShadingBindings::declare_optional(const StringName &p_name, Fallback p_fall
 	}
 	binding.kind = kind;
 	binding.fallback = p_fallback;
+
+	Layout *layout = layouts.getptr(declaring_feature);
+	if (!layout) {
+		// RenderingDevice also caps bound sets at 16, including reserved set zero.
+		const uint32_t set = layouts.size() + 1;
+		RenderingDevice *rd = RD::get_singleton();
+		if (set >= 16 || (rd && set >= rd->limit_get(RD::LIMIT_MAX_BOUND_UNIFORM_SETS))) {
+			declaration_error = vformat("Render feature '%s' exceeds the available descriptor sets.", declaring_feature);
+			return;
+		}
+		layout = &layouts.insert(declaring_feature, Layout())->value;
+		layout->index = set;
+	}
+	for (const Layout::Input &input : layout->inputs) {
+		if (input.binding == p_binding) {
+			declaration_error = vformat("Render feature '%s' uses descriptor binding %d more than once.", declaring_feature, p_binding);
+			return;
+		}
+	}
+	layout->inputs.push_back({ p_name, p_binding });
 }
 
 void ShadingBindings::offer(const StringName &p_name, ResourceKind p_kind) {
@@ -166,6 +188,48 @@ ResourceHandle ShadingBindings::Frame::read_optional(FrameGraph::PassBuilder &p_
 	return handle;
 }
 
+ShadingBindings::DescriptorSet ShadingBindings::Frame::read_set(FrameGraph::PassBuilder &p_pass,
+		const StringName &p_feature) {
+	ERR_FAIL_NULL_V(bindings, DescriptorSet());
+	const Layout *layout = bindings->layouts.getptr(p_feature);
+	ERR_FAIL_NULL_V_MSG(layout, DescriptorSet(), vformat("Render feature '%s' has no descriptor layout.", p_feature));
+	DescriptorSet set;
+	set.index = layout->index;
+	for (const Layout::Input &input : layout->inputs) {
+		set.reads.push_back({ input.binding, read_optional(p_pass, input.name) });
+	}
+	return set;
+}
+
+ShadingFeatureMask ShadingBindings::DescriptorSet::get_mask() const {
+	return index == 0 || index > 64 ? 0 : (ShadingFeatureMask(1) << (index - 1));
+}
+
+RID ShadingBindings::DescriptorSet::create(FrameGraph::PassContext &p_pass, RID p_shader, RID p_sampler) const {
+	ERR_FAIL_COND_V(index == 0 || !p_shader.is_valid(), RID());
+	RenderingDevice *rd = RD::get_singleton();
+	ERR_FAIL_NULL_V(rd, RID());
+	Vector<RD::Uniform> uniforms;
+	for (const Read &read : reads) {
+		RD::Uniform uniform;
+		uniform.binding = read.binding;
+		RID resource;
+		if (read.resource.kind == RESOURCE_BUFFER) {
+			uniform.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+			resource = p_pass.buffer(read.resource);
+		} else {
+			ERR_FAIL_COND_V(!p_sampler.is_valid(), RID());
+			uniform.uniform_type = RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE;
+			uniform.append_id(p_sampler);
+			resource = p_pass.texture(read.resource);
+		}
+		ERR_FAIL_COND_V(!resource.is_valid(), RID());
+		uniform.append_id(resource);
+		uniforms.push_back(uniform);
+	}
+	return rd->uniform_set_create(uniforms, p_shader, index);
+}
+
 bool ShadingBindings::run_device_self_test(String &r_error) {
 	class Producer : public RenderFeature {
 	public:
@@ -192,7 +256,7 @@ bool ShadingBindings::run_device_self_test(String &r_error) {
 		StringName get_name() const override { return "lighting"; }
 		void declare_bindings(ShadingBindings &p_bindings) override {
 			p_bindings.declare_optional("indirect_lighting", BLACK_TEXTURE);
-			p_bindings.declare_optional("empty_data", EMPTY_STORAGE_BUFFER);
+			p_bindings.declare_optional("empty_data", EMPTY_STORAGE_BUFFER, 1);
 		}
 		void add_passes(FrameGraph &p_graph, SceneContext &p_scene) override {
 			auto pass = p_graph.add_pass("Read shading bindings", PASS_UNSAFE, ANCHOR_LIGHTING);
@@ -274,4 +338,90 @@ bool ShadingBindings::run_device_self_test(String &r_error) {
 		r_error = "the published shading binding did not replace the neutral default";
 	}
 	return used_producer;
+}
+
+bool ShadingBindings::run_descriptor_self_test(String &r_error) {
+	class DescriptorProbe : public RenderFeature {
+	public:
+		StringName name;
+		Fallback fallback;
+		DescriptorSet reads;
+		RID shader;
+		RID sampler;
+		RID descriptor_set;
+
+		DescriptorProbe(const char *p_name, Fallback p_fallback) : name(p_name), fallback(p_fallback) {}
+		StringName get_name() const override { return name; }
+		void declare_bindings(ShadingBindings &p_bindings) override {
+			p_bindings.declare_optional(name, fallback);
+		}
+		void add_passes(FrameGraph &p_graph, SceneContext &p_scene) override {
+			auto pass = p_graph.add_pass(name, PASS_UNSAFE, ANCHOR_UPDATE);
+			reads = p_scene.get_shading_bindings().read_set(pass, name);
+			pass.record([](FrameGraph::PassContext &p_context, void *p_data) {
+				auto &probe = *static_cast<DescriptorProbe *>(p_data);
+				probe.descriptor_set = probe.reads.create(p_context, probe.shader, probe.sampler);
+			}, this);
+		}
+	};
+	DescriptorProbe illumination("illumination", WHITE_TEXTURE);
+	DescriptorProbe temporal("temporal", EMPTY_STORAGE_BUFFER);
+	RenderFeatureRegistry registry;
+	if (!registry.add(illumination, r_error) || !registry.add(temporal, r_error) || !registry.initialize(r_error)) {
+		return false;
+	}
+
+	Ref<RDShaderFile> file;
+	file.instantiate();
+	const char *source = R"glsl(
+#[compute]
+#version 450
+layout(local_size_x = 1) in;
+layout(set = 0, binding = 0, std430) buffer Result { vec4 value; } result_data;
+layout(set = 1, binding = 0) uniform sampler2D illumination_input;
+layout(set = 2, binding = 0, std430) readonly buffer History { vec4 value; } history_data;
+void main() {
+	result_data.value = texelFetch(illumination_input, ivec2(0), 0) + history_data.value;
+}
+)glsl";
+	if (file->parse_versions_from_text(source) != OK) {
+		r_error = "unable to compile the feature descriptor test shader";
+		return false;
+	}
+	RenderingDevice *rd = RD::get_singleton();
+	const RID shader = rd->shader_create_from_spirv(file->get_spirv_stages(), "FrameGraphFeatureSets");
+	const RID sampler = rd->sampler_create(RD::SamplerState());
+	illumination.shader = temporal.shader = shader;
+	illumination.sampler = sampler;
+
+	FrameSize size;
+	size.internal_size = size.target_size = Vector2i(4, 4);
+	FrameGraph graph;
+	graph.set_dump_suppressed(true);
+	SceneContext context;
+	context.begin_inputs(graph, size, RD::DATA_FORMAT_R8G8B8A8_UNORM,
+			Transform3D(), Projection(), false, 0);
+	registry.build(context);
+	const bool executed = shader.is_valid() && sampler.is_valid() && graph.compile(r_error) && graph.execute(r_error);
+	const bool distinct_sets = illumination.reads.index == 1 && temporal.reads.index == 2 &&
+			illumination.descriptor_set.is_valid() && temporal.descriptor_set.is_valid() &&
+			illumination.descriptor_set != temporal.descriptor_set;
+	CustomPipelineCache::Identity base;
+	base.shader = shader;
+	base.shading_features = illumination.reads.get_mask();
+	CustomPipelineCache::Identity expanded = base;
+	expanded.shading_features |= temporal.reads.get_mask();
+	const bool distinct_pipelines = !base.operator==(expanded) &&
+			base.get_stable_diagnostic_hash() != expanded.get_stable_diagnostic_hash();
+	context.end();
+	for (const RID rid : { illumination.descriptor_set, temporal.descriptor_set, shader, sampler }) {
+		if (rid.is_valid()) {
+			rd->free_rid(rid);
+		}
+	}
+	if (!executed || !distinct_sets || !distinct_pipelines) {
+		r_error = "feature sets did not create separate uniform sets and pipeline keys for the same shader";
+		return false;
+	}
+	return true;
 }

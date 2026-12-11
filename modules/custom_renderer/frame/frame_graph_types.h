@@ -37,6 +37,8 @@
 #include "core/templates/rid.h"
 #include "servers/rendering/rendering_device.h"
 
+using ShadingFeatureMask = uint64_t;
+
 // The frame graph has one record per resource and one per pass, and passes name
 // the records by handle. A handle carries the index and the kind it names, so a
 // buffer handle can never be read as a texture one; the kind is checked wherever

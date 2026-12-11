@@ -33,6 +33,7 @@
 
 #include "core/templates/hash_map.h"
 #include "core/templates/hash_set.h"
+#include "frame/frame_graph_types.h"
 #include "servers/rendering/renderer_rd/pipeline_hash_map_rd.h"
 #include "servers/rendering/rendering_device.h"
 
@@ -53,6 +54,7 @@ public:
 		uint32_t view_count = 1;
 		uint32_t input_mask = 0;
 		uint64_t shader_semantic_hash = 0;
+		ShadingFeatureMask shading_features = 0;
 		RD::DataFormat color_format = RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
 		RD::DataFormat depth_format = RD::DATA_FORMAT_D32_SFLOAT;
 		bool vrs_enabled = false;
