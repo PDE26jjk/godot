@@ -29,10 +29,35 @@
 /**************************************************************************/
 
 
-// Filled by task 6.4 of the frame architecture change.
-// See docs/frame_architecture_execution.md for the agreement it follows.
+#include "frame/features/material_compatibility_feature.h"
 
-namespace {
-// Keeps the module archive free of LNK4221 while this file is empty.
-constexpr int kUnimplementedTranslationUnit = 0;
-} // namespace
+#include "frame/clustered_shading_strategy.h"
+#include "frame/clustered_shading_strategy_internal.h"
+#include "frame/custom_renderer_profiling.h"
+#include "tools/direct_path_statistics.h"
+
+
+void MaterialCompatibilityFeature::add_passes(FrameGraph &p_graph, SceneContext &p_scene) {
+	if (!strategy.forward_material_compatibility_pass ||
+			strategy.forward_material_compatibility_pass->get_last_prepared_draw_count() == 0) {
+		p_graph.skip_pass("Forward Material Compatibility", ANCHOR_POST_TRANSPARENT, "No prepared compatibility draws");
+		return;
+	}
+
+	auto &state = strategy.frame_passes;
+	auto &frame = *state.frame;
+	auto pass = p_graph.add_pass("Forward Material Compatibility", PASS_UNSAFE, ANCHOR_POST_TRANSPARENT);
+	pass.describe(get_name(), "Run the engine material pass after the renderer's own surfaces",
+			{ "Records the engine material draw list and uses its prepared shader bindings" });
+	pass.read(state.scene_color);
+	pass.read(state.depth);
+	state.scene_color = p_graph.external_texture("Compatibility Scene Color", frame.get_color_texture());
+	state.depth = p_graph.external_texture("Compatibility Depth", frame.get_depth_texture());
+	pass.write(state.scene_color);
+	pass.write(state.depth);
+	pass.record([](FrameGraph::PassContext &, void *p_data) {
+		auto &self = *static_cast<MaterialCompatibilityFeature *>(p_data);
+		auto &frame = *self.strategy.frame_passes.frame;
+		self.strategy.forward_material_compatibility_pass->render(frame.render_data, frame.framebuffer);
+	}, this);
+}

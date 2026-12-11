@@ -52,6 +52,9 @@ public:
 		double time;
 		SceneContext context;
 
+		RID get_color_texture() const;
+		RID get_depth_texture() const;
+
 		void begin(uint32_t p_storage_slot) {
 			context.begin(render_data, p_storage_slot, &texture_history, &camera_history,
 					time, frame_number, graph);

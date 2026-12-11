@@ -29,10 +29,264 @@
 /**************************************************************************/
 
 
-// Filled by task 6.4 of the frame architecture change.
-// See docs/frame_architecture_execution.md for the agreement it follows.
+#include "frame/features/forward_surface_feature.h"
 
-namespace {
-// Keeps the module archive free of LNK4221 while this file is empty.
-constexpr int kUnimplementedTranslationUnit = 0;
-} // namespace
+#include "frame/clustered_shading_strategy.h"
+#include "frame/clustered_shading_strategy_internal.h"
+#include "frame/custom_renderer_profiling.h"
+#include "tools/direct_path_statistics.h"
+
+
+void ForwardSurfaceFeature::add_passes(FrameGraph &p_graph, SceneContext &p_scene) {
+	auto &state = strategy.frame_passes;
+	if (!strategy.deferred_active || !state.lit_color.is_valid()) {
+		p_graph.skip_pass("Record Forward Opaque Surfaces", ANCHOR_FORWARD, "The deferred path is inactive");
+		p_graph.skip_pass("Record Transparent Lighting", ANCHOR_TRANSPARENT, "The fallback path handles these surfaces");
+		return;
+	}
+	const auto &frame = *state.frame;
+	state.scene_color = state.lit_color;
+	state.batch_commands = p_graph.external_buffer("Batch Indirect Commands", strategy.gpu_storage->get_command_buffer());
+	bool has_opaque_forward = false;
+	for (const auto &item : strategy.draw_items) {
+		if (!item.transparent && !item.deferred_eligible && item.pipeline.is_valid()) {
+			has_opaque_forward = true;
+			break;
+		}
+	}
+	for (const bool transparent : { false, true }) {
+		if (!transparent && !has_opaque_forward) {
+			p_graph.skip_pass("Record Forward Opaque Surfaces", ANCHOR_FORWARD, "No forward opaque draw items");
+			continue;
+		}
+		auto pass = p_graph.add_pass(transparent ? "Record Transparent Lighting" : "Record Forward Opaque Surfaces",
+				PASS_RASTER, transparent ? ANCHOR_TRANSPARENT : ANCHOR_FORWARD);
+		pass.describe(get_name(), transparent ? "Composite the sorted transparent draws" : "Draw opaque surfaces outside the G-buffer");
+		const auto &lists = strategy.surface_routing.get_lists();
+		pass.read(lists.draws);
+		pass.read(lists.batches);
+		pass.read(state.batch_commands);
+		pass.read(state.scene_color);
+		pass.read(state.depth);
+		for (ResourceHandle resource : state.clusters) {
+			pass.read(resource);
+		}
+		state.scene_color = p_graph.external_texture(transparent ? "Transparent Scene Color" : "Forward Opaque Color",
+				frame.get_color_texture());
+		state.depth = p_graph.external_texture(transparent ? "Transparent Depth" : "Forward Opaque Depth",
+				frame.get_depth_texture());
+		pass.write(state.scene_color);
+		pass.write(state.depth);
+		pass.render_target(frame.framebuffer);
+		if (transparent) {
+			pass.record([](FrameGraph::PassContext &p_pass, void *p_data) {
+				static_cast<ForwardSurfaceFeature *>(p_data)->_record(p_pass, true);
+			}, this);
+		} else {
+			pass.record([](FrameGraph::PassContext &p_pass, void *p_data) {
+				static_cast<ForwardSurfaceFeature *>(p_data)->_record(p_pass, false);
+			}, this);
+		}
+	}
+}
+
+void ForwardSurfaceFeature::_record(FrameGraph::PassContext &p_pass, bool p_transparent) {
+	using DrawItem = ClusteredShadingStrategy::DrawItem;
+	using BatchGroup = ClusteredShadingStrategy::BatchGroup;
+	const auto &lists = strategy.surface_routing.get_lists();
+	const auto routed_draws = p_pass.read_list<DrawItem>(lists.draws);
+	const auto routed_batches = p_pass.read_list<BatchGroup>(lists.batches);
+	const RID command_buffer = p_pass.buffer(strategy.frame_passes.batch_commands);
+	RenderingDevice *rd = RD::get_singleton();
+	const RD::DrawListID draw_list = p_pass.draw_list;
+	rd->draw_command_begin_label("CR: Forward Clustered PBR");
+	RendererStatistics::get_singleton().set_draw_list_active(true);
+	Vector<int32_t> forward_group_at_item;
+	forward_group_at_item.resize(routed_draws.size());
+	forward_group_at_item.fill(-1);
+	Vector<uint8_t> grouped_forward_items;
+	grouped_forward_items.resize(routed_draws.size());
+	grouped_forward_items.fill(0);
+	for (uint32_t group_index = 0;
+			group_index < uint32_t(routed_batches.size());
+			group_index++) {
+		const BatchGroup &group = routed_batches[group_index];
+		if ((group.pipeline_key.shader_mode !=
+							ClusteredShadingStrategy::SHADER_MODE_FORWARD_LIT &&
+					group.pipeline_key.shader_mode !=
+							ClusteredShadingStrategy::SHADER_MODE_MATERIAL_PAGE) ||
+				group.command_count == 0 ||
+				group.first_item_index >=
+						uint32_t(routed_draws.size())) {
+			continue;
+		}
+		forward_group_at_item.write[group.first_item_index] =
+				int32_t(group_index);
+		for (const uint32_t item_index :
+				group.item_indices) {
+			grouped_forward_items.write[item_index] = 1;
+		}
+	}
+	const bool native_multi_draw =
+			rd->has_feature(RD::SUPPORTS_MULTI_DRAW_INDIRECT) &&
+			rd->has_feature(
+					RD::SUPPORTS_DRAW_INDIRECT_FIRST_INSTANCE) &&
+			!strategy.force_single_indirect;
+	auto draw_forward_group = [&](const BatchGroup &group) {
+		if (group.pipeline.is_null() ||
+				group.uniform_set.is_null() ||
+				group.vertex_array.is_null() ||
+				group.index_array.is_null() ||
+				group.command_count == 0) {
+			return;
+		}
+		RendererStatistics::get_singleton().record_pipeline_bind();
+		rd->draw_list_bind_render_pipeline(
+				draw_list, group.pipeline);
+		RendererStatistics::get_singleton().record_material_bind();
+		rd->draw_list_bind_uniform_set(
+				draw_list, group.uniform_set, 0);
+		RendererStatistics::get_singleton().record_vertex_array_bind();
+		rd->draw_list_bind_vertex_array(
+				draw_list, group.vertex_array);
+		rd->draw_list_bind_index_array(
+				draw_list, group.index_array);
+		const uint32_t command_size =
+				sizeof(GPUBatching::IndirectIndexedCommand);
+		if (native_multi_draw) {
+			rd->draw_list_draw_indirect(
+					draw_list,
+					true,
+					command_buffer,
+					group.command_offset * command_size,
+					group.command_count,
+					command_size);
+		} else {
+			for (uint32_t command = 0;
+					command < group.command_count;
+					command++) {
+				rd->draw_list_draw_indirect(
+						draw_list,
+						true,
+						command_buffer,
+						(group.command_offset + command) *
+								command_size,
+						1,
+						command_size);
+			}
+		}
+		if (group.pipeline_key.shader_mode ==
+				ClusteredShadingStrategy::SHADER_MODE_FORWARD_LIT) {
+			RendererStatistics::get_singleton()
+					.record_transparent_draw();
+		} else {
+			RendererStatistics::get_singleton()
+					.record_opaque_draw(group.command_count);
+			RendererStatistics::get_singleton()
+					.record_direct_fallback_draw();
+		}
+	};
+	RID previous_pipeline;
+	RID previous_uniform_set;
+	RID previous_vertex_array;
+	RID previous_index_array;
+	for (uint32_t item_index = 0;
+			item_index < uint32_t(routed_draws.size());
+			item_index++) {
+		const DrawItem &item = routed_draws[item_index];
+		if (item.transparent != p_transparent) {
+			continue;
+		}
+		if (grouped_forward_items[item_index] != 0) {
+			const int32_t group_index =
+					forward_group_at_item[item_index];
+			if (group_index >= 0) {
+				draw_forward_group(
+						routed_batches[group_index]);
+			}
+			continue;
+		}
+		if (item.deferred_eligible ||
+				item.pipeline.is_null() ||
+				item.material_uniform_set.is_null()) {
+			continue;
+		}
+		if (previous_pipeline != item.pipeline) {
+			RendererStatistics::get_singleton().record_pipeline_bind();
+			rd->draw_list_bind_render_pipeline(
+					draw_list, item.pipeline);
+			previous_pipeline = item.pipeline;
+		}
+		if (previous_uniform_set != item.material_uniform_set) {
+			RendererStatistics::get_singleton().record_material_bind();
+			rd->draw_list_bind_uniform_set(
+					draw_list,
+					item.material_uniform_set,
+					0);
+			previous_uniform_set = item.material_uniform_set;
+		}
+		if (previous_vertex_array != item.vertex_array) {
+			RendererStatistics::get_singleton().record_vertex_array_bind();
+			rd->draw_list_bind_vertex_array(
+					draw_list, item.vertex_array);
+			previous_vertex_array = item.vertex_array;
+		}
+		if (item.index_array.is_valid() &&
+				previous_index_array != item.index_array) {
+			rd->draw_list_bind_index_array(
+					draw_list, item.index_array);
+			previous_index_array = item.index_array;
+		}
+		if (item.pipeline_key.shader_mode == ClusteredShadingStrategy::SHADER_MODE_MATERIAL_PAGE) {
+			const BatchDrawIndex draw_index = { item.instance_index };
+			rd->draw_list_set_push_constant(
+					draw_list,
+					&draw_index,
+					sizeof(draw_index));
+		} else {
+			DirectDrawData draw_data;
+			store_affine_transform(item.transform, draw_data.transform);
+			draw_data.albedo[0] = item.albedo.r;
+			draw_data.albedo[1] = item.albedo.g;
+			draw_data.albedo[2] = item.albedo.b;
+			draw_data.albedo[3] = item.albedo.a;
+			draw_data.sampler_class = item.sampler_class;
+			draw_data.flags = item.material_flags;
+			draw_data.uv_transform[0] = item.uv1_scale.x;
+			draw_data.uv_transform[1] = item.uv1_scale.y;
+			draw_data.uv_transform[2] = item.uv1_offset.x;
+			draw_data.uv_transform[3] = item.uv1_offset.y;
+			rd->draw_list_set_push_constant(
+					draw_list,
+					&draw_data,
+					sizeof(draw_data));
+		}
+		if (item.point_size_emulated) {
+			rd->draw_list_draw(
+					draw_list,
+					false,
+					item.vertex_count,
+					6);
+		} else if (item.index_array.is_valid()) {
+			rd->draw_list_draw(
+					draw_list, true, 1, 0);
+		} else {
+			rd->draw_list_draw(
+					draw_list,
+					false,
+					1,
+					item.vertex_count);
+		}
+		if (item.transparent) {
+			RendererStatistics::get_singleton().record_transparent_draw();
+		} else {
+			RendererStatistics::get_singleton().record_opaque_draw();
+			RendererStatistics::get_singleton().record_direct_fallback_draw();
+		}
+	}
+	RendererStatistics::get_singleton().set_draw_list_active(false);
+	rd->draw_command_end_label();
+	if (p_transparent) {
+		CUSTOM_RENDERER_PROFILE_STAGE("Composite And Transparent Complete");
+	}
+}

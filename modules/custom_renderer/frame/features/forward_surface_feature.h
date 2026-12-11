@@ -32,7 +32,19 @@
 #ifndef FORWARD_SURFACE_FEATURE_H
 #define FORWARD_SURFACE_FEATURE_H
 
-// Filled by task 6.4 of the frame architecture change. The
-// interface it declares is agreed in docs/frame_architecture_execution.md.
+#include "frame/render_feature.h"
+
+class ClusteredShadingStrategy;
+
+class ForwardSurfaceFeature : public RenderFeature {
+	ClusteredShadingStrategy &strategy;
+	void _record(FrameGraph::PassContext &p_pass, bool p_transparent);
+
+public:
+	explicit ForwardSurfaceFeature(ClusteredShadingStrategy &p_strategy) : strategy(p_strategy) {}
+	StringName get_name() const override { return "forward_surface"; }
+	Vector<StringName> get_requirements() const override { return { StringName("deferred_lighting") }; }
+	void add_passes(FrameGraph &p_graph, SceneContext &p_scene) override;
+};
 
 #endif // FORWARD_SURFACE_FEATURE_H

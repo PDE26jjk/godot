@@ -66,7 +66,7 @@ void DeferredLightingFeature::add_passes(FrameGraph &p_graph, SceneContext &p_sc
 	}
 
 	auto &frame = *state.frame;
-	const RID color = frame.render_data->render_buffers->get_internal_texture();
+	const RID color = frame.get_color_texture();
 	const auto shadow_views = p_graph.external_buffer("Deferred Shadow Views", strategy.deferred_shadow_view_buffer);
 	const auto camera = p_graph.external_buffer("Lighting Camera", strategy.camera_uniform_buffer);
 	auto shadows = p_graph.add_pass("Upload Deferred Shadows", PASS_COPY, ANCHOR_PRE_OPAQUE);

@@ -34,6 +34,18 @@
 #include "core/os/os.h"
 #include "servers/rendering/renderer_rd/storage_rd/render_scene_buffers_rd.h"
 
+RID CustomShadingStrategy::Frame::get_color_texture() const {
+	const Ref<RenderSceneBuffersRD> &buffers = render_data->render_buffers;
+	return buffers->get_msaa_3d() == RSE::VIEWPORT_MSAA_DISABLED ?
+			buffers->get_internal_texture() : buffers->get_color_msaa();
+}
+
+RID CustomShadingStrategy::Frame::get_depth_texture() const {
+	const Ref<RenderSceneBuffersRD> &buffers = render_data->render_buffers;
+	return buffers->get_msaa_3d() == RSE::VIEWPORT_MSAA_DISABLED ?
+			buffers->get_depth_texture() : buffers->get_depth_msaa();
+}
+
 bool ClusteredShadingStrategy::prepare(Frame &p_frame) {
 	frame_passes = FramePasses();
 	if (!_begin_scene(p_frame.render_data)) {
@@ -45,29 +57,7 @@ bool ClusteredShadingStrategy::prepare(Frame &p_frame) {
 	frame_passes.frame = &p_frame;
 	render_features.build(p_frame.context);
 
-	// Forward and fallback recording still share the legacy draw paths.
-	const Ref<RenderSceneBuffersRD> &buffers = p_frame.render_data->render_buffers;
-	const bool use_msaa = buffers->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED;
-	const RID color = use_msaa ? buffers->get_color_msaa() : buffers->get_internal_texture();
-	const ResourceHandle target = p_frame.graph.external_texture("Scene Color", color);
-	frame_passes.scene_color = target;
-	p_frame.graph.export_resource(target);
-	auto pass = p_frame.graph.add_pass("Legacy Forward and Fallback", PASS_UNSAFE,
-			deferred_active ? ANCHOR_FORWARD : ANCHOR_OPAQUE);
-	pass.describe("clustered_adapter", "Record the remaining forward, fallback and compatibility surfaces");
-	const auto &lists = surface_routing.get_lists();
-	pass.read(lists.draws);
-	pass.read(lists.batches);
-	if (frame_passes.lit_color.is_valid()) {
-		pass.read(frame_passes.lit_color);
-		pass.read(frame_passes.depth);
-	}
-	pass.write(target);
-	pass.record([](FrameGraph::PassContext &p_pass, void *p_data) {
-		Frame &frame = *static_cast<Frame *>(p_data);
-		auto *strategy = static_cast<ClusteredShadingStrategy *>(frame.strategy);
-		strategy->_record_legacy_surfaces(p_pass, frame.render_data, frame.framebuffer, frame.clear_color);
-	}, &p_frame);
+	p_frame.graph.export_resource(frame_passes.scene_color);
 	String error;
 	if (!p_frame.graph.compile(error)) {
 		frame_passes.frame = nullptr;
@@ -83,6 +73,8 @@ bool ClusteredShadingStrategy::render(Frame &p_frame) {
 	String error;
 	const bool recorded = p_frame.graph.execute(error);
 	frame_passes.frame = nullptr;
+	clustered_light_builder->frame_end();
+	pipeline_cache->frame_end();
 	ERR_FAIL_COND_V_MSG(!recorded, false, error);
 	return true;
 }

@@ -32,7 +32,19 @@
 #ifndef FALLBACK_SURFACE_FEATURE_H
 #define FALLBACK_SURFACE_FEATURE_H
 
-// Filled by task 6.4 of the frame architecture change. The
-// interface it declares is agreed in docs/frame_architecture_execution.md.
+#include "frame/render_feature.h"
+
+class ClusteredShadingStrategy;
+
+class FallbackSurfaceFeature : public RenderFeature {
+	ClusteredShadingStrategy &strategy;
+	void _record(FrameGraph::PassContext &p_pass);
+
+public:
+	explicit FallbackSurfaceFeature(ClusteredShadingStrategy &p_strategy) : strategy(p_strategy) {}
+	StringName get_name() const override { return "fallback_surface"; }
+	Vector<StringName> get_requirements() const override { return { StringName("forward_surface") }; }
+	void add_passes(FrameGraph &p_graph, SceneContext &p_scene) override;
+};
 
 #endif // FALLBACK_SURFACE_FEATURE_H

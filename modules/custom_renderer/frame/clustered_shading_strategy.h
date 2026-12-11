@@ -42,8 +42,11 @@
 #include "frame/render_feature.h"
 #include "frame/features/surface_routing_feature.h"
 #include "frame/features/deferred_lighting_feature.h"
+#include "frame/features/fallback_surface_feature.h"
+#include "frame/features/forward_surface_feature.h"
 #include "frame/features/gpu_scene_command_feature.h"
 #include "frame/features/light_cluster_feature.h"
+#include "frame/features/material_compatibility_feature.h"
 #include "frame/features/opaque_gbuffer_feature.h"
 #include "gpu/gpu_scene_culling.h"
 
@@ -56,8 +59,11 @@ class ClusteredShadingStrategy : public CustomShadingStrategy {
 	friend class SceneCountReceiver;
 	friend class SurfaceRoutingFeature;
 	friend class DeferredLightingFeature;
+	friend class FallbackSurfaceFeature;
+	friend class ForwardSurfaceFeature;
 	friend class GPUSceneCommandFeature;
 	friend class LightClusterFeature;
+	friend class MaterialCompatibilityFeature;
 	friend class OpaqueGBufferFeature;
 
 	static constexpr uint32_t SAMPLER_CLASS_COUNT = 12;
@@ -69,6 +75,9 @@ class ClusteredShadingStrategy : public CustomShadingStrategy {
 	GPUSceneCommandFeature gpu_commands{ *this };
 	OpaqueGBufferFeature opaque_gbuffer{ *this };
 	DeferredLightingFeature deferred_lighting{ *this };
+	ForwardSurfaceFeature forward_surfaces{ *this };
+	FallbackSurfaceFeature fallback_surfaces{ *this };
+	MaterialCompatibilityFeature compatibility{ *this };
 	struct FramePasses {
 		Frame *frame = nullptr;
 		uint32_t deferred_draws = 0;
@@ -80,13 +89,12 @@ class ClusteredShadingStrategy : public CustomShadingStrategy {
 		ResourceHandle scene_records;
 		ResourceHandle scene_commands;
 		ResourceHandle scene_counts;
+		ResourceHandle batch_commands;
 		RID scene_surface_set;
 		RID scene_cull_set;
 		bool scene_draw_active = false;
 	} frame_passes;
 	bool _begin_scene(RenderDataRD *p_render_data);
-	void _record_legacy_surfaces(FrameGraph::PassContext &p_pass, RenderDataRD *p_render_data, RID p_framebuffer,
-			const Color &p_clear_color);
 	void _read_scene_command_counts(Span<GPUScene::VisibleInstance> p_instances);
 	LocalVector<ForwardSceneMaterialPass::DrawItem> forward_material_items;
 

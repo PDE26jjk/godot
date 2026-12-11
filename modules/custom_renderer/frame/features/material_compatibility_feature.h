@@ -32,7 +32,18 @@
 #ifndef MATERIAL_COMPATIBILITY_FEATURE_H
 #define MATERIAL_COMPATIBILITY_FEATURE_H
 
-// Filled by task 6.4 of the frame architecture change. The
-// interface it declares is agreed in docs/frame_architecture_execution.md.
+#include "frame/render_feature.h"
+
+class ClusteredShadingStrategy;
+
+class MaterialCompatibilityFeature : public RenderFeature {
+	ClusteredShadingStrategy &strategy;
+
+public:
+	explicit MaterialCompatibilityFeature(ClusteredShadingStrategy &p_strategy) : strategy(p_strategy) {}
+	StringName get_name() const override { return "material_compatibility"; }
+	Vector<StringName> get_requirements() const override { return { StringName("fallback_surface") }; }
+	void add_passes(FrameGraph &p_graph, SceneContext &p_scene) override;
+};
 
 #endif // MATERIAL_COMPATIBILITY_FEATURE_H
