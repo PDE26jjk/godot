@@ -41,7 +41,7 @@ namespace {
 // Walks the unemitted passes of one anchor and returns the slots that lie on a
 // dependency cycle. A pass that only waits behind the cycle is not part of it, so
 // the report does not blame it.
-void collect_cycle(const Vector<FrameGraph::PassRecord> &p_passes,
+void collect_cycle(const LocalVector<FrameGraph::PassRecord> &p_passes,
 		const Vector<uint32_t> &p_group, const Vector<uint8_t> &p_emitted,
 		Vector<int> &r_cycle) {
 	int start = -1;
@@ -150,7 +150,7 @@ void FrameGraph::_insert_snapshot_copies() {
 			continue;
 		}
 		const Vector<ResourceHandle> requests = passes[index].snapshots;
-		passes.write[index].snapshots.clear();
+		passes[index].snapshots.clear();
 		for (const ResourceHandle &handle : requests) {
 			// A copy is needed only when a pass of a later anchor, or a later pass of
 			// this anchor, writes the resource; otherwise nothing can change between
@@ -165,7 +165,7 @@ void FrameGraph::_insert_snapshot_copies() {
 			if (!overwritten) {
 				PassAccess access;
 				access.resource = handle;
-				passes.write[index].reads.push_back(access);
+				passes[index].reads.push_back(access);
 				continue;
 			}
 
@@ -201,7 +201,7 @@ void FrameGraph::_insert_snapshot_copies() {
 			} else {
 				ERR_CONTINUE_MSG(true, "read_snapshot: only a texture or a buffer is copied.");
 			}
-			resources.write[handle.index].snapshotted = true;
+			resources[handle.index].snapshotted = true;
 
 			PassRecord copy;
 			copy.name = vformat("%s snapshot", passes[index].name);
@@ -225,15 +225,14 @@ void FrameGraph::_insert_snapshot_copies() {
 
 			PassHandle copy_handle;
 			copy_handle.index = uint32_t(passes.size());
-			passes.push_back(copy);
-			passes.write[index].dependencies.push_back(copy_handle);
+			passes.push_back(std::move(copy));
+			passes[index].dependencies.push_back(copy_handle);
 			PassAccess read_copy;
 			read_copy.resource = target;
 			read_copy.snapshot_source = handle;
-			passes.write[index].reads.push_back(read_copy);
+			passes[index].reads.push_back(read_copy);
 		}
 	}
-	_refresh_statistics();
 }
 
 bool FrameGraph::_pass_reads(uint32_t p_pass, ResourceHandle p_resource) const {
@@ -430,7 +429,7 @@ void FrameGraph::_assign_lifetimes() {
 			if (read.resource.index >= resources.size()) {
 				continue;
 			}
-			ResourceRecord &record = resources.write[read.resource.index];
+			ResourceRecord &record = resources[read.resource.index];
 			record.first_use = MIN(record.first_use, order);
 			record.last_use = MAX(record.last_use, order);
 		}
@@ -438,7 +437,7 @@ void FrameGraph::_assign_lifetimes() {
 			if (write.resource.index >= resources.size()) {
 				continue;
 			}
-			ResourceRecord &record = resources.write[write.resource.index];
+			ResourceRecord &record = resources[write.resource.index];
 			record.first_use = MIN(record.first_use, order);
 			record.last_use = MAX(record.last_use, order);
 		}
@@ -496,6 +495,9 @@ void FrameGraph::_fill_pool_entry(PoolEntry &r_entry, const ResourceRecord &p_re
 }
 
 void FrameGraph::_assign_pool() {
+	if (statistics.transients == 0) {
+		return;
+	}
 	for (uint32_t order = 0; order < schedule.size(); order++) {
 		for (uint32_t entry = 0; entry < pool.size(); entry++) {
 			if (pool[entry].in_use && pool[entry].last_use < order) {
@@ -508,7 +510,7 @@ void FrameGraph::_assign_pool() {
 			if (write.resource.index >= resources.size()) {
 				continue;
 			}
-			ResourceRecord &record = resources.write[write.resource.index];
+			ResourceRecord &record = resources[write.resource.index];
 			if (record.lifetime != LIFETIME_TRANSIENT || record.pool_index != UINT32_MAX) {
 				continue;
 			}
@@ -638,12 +640,12 @@ bool FrameGraph::compile(String &r_error) {
 		pool.write[index].assigned_this_compile = false;
 	}
 	for (uint32_t index = 0; index < resources.size(); index++) {
-		resources.write[index].first_use = UINT32_MAX;
+		resources[index].first_use = UINT32_MAX;
 		// The last use starts at zero, not at UINT32_MAX, because it is built with
 		// MAX and an unset sentinel would win over every real position.
-		resources.write[index].last_use = 0;
-		resources.write[index].pool_index = UINT32_MAX;
-		resources.write[index].generation = 0;
+		resources[index].last_use = 0;
+		resources[index].pool_index = UINT32_MAX;
+		resources[index].generation = 0;
 	}
 
 	if (!_validate_edges(r_error)) {

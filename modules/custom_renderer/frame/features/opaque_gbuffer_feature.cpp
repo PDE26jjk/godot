@@ -316,7 +316,7 @@ void main() {
 		registry.build(context);
 		const ResourceHandle color = graph.create_texture("opaque color", color_desc);
 		graph.export_resource(color);
-		auto pass = graph.add_pass("Opaque surface outputs", PASS_RASTER, ANCHOR_OPAQUE);
+		auto pass = graph.add_pass(SNAME("Opaque surface outputs"), PASS_RASTER, ANCHOR_OPAQUE);
 		const auto extra = declare_targets(graph, pass, { color }, {}, variant, RD::DRAW_CLEAR_ALL);
 		RID pipeline;
 		pass.record([](FrameGraph::PassContext &p_context, void *p_data) {
@@ -425,16 +425,18 @@ void OpaqueGBufferFeature::add_passes(FrameGraph &p_graph, SceneContext &p_scene
 		return;
 	}
 	frame.gbuffer = {
-		p_graph.external_texture("G-buffer Position", strategy.deferred_position_texture),
-		p_graph.external_texture("G-buffer Normal Roughness", strategy.deferred_normal_roughness_texture),
-		p_graph.external_texture("G-buffer Albedo", strategy.deferred_albedo_texture),
-		p_graph.external_texture("G-buffer Material", strategy.deferred_material_texture),
-		p_graph.external_texture("G-buffer Emission", strategy.deferred_emission_texture),
+		p_graph.external_texture(SNAME("G-buffer Position"), strategy.deferred_position_texture),
+		p_graph.external_texture(SNAME("G-buffer Normal Roughness"), strategy.deferred_normal_roughness_texture),
+		p_graph.external_texture(SNAME("G-buffer Albedo"), strategy.deferred_albedo_texture),
+		p_graph.external_texture(SNAME("G-buffer Material"), strategy.deferred_material_texture),
+		p_graph.external_texture(SNAME("G-buffer Emission"), strategy.deferred_emission_texture),
 	};
-	frame.depth = p_graph.external_texture("Opaque Depth", strategy.deferred_depth_texture);
-	auto pass = p_graph.add_pass("Record Opaque Surface Pass", PASS_RASTER, ANCHOR_OPAQUE);
-	pass.describe(get_name(), vformat("%d deferred draw items, %d GPU scene instances",
-			frame.deferred_draws, strategy.scene_entries.size()));
+	frame.depth = p_graph.external_texture(SNAME("Opaque Depth"), strategy.deferred_depth_texture);
+	auto pass = p_graph.add_pass(SNAME("Record Opaque Surface Pass"), PASS_RASTER, ANCHOR_OPAQUE);
+	if (p_graph.should_dump()) {
+		pass.describe(get_name(), vformat("%d deferred draw items, %d GPU scene instances",
+				frame.deferred_draws, strategy.scene_entries.size()));
+	}
 	pass.read(strategy.surface_routing.get_lists().draws);
 	if (frame.scene_commands.is_valid()) {
 		pass.read(frame.scene_records);

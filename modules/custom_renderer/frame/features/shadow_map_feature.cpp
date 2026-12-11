@@ -45,11 +45,13 @@ void ShadowMapFeature::add_host_pass(CustomShadingStrategy::Frame &p_frame) {
 		return;
 	}
 	const SceneHost::ShadowAtlases atlases = p_frame.host->get_shadow_atlases(*p_frame.render_data);
-	p_frame.shadow_atlases[0] = graph.external_texture("Directional Shadow Atlas", atlases.directional);
-	p_frame.shadow_atlases[1] = graph.external_texture("Positional Shadow Atlas", atlases.positional);
-	auto pass = graph.add_pass("Shadow Maps", PASS_UNSAFE, ANCHOR_SHADOWS);
-	pass.describe("shadow_map", "Record the host's shadow-map work before lighting",
-			{ "Updates the shadow atlas allocator and caster store", "Updates shadow warm-up and reuse state" });
+	p_frame.shadow_atlases[0] = graph.external_texture(SNAME("Directional Shadow Atlas"), atlases.directional);
+	p_frame.shadow_atlases[1] = graph.external_texture(SNAME("Positional Shadow Atlas"), atlases.positional);
+	auto pass = graph.add_pass(SNAME("Shadow Maps"), PASS_UNSAFE, ANCHOR_SHADOWS);
+	if (graph.should_dump()) {
+		pass.describe("shadow_map", "Record the host's shadow-map work before lighting",
+				{ "Updates the shadow atlas allocator and caster store", "Updates shadow warm-up and reuse state" });
+	}
 	pass.write(p_frame.shadow_atlases[0]);
 	pass.write(p_frame.shadow_atlases[1]);
 	pass.record([](FrameGraph::PassContext &p_pass, void *p_data) {

@@ -39,12 +39,14 @@ void PresentFeature::add_passes(FrameGraph &p_graph, SceneContext &p_scene) {
 
 void PresentFeature::add_host_pass(CustomShadingStrategy::Frame &p_frame, ResourceHandle p_scene_color,
 		bool p_finalize_pipeline_cache) {
-	auto pass = p_frame.graph.add_pass("Present", PASS_UNSAFE, ANCHOR_PRESENT);
+	auto pass = p_frame.graph.add_pass(SNAME("Present"), PASS_UNSAFE, ANCHOR_PRESENT);
 	Vector<String> effects{ "Runs the MSAA resolve, post-processing, tonemapping and render-target handoff" };
 	if (p_finalize_pipeline_cache) {
 		effects.push_back("The adapter closes the pipeline cache before recording this pass");
 	}
-	pass.describe("present", "Resolve and hand off the completed scene color", effects);
+	if (p_frame.graph.should_dump()) {
+		pass.describe("present", "Resolve and hand off the completed scene color", effects);
+	}
 	pass.read(p_scene_color);
 	pass.record([](FrameGraph::PassContext &p_pass, void *p_data) {
 		auto &frame = *static_cast<CustomShadingStrategy::Frame *>(p_data);

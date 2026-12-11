@@ -786,6 +786,8 @@ bool DirectPathBenchmark::_collect_frame_sample(double p_frame_msec, String &r_e
 	sample.structural_counters.erase("pipeline_failed_identity_reuses");
 	sample.structural_counters.erase("pipeline_cache_evictions");
 	sample.structural_counters.erase("pipeline_pre_draw_wait_usec");
+	sample.structural_counters.erase("frame_graph_declare_usec");
+	sample.structural_counters.erase("frame_graph_compile_usec");
 	sample.structural_counters.erase("batching_frame_slot");
 	sample.structural_counters.erase("geometry_conversion_usec");
 	sample.structural_counters.erase("geometry_upload_usec");

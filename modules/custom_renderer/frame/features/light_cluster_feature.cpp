@@ -40,10 +40,12 @@ void LightClusterFeature::add_passes(FrameGraph &p_graph, SceneContext &p_scene)
 	}
 
 	ClusteredLightBuilder &builder = *strategy.clustered_light_builder;
-	const auto counts_cleared = p_graph.external_buffer("Cleared Cluster Counts", builder.get_counts_buffer());
-	const auto runtime_cleared = p_graph.external_buffer("Cleared Cluster Runtime State", builder.get_runtime_state_buffer());
-	auto clear = p_graph.add_pass("Clear Light Clusters", PASS_COPY, ANCHOR_PRE_OPAQUE);
-	clear.describe(get_name(), "Reset counters before cluster construction");
+	const auto counts_cleared = p_graph.external_buffer(SNAME("Cleared Cluster Counts"), builder.get_counts_buffer());
+	const auto runtime_cleared = p_graph.external_buffer(SNAME("Cleared Cluster Runtime State"), builder.get_runtime_state_buffer());
+	auto clear = p_graph.add_pass(SNAME("Clear Light Clusters"), PASS_COPY, ANCHOR_PRE_OPAQUE);
+	if (p_graph.should_dump()) {
+		clear.describe(get_name(), "Reset counters before cluster construction");
+	}
 	clear.write(counts_cleared);
 	clear.write(runtime_cleared);
 	clear.record([](FrameGraph::PassContext &, void *p_data) {
@@ -51,20 +53,22 @@ void LightClusterFeature::add_passes(FrameGraph &p_graph, SceneContext &p_scene)
 		self.strategy.clustered_light_builder->clear(self.strategy.deferred_light_count);
 	}, this);
 
-	auto pass = p_graph.add_pass("Build Light Clusters", PASS_COMPUTE, ANCHOR_PRE_OPAQUE);
-	pass.describe(get_name(), "Deferred shading and forward lighting use clustered lights");
+	auto pass = p_graph.add_pass(SNAME("Build Light Clusters"), PASS_COMPUTE, ANCHOR_PRE_OPAQUE);
+	if (p_graph.should_dump()) {
+		pass.describe(get_name(), "Deferred shading and forward lighting use clustered lights");
+	}
 	pass.depends_on(clear.get_handle());
 	pass.read(counts_cleared);
 	pass.read(runtime_cleared);
-	pass.read(p_graph.external_buffer("Cluster Camera", strategy.camera_uniform_buffer));
-	pass.read(p_graph.external_buffer("Cluster Light Records", strategy.deferred_light_buffer));
-	pass.read(p_graph.external_buffer("Cluster Visible Lights", strategy.deferred_visible_light_buffer));
+	pass.read(p_graph.external_buffer(SNAME("Cluster Camera"), strategy.camera_uniform_buffer));
+	pass.read(p_graph.external_buffer(SNAME("Cluster Light Records"), strategy.deferred_light_buffer));
+	pass.read(p_graph.external_buffer(SNAME("Cluster Visible Lights"), strategy.deferred_visible_light_buffer));
 	strategy.frame_passes.clusters = {
-		p_graph.external_buffer("Cluster Offsets", builder.get_offsets_buffer()),
-		p_graph.external_buffer("Cluster Counts", builder.get_counts_buffer()),
-		p_graph.external_buffer("Cluster Local Light Indices", builder.get_local_index_buffer()),
-		p_graph.external_buffer("Cluster Global Light Indices", builder.get_global_index_buffer()),
-		p_graph.external_buffer("Cluster Runtime State", builder.get_runtime_state_buffer()),
+		p_graph.external_buffer(SNAME("Cluster Offsets"), builder.get_offsets_buffer()),
+		p_graph.external_buffer(SNAME("Cluster Counts"), builder.get_counts_buffer()),
+		p_graph.external_buffer(SNAME("Cluster Local Light Indices"), builder.get_local_index_buffer()),
+		p_graph.external_buffer(SNAME("Cluster Global Light Indices"), builder.get_global_index_buffer()),
+		p_graph.external_buffer(SNAME("Cluster Runtime State"), builder.get_runtime_state_buffer()),
 	};
 	for (ResourceHandle resource : strategy.frame_passes.clusters) {
 		pass.write(resource);

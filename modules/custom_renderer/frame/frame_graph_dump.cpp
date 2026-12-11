@@ -335,7 +335,7 @@ String FrameGraph::get_dump_text() const {
 		for (const String &effect : pass.side_effects) {
 			out += "  side effect: " + effect + "\n";
 		}
-		if (!pass.counters.is_empty()) {
+		if (pass.counters.get_type() == Variant::DICTIONARY) {
 			out += "  counters: " + JSON::stringify(pass.counters) + "\n";
 		}
 	}
@@ -474,7 +474,7 @@ String FrameGraph::get_dump_json() const {
 								  int(pass.trace_instance_mask), int(pass.trace_flags))
 						: String("null"),
 				json_string(pass.feature), json_string(pass.reason),
-				schedule[index].executed ? "true" : "false", String(", ").join(effects), JSON::stringify(pass.counters));
+				schedule[index].executed ? "true" : "false", String(", ").join(effects), pass.counters.get_type() == Variant::DICTIONARY ? JSON::stringify(pass.counters) : String("{}"));
 		out += int(index) + 1 == schedule.size() ? "\n" : ",\n";
 	}
 	out += "],\n";
@@ -490,7 +490,7 @@ String FrameGraph::get_dump_json() const {
 		}
 		first_removed = false;
 		out += vformat("\t{\"name\": %s, \"reason\": %s, \"anchor\": %s, \"skipped\": %s}",
-				json_string(skipped ? removed.skipped_name : pass->name), json_string(removed.reason),
+				json_string(skipped ? removed.skipped_name : String(pass->name)), json_string(removed.reason),
 				json_string(get_stage_anchor_name(skipped ? removed.skipped_anchor : pass->anchor)), skipped ? "true" : "false");
 	}
 	if (!first_removed) {

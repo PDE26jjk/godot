@@ -33,6 +33,7 @@
 
 #include "core/os/os.h"
 #include "servers/rendering/renderer_rd/storage_rd/render_scene_buffers_rd.h"
+#include "tools/direct_path_statistics.h"
 
 RID CustomShadingStrategy::Frame::get_color_texture() const {
 	const Ref<RenderSceneBuffersRD> &buffers = render_data->render_buffers;
@@ -62,15 +63,17 @@ bool ClusteredShadingStrategy::prepare(Frame &p_frame) {
 	p_frame.scene_owners_closed = false;
 	surface_routing.collect(p_frame.render_data, p_frame.framebuffer);
 	deferred_active = deferred_lighting.prepare(p_frame.framebuffer);
-	p_frame.begin(gpu_storage->get_current_slot());
+	const uint32_t frame_slot = gpu_storage->get_current_slot();
+	gpu_commands.prepare(frame_slot);
+	p_frame.begin(frame_slot);
 	frame_passes.frame = &p_frame;
 	render_features.build(p_frame.context);
 
 	p_frame.graph.export_resource(frame_passes.scene_color);
 #ifdef DEV_ENABLED
 	if (test_failure == "cycle") {
-		auto first = p_frame.graph.add_pass("Test Cycle A", PASS_COPY, ANCHOR_UPDATE);
-		auto second = p_frame.graph.add_pass("Test Cycle B", PASS_COPY, ANCHOR_UPDATE);
+		auto first = p_frame.graph.add_pass(SNAME("Test Cycle A"), PASS_COPY, ANCHOR_UPDATE);
+		auto second = p_frame.graph.add_pass(SNAME("Test Cycle B"), PASS_COPY, ANCHOR_UPDATE);
 		first.depends_on(second.get_handle());
 		second.depends_on(first.get_handle());
 	}
@@ -81,6 +84,8 @@ bool ClusteredShadingStrategy::prepare(Frame &p_frame) {
 		_end_graph_frame(p_frame);
 		ERR_FAIL_V_MSG(false, error);
 	}
+	const FrameGraph::Statistics &timings = p_frame.graph.get_statistics();
+	RendererStatistics::get_singleton().set_frame_graph_timings(timings.declare_usec, timings.compile_usec);
 	if (OS::get_singleton()->get_environment("CUSTOM_RENDERER_SCENE_CONTEXT_LOG") == "1") {
 		print_line(p_frame.context.describe());
 	}

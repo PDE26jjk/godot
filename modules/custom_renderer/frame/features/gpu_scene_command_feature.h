@@ -44,6 +44,7 @@ public:
 	StringName get_name() const override { return "gpu_scene_command"; }
 	Vector<StringName> get_requirements() const override { return { StringName("surface_routing") }; }
 	void add_passes(FrameGraph &p_graph, SceneContext &p_scene) override;
+	void prepare(uint32_t p_frame_slot);
 };
 
 #endif // GPU_SCENE_COMMAND_FEATURE_H

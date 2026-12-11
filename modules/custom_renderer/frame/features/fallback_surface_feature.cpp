@@ -45,11 +45,13 @@ void FallbackSurfaceFeature::add_passes(FrameGraph &p_graph, SceneContext &p_sce
 	}
 	auto &state = strategy.frame_passes;
 	const auto &frame = *state.frame;
-	state.scene_color = p_graph.external_texture("Fallback Scene Color", frame.get_color_texture());
-	state.depth = p_graph.external_texture("Fallback Depth", frame.get_depth_texture());
-	state.batch_commands = p_graph.external_buffer("Batch Indirect Commands", strategy.gpu_storage->get_command_buffer());
-	auto pass = p_graph.add_pass("Fallback And Editor Overlay", PASS_RASTER, ANCHOR_OPAQUE);
-	pass.describe(get_name(), "Draw the ordered fallback surfaces when the deferred path is inactive");
+	state.scene_color = p_graph.external_texture(SNAME("Fallback Scene Color"), frame.get_color_texture());
+	state.depth = p_graph.external_texture(SNAME("Fallback Depth"), frame.get_depth_texture());
+	state.batch_commands = p_graph.external_buffer(SNAME("Batch Indirect Commands"), strategy.gpu_storage->get_command_buffer());
+	auto pass = p_graph.add_pass(SNAME("Fallback And Editor Overlay"), PASS_RASTER, ANCHOR_OPAQUE);
+	if (p_graph.should_dump()) {
+		pass.describe(get_name(), "Draw the ordered fallback surfaces when the deferred path is inactive");
+	}
 	const auto &lists = strategy.surface_routing.get_lists();
 	pass.read(lists.draws);
 	pass.read(lists.batches);

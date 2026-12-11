@@ -33,31 +33,41 @@
 
 #include "frame/clustered_shading_strategy.h"
 
-void GPUSceneCommandFeature::add_passes(FrameGraph &p_graph, SceneContext &p_scene) {
+void GPUSceneCommandFeature::prepare(uint32_t p_frame_slot) {
 	auto &frame = strategy.frame_passes;
 	if (!strategy.deferred_active || !strategy.scene_gpu_active || strategy.scene_entries.is_empty()) {
-		p_graph.skip_pass("Record Scene Commands", ANCHOR_UPDATE, "No active GPU scene instances");
 		return;
 	}
 	RenderingDevice *rd = RD::get_singleton();
 	const uint64_t input_mask =
 			(1ULL << RSE::ARRAY_VERTEX) | (1ULL << RSE::ARRAY_NORMAL) |
 			(1ULL << RSE::ARRAY_TANGENT) | (1ULL << RSE::ARRAY_TEX_UV);
-	frame.scene_surface_set = strategy._get_scene_uniform_set(p_scene.get_frame_slot());
+	frame.scene_surface_set = strategy._get_scene_uniform_set(p_frame_slot);
 	if (!frame.scene_surface_set.is_valid() ||
 			!strategy._ensure_scene_pipelines(rd->framebuffer_get_format(strategy.deferred_framebuffer),
 					RD::VertexFormatID(strategy.geometry_pool->get_canonical_vertex_format()), input_mask)) {
-		p_graph.skip_pass("Record Scene Commands", ANCHOR_UPDATE, "GPU scene pipelines or bindings are unavailable");
+		frame.scene_surface_set = RID();
+	}
+}
+
+void GPUSceneCommandFeature::add_passes(FrameGraph &p_graph, SceneContext &p_scene) {
+	auto &frame = strategy.frame_passes;
+	if (!frame.scene_surface_set.is_valid()) {
+		p_graph.skip_pass("Record Scene Commands", ANCHOR_UPDATE,
+				strategy.scene_entries.is_empty() ? "No active GPU scene instances" :
+													"GPU scene pipelines or bindings are unavailable");
 		return;
 	}
 
 	const auto instances = strategy.surface_routing.get_lists().scene_instances;
-	const auto entries = p_graph.external_buffer("GPU Scene Visible Entries", strategy.scene_culling->get_entry_buffer());
-	frame.scene_records = p_graph.external_buffer("GPU Scene Records", strategy.scene_store->get_record_buffer());
-	frame.scene_commands = p_graph.external_buffer("GPU Scene Indirect Commands", strategy.scene_culling->get_command_buffer());
-	frame.scene_counts = p_graph.external_buffer("GPU Scene Indirect Counts", strategy.scene_culling->get_count_buffer());
-	auto upload = p_graph.add_pass("Upload Scene Instances", PASS_COPY, ANCHOR_UPDATE);
-	upload.describe(get_name(), "Upload the CPU visibility list before indirect command generation");
+	const auto entries = p_graph.external_buffer(SNAME("GPU Scene Visible Entries"), strategy.scene_culling->get_entry_buffer());
+	frame.scene_records = p_graph.external_buffer(SNAME("GPU Scene Records"), strategy.scene_store->get_record_buffer());
+	frame.scene_commands = p_graph.external_buffer(SNAME("GPU Scene Indirect Commands"), strategy.scene_culling->get_command_buffer());
+	frame.scene_counts = p_graph.external_buffer(SNAME("GPU Scene Indirect Counts"), strategy.scene_culling->get_count_buffer());
+	auto upload = p_graph.add_pass(SNAME("Upload Scene Instances"), PASS_COPY, ANCHOR_UPDATE);
+	if (p_graph.should_dump()) {
+		upload.describe(get_name(), "Upload the CPU visibility list before indirect command generation");
+	}
 	upload.read(instances);
 	upload.read(frame.scene_records);
 	upload.write(entries);
@@ -71,12 +81,14 @@ void GPUSceneCommandFeature::add_passes(FrameGraph &p_graph, SceneContext &p_sce
 		}
 	}, this);
 
-	auto commands = p_graph.add_pass("Record Scene Commands", PASS_COMPUTE, ANCHOR_UPDATE);
-	commands.describe(get_name(), vformat("%d visible GPU scene instances", strategy.scene_entries.size()));
+	auto commands = p_graph.add_pass(SNAME("Record Scene Commands"), PASS_COMPUTE, ANCHOR_UPDATE);
+	if (p_graph.should_dump()) {
+		commands.describe(get_name(), vformat("%d visible GPU scene instances", strategy.scene_entries.size()));
+	}
 	commands.depends_on(upload.get_handle());
 	commands.read(entries);
 	commands.read(frame.scene_records);
-	commands.read(p_graph.external_buffer("GPU Scene Group Table", strategy.scene_culling->get_group_buffer()));
+	commands.read(p_graph.external_buffer(SNAME("GPU Scene Group Table"), strategy.scene_culling->get_group_buffer()));
 	commands.write(frame.scene_commands);
 	commands.write(frame.scene_counts);
 	commands.record([](FrameGraph::PassContext &p_pass, void *p_data) {
@@ -94,8 +106,10 @@ void GPUSceneCommandFeature::add_passes(FrameGraph &p_graph, SceneContext &p_sce
 	}, this);
 	if ((strategy.scene_statistics_enabled || strategy.scene_selftest_enabled) &&
 			!strategy.scene_count_read_pending && !strategy.scene_count_receiver.is_null()) {
-		auto readback = p_graph.add_pass("Read Scene Command Counts", PASS_COPY, ANCHOR_UPDATE);
-		readback.describe(get_name(), "Request the deferred command-count diagnostic");
+		auto readback = p_graph.add_pass(SNAME("Read Scene Command Counts"), PASS_COPY, ANCHOR_UPDATE);
+		if (p_graph.should_dump()) {
+			readback.describe(get_name(), "Request the deferred command-count diagnostic");
+		}
 		readback.depends_on(commands.get_handle());
 		readback.read(frame.scene_counts);
 		readback.read(instances);

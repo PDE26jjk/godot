@@ -46,13 +46,15 @@ void MaterialCompatibilityFeature::add_passes(FrameGraph &p_graph, SceneContext 
 
 	auto &state = strategy.frame_passes;
 	auto &frame = *state.frame;
-	auto pass = p_graph.add_pass("Forward Material Compatibility", PASS_UNSAFE, ANCHOR_POST_TRANSPARENT);
-	pass.describe(get_name(), "Run the engine material pass after the renderer's own surfaces",
-			{ "Records the engine material draw list and uses its prepared shader bindings" });
+	auto pass = p_graph.add_pass(SNAME("Forward Material Compatibility"), PASS_UNSAFE, ANCHOR_POST_TRANSPARENT);
+	if (p_graph.should_dump()) {
+		pass.describe(get_name(), "Run the engine material pass after the renderer's own surfaces",
+				{ "Records the engine material draw list and uses its prepared shader bindings" });
+	}
 	pass.read(state.scene_color);
 	pass.read(state.depth);
-	state.scene_color = p_graph.external_texture("Compatibility Scene Color", frame.get_color_texture());
-	state.depth = p_graph.external_texture("Compatibility Depth", frame.get_depth_texture());
+	state.scene_color = p_graph.external_texture(SNAME("Compatibility Scene Color"), frame.get_color_texture());
+	state.depth = p_graph.external_texture(SNAME("Compatibility Depth"), frame.get_depth_texture());
 	pass.write(state.scene_color);
 	pass.write(state.depth);
 	pass.record([](FrameGraph::PassContext &, void *p_data) {

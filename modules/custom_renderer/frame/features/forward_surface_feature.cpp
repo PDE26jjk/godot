@@ -46,7 +46,7 @@ void ForwardSurfaceFeature::add_passes(FrameGraph &p_graph, SceneContext &p_scen
 	}
 	const auto &frame = *state.frame;
 	state.scene_color = state.lit_color;
-	state.batch_commands = p_graph.external_buffer("Batch Indirect Commands", strategy.gpu_storage->get_command_buffer());
+	state.batch_commands = p_graph.external_buffer(SNAME("Batch Indirect Commands"), strategy.gpu_storage->get_command_buffer());
 	bool has_opaque_forward = false;
 	for (const auto &item : strategy.draw_items) {
 		if (!item.transparent && !item.deferred_eligible && item.pipeline.is_valid()) {
@@ -59,9 +59,11 @@ void ForwardSurfaceFeature::add_passes(FrameGraph &p_graph, SceneContext &p_scen
 			p_graph.skip_pass("Record Forward Opaque Surfaces", ANCHOR_FORWARD, "No forward opaque draw items");
 			continue;
 		}
-		auto pass = p_graph.add_pass(transparent ? "Record Transparent Lighting" : "Record Forward Opaque Surfaces",
+		auto pass = p_graph.add_pass(transparent ? SNAME("Record Transparent Lighting") : SNAME("Record Forward Opaque Surfaces"),
 				PASS_RASTER, transparent ? ANCHOR_TRANSPARENT : ANCHOR_FORWARD);
-		pass.describe(get_name(), transparent ? "Composite the sorted transparent draws" : "Draw opaque surfaces outside the G-buffer");
+		if (p_graph.should_dump()) {
+			pass.describe(get_name(), transparent ? "Composite the sorted transparent draws" : "Draw opaque surfaces outside the G-buffer");
+		}
 		const auto &lists = strategy.surface_routing.get_lists();
 		pass.read(lists.draws);
 		pass.read(lists.batches);
@@ -76,9 +78,9 @@ void ForwardSurfaceFeature::add_passes(FrameGraph &p_graph, SceneContext &p_scen
 		for (ResourceHandle resource : state.clusters) {
 			pass.read(resource);
 		}
-		state.scene_color = p_graph.external_texture(transparent ? "Transparent Scene Color" : "Forward Opaque Color",
+		state.scene_color = p_graph.external_texture(transparent ? SNAME("Transparent Scene Color") : SNAME("Forward Opaque Color"),
 				frame.get_color_texture());
-		state.depth = p_graph.external_texture(transparent ? "Transparent Depth" : "Forward Opaque Depth",
+		state.depth = p_graph.external_texture(transparent ? SNAME("Transparent Depth") : SNAME("Forward Opaque Depth"),
 				frame.get_depth_texture());
 		pass.write(state.scene_color);
 		pass.write(state.depth);
@@ -291,7 +293,4 @@ void ForwardSurfaceFeature::_record(FrameGraph::PassContext &p_pass, bool p_tran
 	}
 	RendererStatistics::get_singleton().set_draw_list_active(false);
 	rd->draw_command_end_label();
-	if (p_transparent) {
-		CUSTOM_RENDERER_PROFILE_STAGE("Composite And Transparent Complete");
-	}
 }

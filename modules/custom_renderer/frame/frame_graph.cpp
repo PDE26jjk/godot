@@ -156,6 +156,10 @@ void FrameGraph::release() {
 		entry.rid = RID();
 	}
 	pool.clear();
+	resources.reset();
+	passes.reset();
+	list_storage.reset();
+	pass_access_storage.reset();
 }
 
 void FrameGraph::set_render_target(RID p_framebuffer, RD::DrawFlags p_flags,
@@ -331,7 +335,7 @@ void FrameGraph::end_frame() {
 
 void FrameGraph::reset() {
 	for (uint32_t index = 0; index < resources.size(); index++) {
-		ResourceRecord &record = resources.write[index];
+		ResourceRecord &record = resources[index];
 		if (record.lifetime == LIFETIME_TRANSIENT) {
 			_release_resolved(record);
 		}
@@ -345,6 +349,16 @@ void FrameGraph::reset() {
 	skipped_passes.clear();
 	reports.clear();
 	resources.clear();
+	if (pass_access_storage.size() < passes.size()) {
+		pass_access_storage.resize(passes.size());
+	}
+	for (uint32_t index = 0; index < passes.size(); index++) {
+		PassRecord &pass = passes[index];
+		pass.reads.clear();
+		pass.writes.clear();
+		pass_access_storage[index].reads = std::move(pass.reads);
+		pass_access_storage[index].writes = std::move(pass.writes);
+	}
 	passes.clear();
 	list_storage.clear();
 	render_target = RID();
@@ -357,7 +371,7 @@ void FrameGraph::reset() {
 	statistics = Statistics();
 }
 
-FrameGraph::PassBuilder FrameGraph::add_pass(const String &p_name, PassKind p_kind, StageAnchor p_anchor) {
+FrameGraph::PassBuilder FrameGraph::add_pass(const StringName &p_name, PassKind p_kind, StageAnchor p_anchor) {
 	ERR_FAIL_COND_V_MSG(!frame_open, PassBuilder(),
 			vformat("add_pass(%s): the call is not open.", p_name));
 
@@ -365,9 +379,14 @@ FrameGraph::PassBuilder FrameGraph::add_pass(const String &p_name, PassKind p_ki
 	record.name = p_name;
 	record.kind = p_kind;
 	record.anchor = p_anchor;
-	record.insertion_index = uint32_t(passes.size());
-	passes.push_back(record);
-	return PassBuilder(this, record.insertion_index);
+	const uint32_t index = passes.size();
+	record.insertion_index = index;
+	if (index < pass_access_storage.size()) {
+		record.reads = std::move(pass_access_storage[index].reads);
+		record.writes = std::move(pass_access_storage[index].writes);
+	}
+	passes.push_back(std::move(record));
+	return PassBuilder(this, index);
 }
 
 FrameGraph::PassRecord *FrameGraph::_get_pass(PassHandle p_handle, const char *p_where) {
@@ -376,7 +395,7 @@ FrameGraph::PassRecord *FrameGraph::_get_pass(PassHandle p_handle, const char *p
 	ERR_FAIL_COND_V_MSG(int(p_handle.index) >= passes.size(), nullptr,
 			vformat("%s: pass %d is past the %d passes of this call.", p_where,
 					int(p_handle.index), int(passes.size())));
-	return &passes.write[p_handle.index];
+	return &passes[p_handle.index];
 }
 
 const FrameGraph::PassRecord *FrameGraph::get_pass(PassHandle p_handle) const {
@@ -667,7 +686,7 @@ bool FrameGraph::PassContext::publish_external_texture(ResourceHandle p_handle, 
 			!graph->_pass_writes(pass.index, p_handle)) {
 		return false;
 	}
-	ResourceRecord &resource = graph->resources.write[p_handle.index];
+	ResourceRecord &resource = graph->resources[p_handle.index];
 	ERR_FAIL_COND_V(resource.kind != RESOURCE_TEXTURE || resource.lifetime != LIFETIME_EXTERNAL, false);
 	resource.external_rid = p_texture;
 	resource.resolved_rid = p_texture;
@@ -686,7 +705,7 @@ uint32_t FrameGraph::PassContext::generation(ResourceHandle p_handle) const {
 	return graph->get_generation(snapshot_handle(p_handle));
 }
 
-ResourceHandle FrameGraph::_add_resource(const String &p_name, ResourceKind p_kind) {
+ResourceHandle FrameGraph::_add_resource(const StringName &p_name, ResourceKind p_kind) {
 	ResourceHandle handle;
 	handle.index = uint32_t(resources.size());
 	handle.kind = uint32_t(p_kind);
@@ -694,93 +713,94 @@ ResourceHandle FrameGraph::_add_resource(const String &p_name, ResourceKind p_ki
 	ResourceRecord record;
 	record.name = p_name;
 	record.kind = p_kind;
-	resources.push_back(record);
-	list_storage.resize(resources.size());
+	resources.push_back(std::move(record));
 	return handle;
 }
 
-ResourceHandle FrameGraph::create_texture(const String &p_name, const TextureDesc &p_desc) {
+ResourceHandle FrameGraph::create_texture(const StringName &p_name, const TextureDesc &p_desc) {
 	ResourceHandle handle = _add_resource(p_name, RESOURCE_TEXTURE);
-	ResourceRecord &record = resources.write[handle.index];
+	ResourceRecord &record = resources[handle.index];
 	record.texture = p_desc;
 	record.lifetime = LIFETIME_TRANSIENT;
-	_refresh_statistics();
+	_count_resource(record);
 	return handle;
 }
 
-ResourceHandle FrameGraph::create_buffer(const String &p_name, const BufferDesc &p_desc) {
+ResourceHandle FrameGraph::create_buffer(const StringName &p_name, const BufferDesc &p_desc) {
 	ResourceHandle handle = _add_resource(p_name, RESOURCE_BUFFER);
-	ResourceRecord &record = resources.write[handle.index];
+	ResourceRecord &record = resources[handle.index];
 	record.buffer = p_desc;
 	record.lifetime = LIFETIME_TRANSIENT;
-	_refresh_statistics();
+	_count_resource(record);
 	return handle;
 }
 
-ResourceHandle FrameGraph::create_work_list(const String &p_name, const WorkListDesc &p_desc) {
+ResourceHandle FrameGraph::create_work_list(const StringName &p_name, const WorkListDesc &p_desc) {
 	ResourceHandle handle = _add_resource(p_name, RESOURCE_WORK_LIST);
-	ResourceRecord &record = resources.write[handle.index];
+	ResourceRecord &record = resources[handle.index];
 	record.work_list = p_desc;
 	record.lifetime = LIFETIME_TRANSIENT;
-	_refresh_statistics();
+	_count_resource(record);
 	return handle;
 }
 
-ResourceHandle FrameGraph::create_list(const String &p_name, const ListDesc &p_desc) {
+ResourceHandle FrameGraph::create_list(const StringName &p_name, const ListDesc &p_desc) {
 	ResourceHandle handle = _add_resource(p_name, RESOURCE_LIST);
-	ResourceRecord &record = resources.write[handle.index];
+	ResourceRecord &record = resources[handle.index];
 	record.list = p_desc;
 	record.lifetime = LIFETIME_TRANSIENT;
-	list_storage.write[handle.index].resize(size_t(p_desc.element_size) * size_t(p_desc.capacity));
-	_refresh_statistics();
+	record.list_storage_index = list_storage.size();
+	list_storage.resize(list_storage.size() + 1);
+	list_storage[record.list_storage_index].resize(size_t(p_desc.element_size) * size_t(p_desc.capacity));
+	_count_resource(record);
 	return handle;
 }
 
-ResourceHandle FrameGraph::external_list(const String &p_name, const ListDesc &p_desc, const void *p_data) {
+ResourceHandle FrameGraph::external_list(const StringName &p_name, const ListDesc &p_desc, const void *p_data) {
 	ERR_FAIL_COND_V(p_desc.capacity > 0 && !p_data, {});
 	const ResourceHandle handle = _add_resource(p_name, RESOURCE_LIST);
-	ResourceRecord &record = resources.write[handle.index];
+	ResourceRecord &record = resources[handle.index];
 	record.list = p_desc;
 	record.external_list_data = p_data;
 	record.lifetime = LIFETIME_EXTERNAL;
-	_refresh_statistics();
+	_count_resource(record);
 	return handle;
 }
 
-ResourceHandle FrameGraph::external_texture(const String &p_name, RID p_texture) {
+ResourceHandle FrameGraph::external_texture(const StringName &p_name, RID p_texture) {
 	ResourceHandle handle = _add_resource(p_name, RESOURCE_TEXTURE);
-	ResourceRecord &record = resources.write[handle.index];
+	ResourceRecord &record = resources[handle.index];
 	record.lifetime = LIFETIME_EXTERNAL;
 	record.external_rid = p_texture;
 	record.resolved_rid = p_texture;
-	_refresh_statistics();
+	_count_resource(record);
 	return handle;
 }
 
-ResourceHandle FrameGraph::external_buffer(const String &p_name, RID p_buffer) {
+ResourceHandle FrameGraph::external_buffer(const StringName &p_name, RID p_buffer) {
 	ResourceHandle handle = _add_resource(p_name, RESOURCE_BUFFER);
-	ResourceRecord &record = resources.write[handle.index];
+	ResourceRecord &record = resources[handle.index];
 	record.lifetime = LIFETIME_EXTERNAL;
 	record.external_rid = p_buffer;
 	record.resolved_rid = p_buffer;
-	_refresh_statistics();
+	_count_resource(record);
 	return handle;
 }
 
-ResourceHandle FrameGraph::external_acceleration_structure(const String &p_name, RID p_structure) {
+ResourceHandle FrameGraph::external_acceleration_structure(const StringName &p_name, RID p_structure) {
 	ResourceHandle handle = _add_resource(p_name, RESOURCE_ACCELERATION_STRUCTURE);
-	ResourceRecord &record = resources.write[handle.index];
+	ResourceRecord &record = resources[handle.index];
 	record.lifetime = LIFETIME_EXTERNAL;
 	record.external_rid = p_structure;
 	record.resolved_rid = p_structure;
-	_refresh_statistics();
+	_count_resource(record);
 	return handle;
 }
 
-ResourceHandle FrameGraph::create_history_texture(const String &p_name, const TextureDesc &p_desc,
+ResourceHandle FrameGraph::create_history_texture(const StringName &p_name, const TextureDesc &p_desc,
 		uint32_t p_buffer_count, FrameGraphHistory *p_owner) {
 	ResourceHandle handle = _add_resource(p_name, RESOURCE_TEXTURE);
-	ResourceRecord &record = resources.write[handle.index];
+	ResourceRecord &record = resources[handle.index];
 	record.lifetime = LIFETIME_HISTORY;
 	record.texture = p_desc;
 	record.history_buffer_count = MAX(p_buffer_count, 1u);
@@ -788,7 +808,7 @@ ResourceHandle FrameGraph::create_history_texture(const String &p_name, const Te
 			vformat("create_history_texture(%s): a history needs the owner of its buffers.",
 					p_name));
 	record.history_owner = p_owner;
-	_refresh_statistics();
+	_count_resource(record);
 	return handle;
 }
 
@@ -861,7 +881,7 @@ FrameGraph::ResourceRecord *FrameGraph::_get_record(ResourceHandle p_handle, Res
 	ERR_FAIL_COND_V_MSG(int(p_handle.index) >= resources.size(), nullptr,
 			vformat("%s: handle %d is past the %d resources of this call.", p_where,
 					int(p_handle.index), int(resources.size())));
-	return &resources.write[p_handle.index];
+	return &resources[p_handle.index];
 }
 
 const FrameGraph::ResourceRecord *FrameGraph::_get_record(ResourceHandle p_handle, ResourceKind p_kind, const char *p_where) const {
@@ -959,11 +979,11 @@ uint32_t FrameGraph::get_buffer_size(ResourceHandle p_handle) const {
 }
 
 void *FrameGraph::get_list_data(ResourceHandle p_handle) const {
-	if (!p_handle.is_valid() || p_handle.kind != uint32_t(RESOURCE_LIST) ||
-			int(p_handle.index) >= list_storage.size()) {
+	const ResourceRecord *record = get_resource(p_handle);
+	if (!record || record->kind != RESOURCE_LIST || record->list_storage_index >= list_storage.size()) {
 		return nullptr;
 	}
-	return const_cast<uint8_t *>(list_storage[p_handle.index].ptr());
+	return const_cast<uint8_t *>(list_storage[record->list_storage_index].ptr());
 }
 
 uint32_t FrameGraph::get_list_capacity(ResourceHandle p_handle) const {
@@ -1001,7 +1021,7 @@ void FrameGraph::export_resource(ResourceHandle p_handle) {
 	if (!p_handle.is_valid() || int(p_handle.index) >= resources.size()) {
 		ERR_FAIL_MSG("export_resource: an invalid resource handle was used.");
 	}
-	resources.write[p_handle.index].exported = true;
+	resources[p_handle.index].exported = true;
 }
 
 void FrameGraph::skip_pass(const String &p_name, StageAnchor p_anchor, const String &p_reason) {
@@ -1012,42 +1032,38 @@ void FrameGraph::skip_pass(const String &p_name, StageAnchor p_anchor, const Str
 	skipped_passes.push_back(skipped);
 }
 
-void FrameGraph::_refresh_statistics() {
-	statistics = Statistics();
-	for (uint32_t index = 0; index < resources.size(); index++) {
-		const ResourceRecord &record = resources[index];
-		switch (record.kind) {
-			case RESOURCE_TEXTURE: {
-				statistics.textures++;
-				if (record.lifetime == LIFETIME_TRANSIENT) {
-					const Vector3i extent = record.texture.resolve_size(frame_size);
-					// The dump reports the exact format; this is an order of magnitude
-					// for the budget, so it assumes eight bytes per texel.
-					statistics.transient_texture_bytes +=
-							uint64_t(extent.x) * uint64_t(extent.y) * uint64_t(extent.z) * 8;
-				}
-			} break;
-			case RESOURCE_BUFFER: {
-				statistics.buffers++;
-			} break;
-			case RESOURCE_ACCELERATION_STRUCTURE: {
-				statistics.acceleration_structures++;
-			} break;
-			case RESOURCE_LIST: {
-				statistics.lists++;
-			} break;
-			case RESOURCE_WORK_LIST: {
-				statistics.work_lists++;
-			} break;
-			default:
-				break;
-		}
-		if (record.lifetime == LIFETIME_TRANSIENT) {
-			statistics.transients++;
-		} else if (record.lifetime == LIFETIME_EXTERNAL) {
-			statistics.externals++;
-		} else {
-			statistics.histories++;
-		}
+void FrameGraph::_count_resource(const ResourceRecord &p_record) {
+	switch (p_record.kind) {
+		case RESOURCE_TEXTURE: {
+			statistics.textures++;
+			if (p_record.lifetime == LIFETIME_TRANSIENT) {
+				const Vector3i extent = p_record.texture.resolve_size(frame_size);
+				// The dump reports the exact format; this is an order of magnitude
+				// for the budget, so it assumes eight bytes per texel.
+				statistics.transient_texture_bytes +=
+						uint64_t(extent.x) * uint64_t(extent.y) * uint64_t(extent.z) * 8;
+			}
+		} break;
+		case RESOURCE_BUFFER: {
+			statistics.buffers++;
+		} break;
+		case RESOURCE_ACCELERATION_STRUCTURE: {
+			statistics.acceleration_structures++;
+		} break;
+		case RESOURCE_LIST: {
+			statistics.lists++;
+		} break;
+		case RESOURCE_WORK_LIST: {
+			statistics.work_lists++;
+		} break;
+		default:
+			break;
+	}
+	if (p_record.lifetime == LIFETIME_TRANSIENT) {
+		statistics.transients++;
+	} else if (p_record.lifetime == LIFETIME_EXTERNAL) {
+		statistics.externals++;
+	} else {
+		statistics.histories++;
 	}
 }

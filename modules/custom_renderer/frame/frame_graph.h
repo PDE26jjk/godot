@@ -49,7 +49,7 @@ class FrameGraph {
 public:
 	// What one resource is, for the passes, the validation and the dump.
 	struct ResourceRecord {
-		String name;
+		StringName name;
 		ResourceKind kind = RESOURCE_KIND_COUNT;
 		ResourceLifetime lifetime = LIFETIME_TRANSIENT;
 
@@ -63,6 +63,7 @@ public:
 		// frame the reader named.
 		RID external_rid;
 		const void *external_list_data = nullptr;
+		uint32_t list_storage_index = UINT32_MAX;
 		RID resolved_rid;
 		uint32_t generation = 0;
 
@@ -170,16 +171,16 @@ public:
 
 	// One pass of the frame: where it sits, what it declared, and what it records.
 	struct PassRecord {
-		String name;
+		StringName name;
 		String feature;
 		String reason;
 		Vector<String> side_effects;
-		Dictionary counters;
+		Variant counters;
 		PassKind kind = PASS_RASTER;
 		StageAnchor anchor = ANCHOR_UPDATE;
 		uint32_t insertion_index = 0;
-		Vector<PassAccess> reads;
-		Vector<PassAccess> writes;
+		LocalVector<PassAccess> reads;
+		LocalVector<PassAccess> writes;
 		Vector<StringName> missing_optional_bindings;
 		Vector<PassHandle> dependencies;
 		PassRecordFunction record = nullptr;
@@ -411,24 +412,24 @@ public:
 
 	// Transient resources. The description is kept as written; the size is
 	// resolved against the frame when the resource is resolved.
-	ResourceHandle create_texture(const String &p_name, const TextureDesc &p_desc);
-	ResourceHandle create_buffer(const String &p_name, const BufferDesc &p_desc);
-	ResourceHandle create_list(const String &p_name, const ListDesc &p_desc);
-	ResourceHandle external_list(const String &p_name, const ListDesc &p_desc, const void *p_data);
+	ResourceHandle create_texture(const StringName &p_name, const TextureDesc &p_desc);
+	ResourceHandle create_buffer(const StringName &p_name, const BufferDesc &p_desc);
+	ResourceHandle create_list(const StringName &p_name, const ListDesc &p_desc);
+	ResourceHandle external_list(const StringName &p_name, const ListDesc &p_desc, const void *p_data);
 	// A work list: the storage of the items and the layout of the indirect records
 	// that read it. The counter is an ordinary buffer that the producer writes.
-	ResourceHandle create_work_list(const String &p_name, const WorkListDesc &p_desc);
+	ResourceHandle create_work_list(const StringName &p_name, const WorkListDesc &p_desc);
 
 	// Resources somebody else owns. They enter the graph so that a pass can
 	// declare them, and they are never released here.
-	ResourceHandle external_texture(const String &p_name, RID p_texture);
-	ResourceHandle external_buffer(const String &p_name, RID p_buffer);
-	ResourceHandle external_acceleration_structure(const String &p_name, RID p_structure);
+	ResourceHandle external_texture(const StringName &p_name, RID p_texture);
+	ResourceHandle external_buffer(const StringName &p_name, RID p_buffer);
+	ResourceHandle external_acceleration_structure(const StringName &p_name, RID p_structure);
 
 	// A resource that keeps its content across frames. `p_buffer_count` is the number
 	// of frames it holds, so two is previous and current. The buffers belong to
 	// `p_owner`; the graph records who reads which frame and owns nothing.
-	ResourceHandle create_history_texture(const String &p_name, const TextureDesc &p_desc,
+	ResourceHandle create_history_texture(const StringName &p_name, const TextureDesc &p_desc,
 			uint32_t p_buffer_count, FrameGraphHistory *p_owner);
 
 	// Resolution. The RID of a transient is created on the first call and stays
@@ -459,7 +460,7 @@ public:
 	// Adds a pass at an anchor and returns the view a feature declares it with.
 	// The order of the call is the order of the anchors; inside one anchor the
 	// insertion order decides unless a pass names a dependency.
-	PassBuilder add_pass(const String &p_name, PassKind p_kind, StageAnchor p_anchor);
+	PassBuilder add_pass(const StringName &p_name, PassKind p_kind, StageAnchor p_anchor);
 
 	const PassRecord *get_pass(PassHandle p_handle) const;
 	RID get_pass_framebuffer(PassHandle p_handle);
@@ -529,9 +530,14 @@ private:
 		bool matches_static(const ResourceRecord &p_record) const;
 	};
 
-	Vector<ResourceRecord> resources;
-	Vector<PassRecord> passes;
-	Vector<Vector<uint8_t>> list_storage;
+	LocalVector<ResourceRecord> resources;
+	LocalVector<PassRecord> passes;
+	struct PassAccessStorage {
+		LocalVector<PassAccess> reads;
+		LocalVector<PassAccess> writes;
+	};
+	LocalVector<PassAccessStorage> pass_access_storage;
+	LocalVector<Vector<uint8_t>> list_storage;
 	Vector<PoolEntry> pool;
 	Vector<ScheduleEntry> schedule;
 	Vector<PassHandle> pass_order;
@@ -546,7 +552,7 @@ private:
 	bool snapshots_expanded = false;
 	Statistics statistics;
 
-	ResourceHandle _add_resource(const String &p_name, ResourceKind p_kind);
+	ResourceHandle _add_resource(const StringName &p_name, ResourceKind p_kind);
 	bool _resolve_texture(ResourceRecord &r_record);
 	bool _resolve_buffer(ResourceRecord &r_record);
 	void _release_resolved(ResourceRecord &r_record);
@@ -579,7 +585,7 @@ private:
 	RID _acquire_pool_rid(PoolEntry &r_entry);
 	const ResourceRecord *_get_record(ResourceHandle p_handle, ResourceKind p_kind, const char *p_where) const;
 
-	void _refresh_statistics();
+	void _count_resource(const ResourceRecord &p_record);
 	// The reasons the scheduled passes cannot put anything on the screen.
 	Vector<String> _collect_black_frame_reasons() const;
 	// Writes the two dump files of this call when CUSTOM_RENDERER_GRAPH_DUMP asks

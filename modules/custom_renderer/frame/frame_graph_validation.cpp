@@ -53,7 +53,7 @@ bool FrameGraph::_check_declared_access(PassHandle p_pass, ResourceHandle p_reso
 		_report(ValidationReport::UNDECLARED_ACCESS, p_pass, p_resource, PassHandle(),
 				vformat("%s takes the %s of %s, which it did not declare",
 						pass->name, p_what,
-						record ? record->name : String("an unknown resource")));
+						record ? String(record->name) : String("an unknown resource")));
 	}
 	return false;
 }

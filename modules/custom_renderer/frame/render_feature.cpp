@@ -127,11 +127,13 @@ void RenderFeatureRegistry::build(SceneContext &p_scene) {
 	p_scene.apply_frame_wide_inputs();
 	auto &frame_bindings = p_scene.get_shading_bindings();
 	frame_bindings._begin(bindings, p_scene.get_graph());
-	for (RenderFeature *feature : ordered) {
-		frame_bindings.publisher = feature->get_name();
-		feature->publish_bindings(p_scene);
+	if (!bindings.entries.is_empty() || p_scene.get_graph().is_validation_enabled()) {
+		for (RenderFeature *feature : ordered) {
+			frame_bindings.publisher = feature->get_name();
+			feature->publish_bindings(p_scene);
+		}
+		frame_bindings.publisher = StringName();
 	}
-	frame_bindings.publisher = StringName();
 	for (RenderFeature *feature : ordered) {
 		feature->add_passes(p_scene.get_graph(), p_scene);
 	}

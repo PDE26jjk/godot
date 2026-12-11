@@ -67,10 +67,12 @@ void DeferredLightingFeature::add_passes(FrameGraph &p_graph, SceneContext &p_sc
 
 	auto &frame = *state.frame;
 	const RID color = frame.get_color_texture();
-	const auto shadow_views = p_graph.external_buffer("Deferred Shadow Views", strategy.deferred_shadow_view_buffer);
-	const auto camera = p_graph.external_buffer("Lighting Camera", strategy.camera_uniform_buffer);
-	auto shadows = p_graph.add_pass("Upload Deferred Shadows", PASS_COPY, ANCHOR_PRE_OPAQUE);
-	shadows.describe(get_name(), "Refresh shadow view data after shadow-map rendering");
+	const auto shadow_views = p_graph.external_buffer(SNAME("Deferred Shadow Views"), strategy.deferred_shadow_view_buffer);
+	const auto camera = p_graph.external_buffer(SNAME("Lighting Camera"), strategy.camera_uniform_buffer);
+	auto shadows = p_graph.add_pass(SNAME("Upload Deferred Shadows"), PASS_COPY, ANCHOR_PRE_OPAQUE);
+	if (p_graph.should_dump()) {
+		shadows.describe(get_name(), "Refresh shadow view data after shadow-map rendering");
+	}
 	shadows.write(shadow_views);
 	shadows.write(camera);
 	for (ResourceHandle atlas : frame.shadow_atlases) {
@@ -91,9 +93,11 @@ void DeferredLightingFeature::add_passes(FrameGraph &p_graph, SceneContext &p_sc
 				sizeof(data), data);
 	}, this);
 
-	state.lit_color = p_graph.external_texture("Deferred Scene Color", color);
-	auto lighting = p_graph.add_pass("Record Deferred Lighting", PASS_RASTER, ANCHOR_LIGHTING);
-	lighting.describe(get_name(), "Composite the G-buffer using clustered lights and shadow views");
+	state.lit_color = p_graph.external_texture(SNAME("Deferred Scene Color"), color);
+	auto lighting = p_graph.add_pass(SNAME("Record Deferred Lighting"), PASS_RASTER, ANCHOR_LIGHTING);
+	if (p_graph.should_dump()) {
+		lighting.describe(get_name(), "Composite the G-buffer using clustered lights and shadow views");
+	}
 	lighting.read(shadow_views);
 	lighting.read(camera);
 	for (ResourceHandle atlas : frame.shadow_atlases) {

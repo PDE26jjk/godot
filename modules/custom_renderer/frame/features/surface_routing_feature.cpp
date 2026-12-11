@@ -1583,13 +1583,13 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 void SurfaceRoutingFeature::add_passes(FrameGraph &p_graph, SceneContext &p_scene) {
 	// The CPU collection is complete before the graph opens. Import its storage
 	// for this call so recording passes declare the lists they read.
-	lists.draws = p_graph.external_list("Routed Draw Items",
+	lists.draws = p_graph.external_list(SNAME("Routed Draw Items"),
 			{ "DrawItem", sizeof(ClusteredShadingStrategy::DrawItem), uint32_t(strategy.draw_items.size()) },
 			strategy.draw_items.ptr());
-	lists.batches = p_graph.external_list("Routed Batch Groups",
+	lists.batches = p_graph.external_list(SNAME("Routed Batch Groups"),
 			{ "BatchGroup", sizeof(ClusteredShadingStrategy::BatchGroup), uint32_t(strategy.batch_groups.size()) },
 			strategy.batch_groups.ptr());
-	lists.scene_instances = p_graph.external_list("Routed Scene Instances",
+	lists.scene_instances = p_graph.external_list(SNAME("Routed Scene Instances"),
 			{ "VisibleInstance", sizeof(GPUScene::VisibleInstance), uint32_t(strategy.scene_entries.size()) },
 			strategy.scene_entries.ptr());
 }
