@@ -32,13 +32,16 @@
 
 #include "frame/clustered_shading_strategy.h"
 #include "frame/frame_graph.h"
+#include "frame/scene_context.h"
 #include "core/custom_geometry_instance.h"
 #include "frame/custom_renderer_profiling.h"
 #include "shadow/custom_shadow_renderer.h"
 #include "tools/direct_path_statistics.h"
 #include "core/forward_material_compatibility.h"
 
+#include "core/config/engine.h"
 #include "core/os/os.h"
+#include "gpu/gpu_batching_abi.h"
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.h"
 #include "servers/rendering/renderer_rd/forward_clustered/scene_shader_forward_clustered.h"
@@ -601,6 +604,17 @@ void CustomSceneRenderer::_render_scene(RenderDataRD *p_render_data, const Color
 
 	Ref<RenderBufferDataCustom> rb_data = p_render_data->render_buffers->get_custom_data(RB_SCOPE_CUSTOM_SCENE);
 	ERR_FAIL_COND(rb_data.is_null());
+
+	// One context and one graph for this call. The context lives on the stack, so its
+	// destructor closes the graph on every return path below and a call can never
+	// leave a frame open.
+	const uint32_t frame_slot = uint32_t(Engine::get_singleton()->get_frames_drawn() %
+			GPUBatching::Budgets::FRAMES_IN_FLIGHT);
+	SceneContext scene_context;
+	scene_context.begin(p_render_data, frame_slot, &rb_data->get_viewport_history());
+	if (OS::get_singleton()->get_environment("CUSTOM_RENDERER_SCENE_CONTEXT_LOG") == "1") {
+		print_line(scene_context.describe());
+	}
 
 	const RID framebuffer = rb_data->get_color_only_fb();
 	ERR_FAIL_COND(framebuffer.is_null());

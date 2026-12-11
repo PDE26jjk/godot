@@ -825,6 +825,38 @@ of the identity field. A file-writing run was made with
 The device half of this pass is recorded in 7.15: the executor is checked on a
 real device, so the paragraph below no longer describes what is missing.
 
+### 7.17 Task 4.1, the scene context
+
+`SceneContext` lives on the stack of `_render_scene()`. It owns the `FrameGraph` of
+the call and borrows the rest: the engine's `RenderDataRD`, the scene data, and the
+viewport's histories. The destructor closes the graph, so every return path of the
+call — including the ones a feature takes when it decides it cannot run — leaves a
+closed frame instead of an open one.
+
+It resolves once what cannot change during the call: the internal and target size,
+the view count, the target format, the camera transform and projection, whether the
+camera is orthogonal, and the slot of the frame in flight. The camera transform is
+what the context can hold: the engine does not hand the camera's RID down to
+`_render_scene()`, so identity comes from the viewport and the matrices, and a cache
+that needs an identity keys on the viewport, not on a camera RID.
+
+The four other entry points stay as they are — `_render_material()`,
+`_render_uv2()`, `_render_sdfgi()` and
+`_render_particle_collider_heightfield()` report unsupported and return before a
+context exists, so they build no context and no graph. That is the "build nothing"
+of the task, and it holds by construction rather than by a check.
+
+Verified with `CUSTOM_RENDERER_SCENE_CONTEXT_LOG=1` on the transparent fixture with
+`--frame=8`: eight calls print eight lines, one per call, each with one graph and no
+pass in it — `[SceneContext] frame 1 slot 0 open yes internal 1280x720 target
+1280x720 views 1 graph passes 0` — and the slot alternates 0/1 with the two frames
+in flight. The three fixtures keep their hashes (`dbdf6bc4`, `445a78a6`,
+`0a219633`).
+
+The inputs that a feature sets (4.3), the frame conventions (4.4), the jitter rule
+(4.5) and the sub-view (4.6) come next; the context is the place they attach to, and
+the graph in it is still empty until 6.1 puts the passes in.
+
 ### 7.16 Task 3.1, the owners and their frame
 
 Two things make an owner an owner: it holds the state, and it has a frame of its
