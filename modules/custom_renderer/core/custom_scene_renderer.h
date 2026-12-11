@@ -44,7 +44,7 @@ namespace RendererSceneRenderImplementation {
 class SceneShaderForwardClustered;
 }
 
-class CustomSceneRenderer : public RendererSceneRenderRD {
+class CustomSceneRenderer : public RendererSceneRenderRD, public SceneHost {
 	class RenderBufferDataCustom : public RenderBufferCustomDataRD {
 		GDCLASS(RenderBufferDataCustom, RenderBufferCustomDataRD)
 
@@ -101,6 +101,10 @@ class CustomSceneRenderer : public RendererSceneRenderRD {
 	void _apply_shadow_lifecycle_test_hooks();
 	void _run_indirect_count_self_test(RID p_framebuffer);
 	bool _check_backend();
+	void render_shadow_maps(RenderDataRD *p_render_data) override;
+	ShadowAtlases get_shadow_atlases(const RenderDataRD &p_render_data) const override;
+	Dictionary get_shadow_statistics() const override;
+	void present(RenderDataRD *p_render_data) override;
 
 protected:
 	virtual void setup_render_buffer_data(Ref<RenderSceneBuffersRD> p_render_buffers) override;

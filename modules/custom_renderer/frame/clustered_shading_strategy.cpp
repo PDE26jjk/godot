@@ -103,6 +103,7 @@ public:
 ClusteredShadingStrategy::ClusteredShadingStrategy() {
 	String feature_error;
 	ERR_FAIL_COND_MSG(!render_features.add(surface_routing, feature_error), feature_error);
+	ERR_FAIL_COND_MSG(!render_features.add(shadow_maps, feature_error), feature_error);
 	ERR_FAIL_COND_MSG(!render_features.add(light_clusters, feature_error), feature_error);
 	ERR_FAIL_COND_MSG(!render_features.add(gpu_commands, feature_error), feature_error);
 	ERR_FAIL_COND_MSG(!render_features.add(opaque_gbuffer, feature_error), feature_error);
@@ -110,6 +111,7 @@ ClusteredShadingStrategy::ClusteredShadingStrategy() {
 	ERR_FAIL_COND_MSG(!render_features.add(forward_surfaces, feature_error), feature_error);
 	ERR_FAIL_COND_MSG(!render_features.add(fallback_surfaces, feature_error), feature_error);
 	ERR_FAIL_COND_MSG(!render_features.add(compatibility, feature_error), feature_error);
+	ERR_FAIL_COND_MSG(!render_features.add(present, feature_error), feature_error);
 	batching_enabled = OS::get_singleton()->get_environment("CUSTOM_RENDERER_BATCHING") != "0";
 	deferred_enabled = OS::get_singleton()->get_environment("CUSTOM_RENDERER_DEFERRED") != "0";
 	force_single_indirect = OS::get_singleton()->get_environment("CUSTOM_RENDERER_FORCE_SINGLE_INDIRECT") == "1";

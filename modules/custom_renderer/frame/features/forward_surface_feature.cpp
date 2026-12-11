@@ -68,6 +68,11 @@ void ForwardSurfaceFeature::add_passes(FrameGraph &p_graph, SceneContext &p_scen
 		pass.read(state.batch_commands);
 		pass.read(state.scene_color);
 		pass.read(state.depth);
+		for (ResourceHandle atlas : frame.shadow_atlases) {
+			if (atlas.is_valid()) {
+				pass.read(atlas);
+			}
+		}
 		for (ResourceHandle resource : state.clusters) {
 			pass.read(resource);
 		}

@@ -29,6 +29,7 @@
 /**************************************************************************/
 
 #include "frame/frame_graph.h"
+#include "core/io/json.h"
 
 #include "core/io/file_access.h"
 #include "core/os/os.h"
@@ -160,17 +161,19 @@ Vector<String> FrameGraph::_collect_black_frame_reasons() const {
 	return reasons;
 }
 
-void FrameGraph::_write_dump_files() {
-	DumpSettings &settings = dump_settings();
-	if (!settings.enabled || dump_suppressed) {
-		return;
-	}
+bool FrameGraph::should_dump() const {
+	const DumpSettings &settings = dump_settings();
 	// The number the adapter named this call with, or the count of calls until it
 	// does: a frame list of the request selects by that number.
-	const uint64_t number = get_frame_number();
-	if (!settings.frames.has(number)) {
+	return settings.enabled && !dump_suppressed && settings.frames.has(get_frame_number());
+}
+
+void FrameGraph::_write_dump_files() {
+	if (!should_dump()) {
 		return;
 	}
+	DumpSettings &settings = dump_settings();
+	const uint64_t number = get_frame_number();
 	const String index = vformat("%04d", int(number));
 	const String frame_base = settings.prefix + "_" + index;
 	String base = frame_base;
@@ -332,6 +335,9 @@ String FrameGraph::get_dump_text() const {
 		for (const String &effect : pass.side_effects) {
 			out += "  side effect: " + effect + "\n";
 		}
+		if (!pass.counters.is_empty()) {
+			out += "  counters: " + JSON::stringify(pass.counters) + "\n";
+		}
 	}
 
 	for (const RemovedPass &removed : removed_passes) {
@@ -456,7 +462,7 @@ String FrameGraph::get_dump_json() const {
 		out += vformat("\t{\"order\": %d, \"name\": %s, \"kind\": %s, \"anchor\": %s, "
 					   "\"reads\": %d, \"writes\": %d, \"deps\": [%s], \"kept\": %s, "
 					   "\"undeclared\": %s, \"trace\": %s, \"feature\": %s, \"reason\": %s, "
-					   "\"executed\": %s, \"side_effects\": [%s]}",
+					   "\"executed\": %s, \"side_effects\": [%s], \"counters\": %s}",
 				int(schedule[index].order), json_string(pass.name),
 				json_string(get_pass_kind_name(pass.kind)),
 				json_string(get_stage_anchor_name(pass.anchor)),
@@ -468,7 +474,7 @@ String FrameGraph::get_dump_json() const {
 								  int(pass.trace_instance_mask), int(pass.trace_flags))
 						: String("null"),
 				json_string(pass.feature), json_string(pass.reason),
-				schedule[index].executed ? "true" : "false", String(", ").join(effects));
+				schedule[index].executed ? "true" : "false", String(", ").join(effects), JSON::stringify(pass.counters));
 		out += int(index) + 1 == schedule.size() ? "\n" : ",\n";
 	}
 	out += "],\n";

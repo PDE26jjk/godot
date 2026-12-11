@@ -159,6 +159,8 @@ public:
 					record->external_list_data : graph->get_list_data(p_handle);
 			return Span<T>(static_cast<const T *>(data), record->list.capacity);
 		}
+		bool publish_external_texture(ResourceHandle p_handle, RID p_texture);
+		void set_counters(const Dictionary &p_counters);
 		uint32_t generation(ResourceHandle p_handle) const;
 	};
 
@@ -172,6 +174,7 @@ public:
 		String feature;
 		String reason;
 		Vector<String> side_effects;
+		Dictionary counters;
 		PassKind kind = PASS_RASTER;
 		StageAnchor anchor = ANCHOR_UPDATE;
 		uint32_t insertion_index = 0;
@@ -293,6 +296,7 @@ public:
 	// A graph that shares a frame number with another one — a sub-view — keeps its
 	// passes out of the dump files, because the call it belongs to writes the dump.
 	void set_dump_suppressed(bool p_suppressed) { dump_suppressed = p_suppressed; }
+	bool should_dump() const;
 	// The number this call is dumped under.
 	uint64_t get_frame_number() const { return frame_number != UINT64_MAX ? frame_number : stand_in_number; }
 	// Writes the dump and releases the transients of the call.
@@ -370,6 +374,7 @@ public:
 			// compilation inserted would fail on the device.
 			SNAPSHOT_SOURCE_NOT_COPYABLE,
 			OPTIONAL_WITHOUT_DEFAULT,
+			DEPENDENCY_CYCLE,
 		};
 
 		Kind kind = READ_WITHOUT_WRITER;

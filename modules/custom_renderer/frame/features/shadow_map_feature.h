@@ -32,7 +32,20 @@
 #ifndef SHADOW_MAP_FEATURE_H
 #define SHADOW_MAP_FEATURE_H
 
-// Filled by task 6.5 of the frame architecture change. The
-// interface it declares is agreed in docs/frame_architecture_execution.md.
+#include "core/custom_shading_strategy.h"
+#include "frame/render_feature.h"
+
+class ClusteredShadingStrategy;
+
+class ShadowMapFeature : public RenderFeature {
+	ClusteredShadingStrategy &strategy;
+
+public:
+	explicit ShadowMapFeature(ClusteredShadingStrategy &p_strategy) : strategy(p_strategy) {}
+	StringName get_name() const override { return "shadow_map"; }
+	void add_passes(FrameGraph &p_graph, SceneContext &p_scene) override;
+
+	static void add_host_pass(CustomShadingStrategy::Frame &p_frame);
+};
 
 #endif // SHADOW_MAP_FEATURE_H

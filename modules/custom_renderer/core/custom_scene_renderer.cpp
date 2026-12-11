@@ -30,6 +30,9 @@
 
 #include "core/custom_scene_renderer.h"
 
+#include "frame/features/present_feature.h"
+#include "frame/features/shadow_map_feature.h"
+
 #include "frame/clustered_shading_strategy.h"
 #include "frame/frame_graph.h"
 #include "frame/scene_context.h"
@@ -58,8 +61,11 @@ class NoopShadingStrategy : public CustomShadingStrategy {
 public:
 	virtual String get_name() const override { return "noop"; }
 	virtual bool prepare(Frame &p_frame) override {
+		p_frame.host = scene_host;
+		ERR_FAIL_NULL_V(p_frame.host, false);
 		p_frame.begin(0);
 		p_frame.context.apply_frame_wide_inputs();
+		ShadowMapFeature::add_host_pass(p_frame);
 		const Ref<RenderSceneBuffersRD> &buffers = p_frame.render_data->render_buffers;
 		const bool use_msaa = buffers->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED;
 		const auto color = p_frame.graph.external_texture("Scene Color",
@@ -70,6 +76,7 @@ public:
 		clear.render_target(p_frame.framebuffer, RD::DRAW_CLEAR_ALL, { p_frame.clear_color },
 				FrameConventions::get().depth_clear);
 		clear.record([](FrameGraph::PassContext &, void *) {}, nullptr);
+		PresentFeature::add_host_pass(p_frame, color);
 		String error;
 		ERR_FAIL_COND_V_MSG(!p_frame.graph.compile(error), false, error);
 		return true;
@@ -77,6 +84,7 @@ public:
 	virtual bool render(Frame &p_frame) override {
 		String error;
 		ERR_FAIL_COND_V_MSG(!p_frame.graph.execute(error), false, error);
+		p_frame.context.complete();
 		return true;
 	}
 	virtual void release() override {}
@@ -483,6 +491,11 @@ void CustomSceneRenderer::RenderBufferDataCustom::free_data() {
 }
 
 CustomSceneRenderer::CustomSceneRenderer() {
+#ifdef DEV_ENABLED
+	if (OS::get_singleton()->get_environment("CUSTOM_RENDERER_GRAPH_TEST_FAILURE") == "strategy") {
+		return;
+	}
+#endif
 	const String warmup_throttle = OS::get_singleton()->get_environment(
 			"CUSTOM_RENDERER_SHADOW_WARMUP_THROTTLE");
 	if (warmup_throttle.is_valid_int()) {
@@ -516,6 +529,7 @@ CustomSceneRenderer::CustomSceneRenderer() {
 		}
 	}
 	if (shading_strategy) {
+		shading_strategy->set_scene_host(this);
 		shading_strategy->set_forward_material_compatibility_pass(
 				forward_material_compatibility_pass);
 	}
@@ -676,20 +690,28 @@ void CustomSceneRenderer::_render_scene(RenderDataRD *p_render_data, const Color
 			compatibility_directional_light_count;
 
 	CustomShadingStrategy::Frame frame{
-		shading_strategy, p_render_data, framebuffer, clear_color,
+		nullptr, p_render_data, framebuffer, clear_color,
 		rb_data->get_viewport_history(), rb_data->get_frame_history(), rb_data->get_graph(),
 		Engine::get_singleton()->get_frames_drawn(), double(OS::get_singleton()->get_ticks_usec()) * 1e-6, {}
 	};
 	if (!shading_strategy->prepare(frame)) {
+		// The viewport otherwise consumes its outstanding clear after this return.
+		_disable_clear_request(p_render_data);
 		_report_unsupported_once(SNAME("strategy_prepare"));
 		return;
 	}
 
+	CUSTOM_RENDERER_PROFILE_STAGE("Record Scene Passes");
+	if (!shading_strategy->render(frame)) {
+		_disable_clear_request(p_render_data);
+		return;
+	}
+}
+
+void CustomSceneRenderer::render_shadow_maps(RenderDataRD *p_render_data) {
 	CUSTOM_RENDERER_PROFILE_STAGE("Shadow Render");
-	const bool shadows_disabled = OS::get_singleton()->get_environment(
-			"CUSTOM_RENDERER_DISABLE_SHADOWS") == "1";
-	bool update_shadows = !shadows_disabled;
-	if (update_shadows && shadow_warmup_throttle > 1 && shadow_rendered_once &&
+	bool update_shadows = true;
+	if (shadow_warmup_throttle > 1 && shadow_rendered_once &&
 			shadow_warmup_frame < shadow_warmup_frames) {
 		const BatchingGeometryPool *warmup_pool = shading_strategy->get_geometry_pool();
 		const bool converting = warmup_pool &&
@@ -710,7 +732,7 @@ void CustomSceneRenderer::_render_scene(RenderDataRD *p_render_data, const Color
 				shading_strategy->get_geometry_pool());
 		shadow_rendered_once = true;
 	}
-	if (!shadows_disabled) {
+	if (shadow_renderer) {
 		const CustomShadowRenderer::Stats shadow_stats =
 				shadow_renderer->get_stats();
 		RendererStatistics::get_singleton().set_shadow_snapshot(
@@ -735,11 +757,31 @@ void CustomSceneRenderer::_render_scene(RenderDataRD *p_render_data, const Color
 				shadow_stats.submit_usec,
 				shadow_stats.cpu_usec);
 	}
+}
 
-	CUSTOM_RENDERER_PROFILE_STAGE("Record Scene Passes");
-	if (!shading_strategy->render(frame)) {
-		return;
+SceneHost::ShadowAtlases CustomSceneRenderer::get_shadow_atlases(const RenderDataRD &p_render_data) const {
+	auto *storage = RendererRD::LightStorage::get_singleton();
+	if (!storage) {
+		return {};
 	}
+	return {
+		storage->directional_shadow_get_texture(),
+		p_render_data.shadow_atlas.is_valid() ? storage->shadow_atlas_get_texture(p_render_data.shadow_atlas) : RID()
+	};
+}
+
+Dictionary CustomSceneRenderer::get_shadow_statistics() const {
+	const Dictionary stats = RendererStatistics::get_singleton().get_frame_snapshot().to_dictionary();
+	Dictionary shadow;
+	for (const Variant &key : stats.keys()) {
+		if (String(key).begins_with("shadow_")) {
+			shadow[key] = stats[key];
+		}
+	}
+	return shadow;
+}
+
+void CustomSceneRenderer::present(RenderDataRD *p_render_data) {
 	const bool use_msaa = p_render_data->render_buffers->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED;
 	if (use_msaa) {
 		CUSTOM_RENDERER_PROFILE_STAGE("MSAA Resolve");
@@ -763,8 +805,8 @@ void CustomSceneRenderer::_render_scene(RenderDataRD *p_render_data, const Color
 	_render_buffers_post_process_and_tonemap(p_render_data, use_msaa);
 	CUSTOM_RENDERER_PROFILE_STAGE("Composite + Tonemap");
 	CUSTOM_RENDERER_PROFILE_STAGE("Scene Complete");
-	frame.context.complete();
 }
+
 
 void CustomSceneRenderer::_render_material(const Transform3D &p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, const PagedArray<RenderGeometryInstance *> &p_instances, RID p_framebuffer, const Rect2i &p_region, float p_exposure_normalization) {
 	_report_unsupported_once(SNAME("render_material"));

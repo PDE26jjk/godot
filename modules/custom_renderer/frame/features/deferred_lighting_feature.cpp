@@ -73,6 +73,11 @@ void DeferredLightingFeature::add_passes(FrameGraph &p_graph, SceneContext &p_sc
 	shadows.describe(get_name(), "Refresh shadow view data after shadow-map rendering");
 	shadows.write(shadow_views);
 	shadows.write(camera);
+	for (ResourceHandle atlas : frame.shadow_atlases) {
+		if (atlas.is_valid()) {
+			shadows.read(atlas);
+		}
+	}
 	shadows.record([](FrameGraph::PassContext &, void *p_data) {
 		auto &self = *static_cast<DeferredLightingFeature *>(p_data);
 		auto &frame = *self.strategy.frame_passes.frame;
@@ -91,6 +96,11 @@ void DeferredLightingFeature::add_passes(FrameGraph &p_graph, SceneContext &p_sc
 	lighting.describe(get_name(), "Composite the G-buffer using clustered lights and shadow views");
 	lighting.read(shadow_views);
 	lighting.read(camera);
+	for (ResourceHandle atlas : frame.shadow_atlases) {
+		if (atlas.is_valid()) {
+			lighting.read(atlas);
+		}
+	}
 	for (ResourceHandle resource : state.gbuffer) {
 		lighting.read(resource);
 	}

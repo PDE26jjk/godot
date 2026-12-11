@@ -48,6 +48,8 @@
 #include "frame/features/light_cluster_feature.h"
 #include "frame/features/material_compatibility_feature.h"
 #include "frame/features/opaque_gbuffer_feature.h"
+#include "frame/features/present_feature.h"
+#include "frame/features/shadow_map_feature.h"
 #include "gpu/gpu_scene_culling.h"
 
 class CustomGeometryInstance;
@@ -65,12 +67,15 @@ class ClusteredShadingStrategy : public CustomShadingStrategy {
 	friend class LightClusterFeature;
 	friend class MaterialCompatibilityFeature;
 	friend class OpaqueGBufferFeature;
+	friend class PresentFeature;
+	friend class ShadowMapFeature;
 
 	static constexpr uint32_t SAMPLER_CLASS_COUNT = 12;
 
 	ForwardSceneMaterialPass *forward_material_compatibility_pass = nullptr;
 	RenderFeatureRegistry render_features;
 	SurfaceRoutingFeature surface_routing{ *this };
+	ShadowMapFeature shadow_maps{ *this };
 	LightClusterFeature light_clusters{ *this };
 	GPUSceneCommandFeature gpu_commands{ *this };
 	OpaqueGBufferFeature opaque_gbuffer{ *this };
@@ -78,6 +83,7 @@ class ClusteredShadingStrategy : public CustomShadingStrategy {
 	ForwardSurfaceFeature forward_surfaces{ *this };
 	FallbackSurfaceFeature fallback_surfaces{ *this };
 	MaterialCompatibilityFeature compatibility{ *this };
+	PresentFeature present{ *this };
 	struct FramePasses {
 		Frame *frame = nullptr;
 		uint32_t deferred_draws = 0;
@@ -94,6 +100,7 @@ class ClusteredShadingStrategy : public CustomShadingStrategy {
 		RID scene_cull_set;
 		bool scene_draw_active = false;
 	} frame_passes;
+	void _end_graph_frame(Frame &p_frame);
 	bool _begin_scene(RenderDataRD *p_render_data);
 	void _read_scene_command_counts(Span<GPUScene::VisibleInstance> p_instances);
 	LocalVector<ForwardSceneMaterialPass::DrawItem> forward_material_items;

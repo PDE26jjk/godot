@@ -32,7 +32,22 @@
 #ifndef PRESENT_FEATURE_H
 #define PRESENT_FEATURE_H
 
-// Filled by task 6.5 of the frame architecture change. The
-// interface it declares is agreed in docs/frame_architecture_execution.md.
+#include "core/custom_shading_strategy.h"
+#include "frame/render_feature.h"
+
+class ClusteredShadingStrategy;
+
+class PresentFeature : public RenderFeature {
+	ClusteredShadingStrategy &strategy;
+
+public:
+	explicit PresentFeature(ClusteredShadingStrategy &p_strategy) : strategy(p_strategy) {}
+	StringName get_name() const override { return "present"; }
+	void add_passes(FrameGraph &p_graph, SceneContext &p_scene) override;
+
+	Vector<StringName> get_requirements() const override { return { StringName("material_compatibility") }; }
+	static void add_host_pass(CustomShadingStrategy::Frame &p_frame, ResourceHandle p_scene_color,
+			bool p_finalize_pipeline_cache = false);
+};
 
 #endif // PRESENT_FEATURE_H

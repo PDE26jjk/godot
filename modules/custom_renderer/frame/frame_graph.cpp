@@ -349,6 +349,8 @@ void FrameGraph::reset() {
 	list_storage.clear();
 	render_target = RID();
 	render_clear_colors.clear();
+	anchor_hook = nullptr;
+	anchor_hook_userdata = nullptr;
 	frame_open = false;
 	compiled = false;
 	snapshots_expanded = false;
@@ -657,6 +659,26 @@ void *FrameGraph::PassContext::list(ResourceHandle p_handle) {
 		return nullptr;
 	}
 	return graph->get_list_data(p_handle);
+}
+
+bool FrameGraph::PassContext::publish_external_texture(ResourceHandle p_handle, RID p_texture) {
+	ERR_FAIL_NULL_V(graph, false);
+	if (!graph->_check_declared_access(pass, p_handle, "external texture output") ||
+			!graph->_pass_writes(pass.index, p_handle)) {
+		return false;
+	}
+	ResourceRecord &resource = graph->resources.write[p_handle.index];
+	ERR_FAIL_COND_V(resource.kind != RESOURCE_TEXTURE || resource.lifetime != LIFETIME_EXTERNAL, false);
+	resource.external_rid = p_texture;
+	resource.resolved_rid = p_texture;
+	return true;
+}
+
+void FrameGraph::PassContext::set_counters(const Dictionary &p_counters) {
+	ERR_FAIL_NULL(graph);
+	PassRecord *entry = graph->_get_pass(pass, "set_counters");
+	ERR_FAIL_NULL(entry);
+	entry->counters = p_counters;
 }
 
 uint32_t FrameGraph::PassContext::generation(ResourceHandle p_handle) const {

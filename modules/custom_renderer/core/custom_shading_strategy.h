@@ -32,6 +32,7 @@
 #define CUSTOM_SHADING_STRATEGY_H
 
 #include "frame/scene_context.h"
+#include "frame/scene_host.h"
 #include "servers/rendering/renderer_rd/storage_rd/render_data_rd.h"
 
 class CustomGeometryInstance;
@@ -39,9 +40,12 @@ class BatchingGeometryPool;
 class ForwardSceneMaterialPass;
 
 class CustomShadingStrategy {
+protected:
+	SceneHost *scene_host = nullptr;
+
 public:
 	struct Frame {
-		CustomShadingStrategy *strategy;
+		SceneHost *host;
 		RenderDataRD *render_data;
 		RID framebuffer;
 		Color clear_color;
@@ -51,6 +55,8 @@ public:
 		uint64_t frame_number;
 		double time;
 		SceneContext context;
+		ResourceHandle shadow_atlases[2] = {};
+		bool scene_owners_closed = true;
 
 		RID get_color_texture() const;
 		RID get_depth_texture() const;
@@ -66,6 +72,7 @@ public:
 	virtual String get_name() const = 0;
 	virtual bool prepare(Frame &p_frame) = 0;
 	virtual bool render(Frame &p_frame) = 0;
+	void set_scene_host(SceneHost *p_host) { scene_host = p_host; }
 	virtual void release() = 0;
 	virtual void set_forward_material_compatibility_pass(
 			ForwardSceneMaterialPass *p_pass) {

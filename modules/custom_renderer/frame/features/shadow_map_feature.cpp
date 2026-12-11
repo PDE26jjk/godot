@@ -29,10 +29,38 @@
 /**************************************************************************/
 
 
-// Filled by task 6.5 of the frame architecture change.
-// See docs/frame_architecture_execution.md for the agreement it follows.
+#include "frame/features/shadow_map_feature.h"
 
-namespace {
-// Keeps the module archive free of LNK4221 while this file is empty.
-constexpr int kUnimplementedTranslationUnit = 0;
-} // namespace
+#include "core/os/os.h"
+#include "frame/clustered_shading_strategy.h"
+
+void ShadowMapFeature::add_passes(FrameGraph &p_graph, SceneContext &p_scene) {
+	add_host_pass(*strategy.frame_passes.frame);
+}
+
+void ShadowMapFeature::add_host_pass(CustomShadingStrategy::Frame &p_frame) {
+	FrameGraph &graph = p_frame.graph;
+	if (OS::get_singleton()->get_environment("CUSTOM_RENDERER_DISABLE_SHADOWS") == "1") {
+		graph.skip_pass("Shadow Maps", ANCHOR_SHADOWS, "Shadow-map feature disabled");
+		return;
+	}
+	const SceneHost::ShadowAtlases atlases = p_frame.host->get_shadow_atlases(*p_frame.render_data);
+	p_frame.shadow_atlases[0] = graph.external_texture("Directional Shadow Atlas", atlases.directional);
+	p_frame.shadow_atlases[1] = graph.external_texture("Positional Shadow Atlas", atlases.positional);
+	auto pass = graph.add_pass("Shadow Maps", PASS_UNSAFE, ANCHOR_SHADOWS);
+	pass.describe("shadow_map", "Record the host's shadow-map work before lighting",
+			{ "Updates the shadow atlas allocator and caster store", "Updates shadow warm-up and reuse state" });
+	pass.write(p_frame.shadow_atlases[0]);
+	pass.write(p_frame.shadow_atlases[1]);
+	pass.record([](FrameGraph::PassContext &p_pass, void *p_data) {
+		auto &frame = *static_cast<CustomShadingStrategy::Frame *>(p_data);
+		frame.host->render_shadow_maps(frame.render_data);
+		// Atlas storage can be allocated or replaced while the host renders.
+		const SceneHost::ShadowAtlases updated = frame.host->get_shadow_atlases(*frame.render_data);
+		p_pass.publish_external_texture(frame.shadow_atlases[0], updated.directional);
+		p_pass.publish_external_texture(frame.shadow_atlases[1], updated.positional);
+		if (p_pass.graph->should_dump()) {
+			p_pass.set_counters(frame.host->get_shadow_statistics());
+		}
+	}, &p_frame);
+}

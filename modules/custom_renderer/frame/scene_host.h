@@ -32,7 +32,23 @@
 #ifndef SCENE_HOST_H
 #define SCENE_HOST_H
 
-// Filled by task 6.5 of the frame architecture change. The
-// interface it declares is agreed in docs/frame_architecture_execution.md.
+#include "core/templates/rid.h"
+#include "core/variant/dictionary.h"
+
+class RenderDataRD;
+
+class SceneHost {
+public:
+	struct ShadowAtlases {
+		RID directional;
+		RID positional;
+	};
+
+	virtual ~SceneHost() = default;
+	virtual void render_shadow_maps(RenderDataRD *p_render_data) = 0;
+	virtual ShadowAtlases get_shadow_atlases(const RenderDataRD &p_render_data) const = 0;
+	virtual Dictionary get_shadow_statistics() const = 0;
+	virtual void present(RenderDataRD *p_render_data) = 0;
+};
 
 #endif // SCENE_HOST_H

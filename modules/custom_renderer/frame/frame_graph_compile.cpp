@@ -654,6 +654,10 @@ bool FrameGraph::compile(String &r_error) {
 		return false;
 	}
 	if (!_order_passes(r_error)) {
+		ValidationReport report;
+		report.kind = ValidationReport::DEPENDENCY_CYCLE;
+		report.message = r_error;
+		reports.push_back(report);
 		return false;
 	}
 
