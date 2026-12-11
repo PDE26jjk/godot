@@ -122,8 +122,6 @@ enum TextureSizeMode {
 	TEXTURE_SIZE_COMPUTED,
 };
 
-// The sizes one call renders into. A feature that derives a size reads them from
-// here instead of the render buffers, so a sub-view can size its own targets.
 // What every pass of a frame has to agree on and no feature may set: the renderer
 // fixes them at startup, a pass reads them from the context, and a pass that says it
 // assumes something else is reported by the validation mode.
@@ -190,6 +188,8 @@ struct FrameConventions {
 	Vector<String> describe_differences(const FrameConventions &p_other) const;
 };
 
+// The sizes one call renders into. A feature that derives a size reads them from
+// here instead of the render buffers, so a sub-view can size its own targets.
 struct FrameSize {
 	Vector2i internal_size;
 	Vector2i target_size;

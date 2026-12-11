@@ -29,6 +29,7 @@
 /**************************************************************************/
 
 #include "frame/frame_graph.h"
+#include "frame/scene_context.h"
 #include "frame/history_resource.h"
 #include "frame/simulation.h"
 #include "servers/rendering/rendering_device_binds.h"
@@ -766,9 +767,6 @@ bool pool_resize_pair_self_test(String &r_error) {
 	return true;
 }
 
-// A pass reaches only what it declared: the context refuses a resource it did not
-// name and the validation mode reports the attempt. Without a device there is no
-// RID to compare, so the check is the refusal and the report.
 bool mixed_size_pool_self_test(String &r_error) {
 	FrameGraph graph;
 	graph.begin_frame(make_frame(Vector2i(128, 128)));
@@ -788,6 +786,9 @@ bool mixed_size_pool_self_test(String &r_error) {
 			check(graph.get_pool_resolved_size(half) == Vector3i(64, 64, 1), "half target has the wrong size", r_error);
 }
 
+// A pass reaches only what it declared: the context refuses a resource it did not
+// name and the validation mode reports the attempt. Without a device there is no RID
+// to compare, so the check is the refusal and the report.
 bool undeclared_access_self_test(String &r_error) {
 	FrameGraph graph;
 	graph.set_validation_enabled(true);
@@ -1382,6 +1383,54 @@ bool dump_self_test(String &r_error) {
 // got, and whether the callback of a removed pass stayed away.
 namespace {
 
+// What a sub-view case has to show: the child graph ran, the frame read what it
+// wrote, and the texture carries the bytes the child put there.
+struct SubViewProbe {
+	RID output;
+	ResourceHandle handle;
+	// texture_update fills a whole layer, so the child writes exactly the texture it
+	// was given and not one byte more.
+	uint32_t byte_count = 0;
+	bool child_ran = false;
+	bool parent_read = false;
+	bool read_through_context = false;
+};
+
+void sub_view_fill(FrameGraph::PassContext &p_context, void *p_userdata) {
+	SubViewProbe *probe = static_cast<SubViewProbe *>(p_userdata);
+	RenderingDevice *rd = RD::get_singleton();
+	ERR_FAIL_NULL(rd);
+	// A host upload is enough here: the case is about the handover of the texture and
+	// the pass that reads it, not about a shader.
+	Vector<uint8_t> bytes;
+	bytes.resize(probe->byte_count);
+	for (int index = 0; index < bytes.size(); index++) {
+		bytes.write[index] = uint8_t(index);
+	}
+	if (rd->texture_update(probe->output, 0, bytes) != OK) {
+		return;
+	}
+	probe->child_ran = true;
+}
+
+void sub_view_record(FrameGraph &p_graph, SceneContext &p_context, ResourceHandle p_output,
+		void *p_userdata) {
+	SubViewProbe *probe = static_cast<SubViewProbe *>(p_userdata);
+	FrameGraph::PassBuilder fill = p_graph.add_pass("SubViewFill", PASS_UNSAFE, ANCHOR_UPDATE);
+	fill.read(p_output);
+	fill.write(p_output);
+	fill.record(sub_view_fill, probe);
+}
+
+void sub_view_read(FrameGraph::PassContext &p_context, void *p_userdata) {
+	SubViewProbe *probe = static_cast<SubViewProbe *>(p_userdata);
+	// The handle the frame was handed has to resolve, through the context, to the
+	// texture the sub-view filled.
+	probe->parent_read = true;
+	const RID resolved = p_context.texture(probe->handle);
+	probe->read_through_context = resolved.is_valid() && resolved == probe->output;
+}
+
 struct DeviceTestLog {
 	Vector<int> calls;
 	Vector<StageAnchor> anchors;
@@ -1762,6 +1811,103 @@ bool run_frame_graph_device_self_test(String &r_error) {
 	if (!check(log.lists_ok, "a pass did not get the list of its kind", r_error)) {
 		return false;
 	}
+	// A sub-view of another camera is a pass of the frame at UPDATE: the frame's own
+	// schedule runs it, and the texture it filled is read by a pass of the frame that
+	// asks for it through the context.
+	{
+		const uint32_t width = 4;
+		const uint32_t height = 4;
+		RD::TextureFormat sub_format;
+		sub_format.format = RD::DATA_FORMAT_R8G8B8A8_UNORM;
+		sub_format.width = width;
+		sub_format.height = height;
+		sub_format.usage_bits = RD::TEXTURE_USAGE_CAN_UPDATE_BIT |
+				RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
+		const RID sub_output = rd->texture_create(sub_format, RD::TextureView());
+
+		SubViewProbe probe;
+		probe.output = sub_output;
+		probe.byte_count = width * height * 4;
+		SceneContext context;
+		context.begin_inputs(make_frame(Vector2i(64, 64)), RD::DATA_FORMAT_R8G8B8A8_UNORM,
+				Transform3D(), Projection(), false, 0, 7);
+		SceneContext::SubViewDesc desc;
+		desc.name = "probe view";
+		desc.frame_size = make_frame(Vector2i(width, height));
+		desc.output = sub_output;
+		const ResourceHandle output = context.render_sub_view(desc, sub_view_record, &probe);
+		probe.handle = output;
+
+		// The reader is a pass of this context's own graph and it takes the texture the
+		// way a feature would: through the context, not through the test's own RID.
+		FrameGraph::PassBuilder reader =
+				context.get_graph().add_pass("ReadProbe", PASS_UNSAFE, ANCHOR_LIGHTING);
+		reader.read(output);
+		reader.keep();
+		reader.record(sub_view_read, &probe);
+
+		String context_error;
+		if (!check(output.is_valid(), "the sub-view did not hand its output over", r_error) ||
+				!check(context.get_sub_view_count() == 1, "the sub-view was not recorded", r_error) ||
+				!check(context.get_graph().compile(context_error),
+						"the frame with a sub-view did not compile", r_error) ||
+				!check(context.get_graph().execute(context_error),
+						"the frame with a sub-view did not run", r_error)) {
+			context.end();
+			rd->free_rid(sub_output);
+			return false;
+		}
+		context.end();
+		const Vector<uint8_t> written = rd->texture_get_data(sub_output, 0);
+		if (!check(probe.child_ran, "the sub-view graph did not run", r_error) ||
+				!check(probe.parent_read, "the frame did not read what the sub-view wrote",
+						r_error) ||
+				!check(probe.read_through_context,
+						"the frame did not receive the texture through the context", r_error) ||
+				!check(written.size() >= 4 && written[0] == 0 && written[3] == 3,
+						"the texture does not hold what the sub-view wrote", r_error)) {
+			rd->free_rid(sub_output);
+			return false;
+		}
+		rd->free_rid(sub_output);
+	}
+
+	// A sub-view whose output no pass of the frame reads still runs: the pass that
+	// carries it is a pass of UPDATE, not something a reader keeps.
+	{
+		const uint32_t width = 2;
+		const uint32_t height = 2;
+		RD::TextureFormat sub_format;
+		sub_format.format = RD::DATA_FORMAT_R8G8B8A8_UNORM;
+		sub_format.width = width;
+		sub_format.height = height;
+		sub_format.usage_bits = RD::TEXTURE_USAGE_CAN_UPDATE_BIT |
+				RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT;
+		const RID unread_output = rd->texture_create(sub_format, RD::TextureView());
+
+		SubViewProbe probe;
+		probe.output = unread_output;
+		probe.byte_count = width * height * 4;
+		SceneContext context;
+		context.begin_inputs(make_frame(Vector2i(64, 64)), RD::DATA_FORMAT_R8G8B8A8_UNORM,
+				Transform3D(), Projection(), false, 0, 8);
+		SceneContext::SubViewDesc desc;
+		desc.name = "unread view";
+		desc.frame_size = make_frame(Vector2i(width, height));
+		desc.output = unread_output;
+		const ResourceHandle output = context.render_sub_view(desc, sub_view_record, &probe);
+		String context_error;
+		const bool compiled = output.is_valid() && context.get_graph().compile(context_error) &&
+				context.get_graph().execute(context_error);
+		context.end();
+		if (!check(compiled, "a frame with an unread sub-view did not run", r_error) ||
+				!check(probe.child_ran, "an unread sub-view did not run", r_error)) {
+			rd->free_rid(unread_output);
+			return false;
+		}
+		rd->free_rid(unread_output);
+	}
+
 	if (trace_supported && !check(log.traced_ran,
 									 "the traced pass did not run with a raytracing list", r_error)) {
 		return false;

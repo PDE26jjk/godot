@@ -119,21 +119,21 @@ public:
 		bool deferred_compatible = true;
 	};
 
-struct Stats {
-	uint32_t page_count = 0;
-	uint32_t material_layers = 0;
-	uint32_t texture_count = 0;
-	uint32_t rejected_textures = 0;
-	uint32_t page_growths = 0;
-	// Pages created since the frame opened, which is what a budget check needs
-	// to read without comparing two totals.
-	uint32_t frame_page_growths = 0;
-	uint64_t source_bytes = 0;
-	uint64_t page_bytes = 0;
-	uint64_t duplicate_bytes = 0;
-	uint64_t upload_usec = 0;
-	uint64_t class_source_bytes[BUDGET_CLASS_COUNT] = {};
-	uint64_t class_page_bytes[BUDGET_CLASS_COUNT] = {};
+	struct Stats {
+		uint32_t page_count = 0;
+		uint32_t material_layers = 0;
+		uint32_t texture_count = 0;
+		uint32_t rejected_textures = 0;
+		uint32_t page_growths = 0;
+		// Pages created since the frame opened, which is what a budget check needs
+		// to read without comparing two totals.
+		uint32_t frame_page_growths = 0;
+		uint64_t source_bytes = 0;
+		uint64_t page_bytes = 0;
+		uint64_t duplicate_bytes = 0;
+		uint64_t upload_usec = 0;
+		uint64_t class_source_bytes[BUDGET_CLASS_COUNT] = {};
+		uint64_t class_page_bytes[BUDGET_CLASS_COUNT] = {};
 	};
 
 private:

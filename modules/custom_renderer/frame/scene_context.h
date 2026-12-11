@@ -77,7 +77,7 @@ struct FrameWideInputs {
 // The projection a pass of this frame uses: the camera's own, moved by the sub-pixel
 // jitter. A frame without a jitter gets the camera's projection unchanged.
 Projection apply_subpixel_jitter(const Projection &p_projection, const Vector2 &p_jitter,
-		const Vector2i &p_size);
+		const Vector2i &p_size, bool p_orthogonal);
 
 // One `_render_scene()` call. It holds the engine's data, the identity of the frame
 // and the graph of the call, and it lives on the stack of the call so that the graph
@@ -98,13 +98,14 @@ public:
 	// resolves the sizes. The engine's data and the history are only borrowed.
 	void begin(RenderDataRD *p_render_data, uint32_t p_frame_slot,
 			HistoryResource *p_viewport_history, PreviousFrameState *p_previous,
-			double p_time);
+			double p_time, uint64_t p_frame_number);
 	// The same opening from the values themselves. begin() reads them from the engine
 	// and calls this; a test calls it directly, because the jitter rule is about these
 	// values and not about the engine.
 	void begin_inputs(const FrameSize &p_size, RD::DataFormat p_target_format,
 			const Transform3D &p_camera_transform, const Projection &p_camera_projection,
-			bool p_camera_orthogonal, uint32_t p_frame_slot);
+			bool p_camera_orthogonal, uint32_t p_frame_slot,
+			uint64_t p_frame_number = 0);
 	// Closes the graph. Safe to leave to the destructor, which every return path does.
 	void end();
 
@@ -159,8 +160,37 @@ public:
 	uint32_t get_view_count() const { return frame_size.view_count; }
 	RD::DataFormat get_target_format() const { return target_format; }
 
+	// A camera other than the frame's: its own context, its own graph and its own
+	// history. The output is a texture the requesting feature created, which enters
+	// this graph as an external resource, so a pass here reads it like any other. The
+	// sub-view is compiled when it is added and run by a pass of this call at UPDATE.
+	struct SubViewDesc {
+		String name;
+		FrameSize frame_size;
+		Transform3D camera_transform;
+		Projection camera_projection;
+		RID output;
+		// A sub-view of another camera states its own, which may differ from the frame's.
+		bool camera_orthogonal = false;
+		// Not the viewport's history: a sub-view of another camera has its own.
+		HistoryResource *history = nullptr;
+	};
+
+	// Records the passes of a sub-view. It receives the sub-view's graph and context,
+	// so the code that fills the main graph can fill this one with a different camera.
+	typedef void (*SubViewRecorder)(FrameGraph &p_graph, SceneContext &p_context,
+			ResourceHandle p_output, void *p_userdata);
+
+	// Builds and compiles the sub-view, then adds the pass that runs it and returns the
+	// handle of its output in this graph, or an invalid one when it did not compile.
+	ResourceHandle render_sub_view(const SubViewDesc &p_desc, SubViewRecorder p_record,
+			void *p_userdata);
+
 	// One line for the log: what the call was given and what it built so far.
 	String describe() const;
+
+	// What a sub-view of this call did, for the dump and the self-tests.
+	uint32_t get_sub_view_count() const { return sub_views.size(); }
 
 	// Exercises what a frame hands the next one and what the jitter does to the
 	// projection, without a device and without a render call.
@@ -185,7 +215,19 @@ private:
 	uint32_t frame_slot = 0;
 	bool camera_orthogonal = false;
 	bool inputs_applied = false;
+	// A sub-view is a context that is not a call of the engine: it never writes the
+	// matrices of the viewport's next frame.
+	bool sub_view = false;
 	bool open = false;
+
+	// A sub-view this call owns: its context, its name, and the graph it compiled. The
+	// pass that runs it holds the pointer, so it lives until the call ends.
+	struct SubView {
+		SceneContext *context = nullptr;
+		String name;
+	};
+	static void _run_sub_view(FrameGraph::PassContext &p_pass_context, void *p_userdata);
+	Vector<SubView *> sub_views;
 };
 
 #endif // SCENE_CONTEXT_H

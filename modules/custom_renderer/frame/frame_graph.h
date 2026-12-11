@@ -261,7 +261,10 @@ public:
 	void set_frame_number(uint64_t p_frame_number) { frame_number = p_frame_number; }
 	// The sizes of the call. The frame-wide inputs of a feature are applied before the
 	// first pass is declared, so nothing has resolved a size against the old ones yet.
-	void set_frame_size(const FrameSize &p_size);
+	bool set_frame_size(const FrameSize &p_size);
+	// A graph that shares a frame number with another one — a sub-view — keeps its
+	// passes out of the dump files, because the call it belongs to writes the dump.
+	void set_dump_suppressed(bool p_suppressed) { dump_suppressed = p_suppressed; }
 	// The number this call is dumped under.
 	uint64_t get_frame_number() const { return frame_number != 0 ? frame_number : stand_in_number; }
 	// Rotates the history buffers and releases the transients of the call.
@@ -449,6 +452,7 @@ private:
 	// process, because two graphs of one frame would otherwise both be call one.
 	uint64_t stand_in_number = 0;
 	uint64_t frame_number = 0;
+	bool dump_suppressed = false;
 
 	// Gives a resource the name a capture shows, so a dump and a RenderDoc capture
 	// of the same frame can be read side by side. Only when the dump is asked for.

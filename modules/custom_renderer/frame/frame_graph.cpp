@@ -271,11 +271,12 @@ void FrameGraph::begin_frame(const FrameSize &p_size) {
 	frame_open = true;
 }
 
-void FrameGraph::set_frame_size(const FrameSize &p_size) {
-	ERR_FAIL_COND_MSG(!frame_open, "set_frame_size: the call is not open.");
-	ERR_FAIL_COND_MSG(!resources.is_empty() || !passes.is_empty(),
+bool FrameGraph::set_frame_size(const FrameSize &p_size) {
+	ERR_FAIL_COND_V_MSG(!frame_open, false, "set_frame_size: the call is not open.");
+	ERR_FAIL_COND_V_MSG(!resources.is_empty() || !passes.is_empty(), false,
 			"set_frame_size: a resource or a pass already resolved against the old size.");
 	frame_size = p_size;
+	return true;
 }
 
 void FrameGraph::end_frame() {

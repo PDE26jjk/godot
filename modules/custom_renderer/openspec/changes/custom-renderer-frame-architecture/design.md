@@ -386,7 +386,7 @@ public:
   as read, and nothing else: the graph places the two passes by that contract.
   The dump marks both `undeclared` and lists the side effects the graph does
   not see, among them the caster store, the shadow warm-up state and
-  `CustomPipelineCache::end_frame()`. `end_frame()` is called by the adapter
+  `CustomPipelineCache::frame_end()`. `frame_end()` is called by the adapter
   after the last pass of the graph, before the present step.
 - **A frame without a schedule presents nothing.** When `_render_scene()`
   returns before the graph exists — a reflection probe was requested, the

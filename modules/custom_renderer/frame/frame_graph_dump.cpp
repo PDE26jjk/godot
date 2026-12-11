@@ -162,7 +162,7 @@ Vector<String> FrameGraph::_collect_black_frame_reasons() const {
 
 void FrameGraph::_write_dump_files() {
 	DumpSettings &settings = dump_settings();
-	if (!settings.enabled) {
+	if (!settings.enabled || dump_suppressed) {
 		return;
 	}
 	// The number the adapter named this call with, or the count of calls until it

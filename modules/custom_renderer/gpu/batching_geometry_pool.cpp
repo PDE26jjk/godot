@@ -134,7 +134,8 @@ void BatchingGeometryPool::clear_surfaces() {
 }
 
 void BatchingGeometryPool::frame_end() {
-	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();	Vector<SurfaceKey> expired;
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	Vector<SurfaceKey> expired;
 	HashMap<uint64_t, uint64_t> mesh_revisions;
 	for (HashMap<SurfaceKey, Entry, SurfaceKey>::Iterator entry = entries.begin();
 			entry != entries.end(); ++entry) {

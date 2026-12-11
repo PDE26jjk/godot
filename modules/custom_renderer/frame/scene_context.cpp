@@ -43,21 +43,30 @@ SceneContext::~SceneContext() {
 }
 
 Projection apply_subpixel_jitter(const Projection &p_projection, const Vector2 &p_jitter,
-		const Vector2i &p_size) {
+		const Vector2i &p_size, bool p_orthogonal) {
 	if (p_jitter.is_zero_approx() || p_size.x == 0 || p_size.y == 0) {
 		return p_projection;
 	}
 	// Clip space spans two units across the screen, so a shift of one pixel is two
 	// over the size; the jitter is a fraction of a pixel.
 	Projection result = p_projection;
-	result.columns[2].x += 2.0 * p_jitter.x / double(p_size.x);
-	result.columns[2].y += 2.0 * p_jitter.y / double(p_size.y);
+	const double x = 2.0 * p_jitter.x / double(p_size.x);
+	const double y = 2.0 * p_jitter.y / double(p_size.y);
+	if (p_orthogonal) {
+		// An orthographic projection carries no w, so the shift is a constant in the
+		// last row; adding it to the third column would scale it with depth.
+		result.columns[3].x += x;
+		result.columns[3].y += y;
+	} else {
+		result.columns[2].x += x;
+		result.columns[2].y += y;
+	}
 	return result;
 }
 
 void SceneContext::begin(RenderDataRD *p_render_data, uint32_t p_frame_slot,
 		HistoryResource *p_viewport_history, PreviousFrameState *p_previous,
-		double p_time) {
+		double p_time, uint64_t p_frame_number) {
 	ERR_FAIL_NULL(p_render_data);
 	ERR_FAIL_COND_MSG(open, "begin: the context of this call is already open.");
 
@@ -81,7 +90,7 @@ void SceneContext::begin(RenderDataRD *p_render_data, uint32_t p_frame_slot,
 		engine_orthogonal = p_render_data->scene_data->cam_orthogonal;
 	}
 	begin_inputs(engine_size, engine_format, engine_transform, engine_projection,
-			engine_orthogonal, p_frame_slot);
+			engine_orthogonal, p_frame_slot, p_frame_number);
 
 	viewport_history = p_viewport_history;
 	// The state of this call is written back to the same place, so the next call of
@@ -95,7 +104,7 @@ void SceneContext::begin(RenderDataRD *p_render_data, uint32_t p_frame_slot,
 
 void SceneContext::begin_inputs(const FrameSize &p_size, RD::DataFormat p_target_format,
 		const Transform3D &p_camera_transform, const Projection &p_camera_projection,
-		bool p_camera_orthogonal, uint32_t p_frame_slot) {
+		bool p_camera_orthogonal, uint32_t p_frame_slot, uint64_t p_frame_number) {
 	ERR_FAIL_COND_MSG(open, "begin_inputs: the context of this call is already open.");
 
 	frame_size = p_size;
@@ -108,6 +117,9 @@ void SceneContext::begin_inputs(const FrameSize &p_size, RD::DataFormat p_target
 	camera_orthogonal = p_camera_orthogonal;
 	frame_slot = p_frame_slot;
 
+	// A sub-view is not a frame of the engine, so it is dumped under the number of the
+	// call that asked for it instead of taking a number of its own.
+	graph.set_frame_number(p_frame_number);
 	graph.begin_frame(frame_size);
 	jittered_projection = camera_projection;
 	inputs_applied = false;
@@ -121,24 +133,40 @@ void SceneContext::end() {
 	// The inputs a feature set are applied even if nothing came to read them, so the
 	// matrices of this call are what the next call compares against.
 	apply_frame_wide_inputs();
-	if (next_previous) {
+	// Only a call of the engine writes the state the next call compares against: a
+	// sub-view has its own history and no next frame.
+	if (next_previous && !sub_view) {
 		next_previous->store(camera_transform, camera_projection, jittered_projection, time);
 	}
+	for (SubView *owned : sub_views) {
+		if (owned->context) {
+			owned->context->end();
+			memdelete(owned->context);
+		}
+		memdelete(owned);
+	}
+	sub_views.clear();
 	graph.end_frame();
 	open = false;
 }
 
 void SceneContext::set_jitter(const Vector2 &p_jitter) {
+	ERR_FAIL_COND_MSG(graph.get_pass_count() > 0,
+			"set_jitter: the inputs are set before the first pass of the call.");
 	inputs.jitter = p_jitter;
 	inputs_applied = false;
 }
 
 void SceneContext::set_exposure_normalization(float p_exposure) {
+	ERR_FAIL_COND_MSG(graph.get_pass_count() > 0,
+			"set_exposure_normalization: the inputs are set before the first pass of the call.");
 	inputs.exposure_normalization = p_exposure;
 	inputs_applied = false;
 }
 
 void SceneContext::set_internal_size(const Vector2i &p_internal_size) {
+	ERR_FAIL_COND_MSG(graph.get_pass_count() > 0,
+			"set_internal_size: the inputs are set before the first pass of the call.");
 	inputs.internal_size = p_internal_size;
 	inputs_applied = false;
 }
@@ -153,11 +181,16 @@ void SceneContext::apply_frame_wide_inputs() {
 	// transient of the call is measured against it.
 	if (inputs.internal_size.x > 0 && inputs.internal_size.y > 0 &&
 			inputs.internal_size != frame_size.internal_size) {
-		frame_size.internal_size = inputs.internal_size;
-		graph.set_frame_size(frame_size);
+		// The graph refuses once something measured itself against the old size, and the
+		// context only follows it when it accepted, so the two never disagree.
+		FrameSize resized = frame_size;
+		resized.internal_size = inputs.internal_size;
+		if (graph.set_frame_size(resized)) {
+			frame_size = resized;
+		}
 	}
 	jittered_projection = apply_subpixel_jitter(camera_projection, inputs.jitter,
-			frame_size.internal_size);
+			frame_size.internal_size, camera_orthogonal);
 }
 
 Vector<String> FrameConventions::describe_differences(const FrameConventions &p_other) const {
@@ -201,7 +234,7 @@ bool SceneContext::run_self_test(String &r_error) {
 	const Vector2i size(1280, 720);
 
 	// A frame without a jitter carries none: the passes read the camera's projection.
-	const Projection unjittered = apply_subpixel_jitter(base, Vector2(), size);
+	const Projection unjittered = apply_subpixel_jitter(base, Vector2(), size, false);
 	if (!check(Math::is_equal_approx(unjittered.columns[2].x, base.columns[2].x) &&
 						Math::is_equal_approx(unjittered.columns[2].y, base.columns[2].y),
 				"a frame without a jitter moved the projection", r_error)) {
@@ -211,7 +244,7 @@ bool SceneContext::run_self_test(String &r_error) {
 	// A jitter is a fraction of a pixel and clip space spans two units, so the shift
 	// of the projection is twice the jitter over the internal size.
 	const Vector2 jitter(0.25, -0.25);
-	const Projection jittered = apply_subpixel_jitter(base, jitter, size);
+	const Projection jittered = apply_subpixel_jitter(base, jitter, size, false);
 	const real_t expected_x = base.columns[2].x + 2.0 * jitter.x / float(size.x);
 	const real_t expected_y = base.columns[2].y + 2.0 * jitter.y / float(size.y);
 	if (!check(Math::is_equal_approx(jittered.columns[2].x, expected_x) &&
@@ -225,7 +258,7 @@ bool SceneContext::run_self_test(String &r_error) {
 
 	// A bigger internal size moves the same jitter less, which is what keeps a
 	// half-resolution input on the same sample grid as the frame it belongs to.
-	const Projection half = apply_subpixel_jitter(base, jitter, size / 2);
+	const Projection half = apply_subpixel_jitter(base, jitter, size / 2, false);
 	if (!check(Math::abs(half.columns[2].x - base.columns[2].x) >
 						Math::abs(jittered.columns[2].x - base.columns[2].x),
 				"half the internal size did not double the jitter", r_error)) {
@@ -250,7 +283,7 @@ bool SceneContext::run_self_test(String &r_error) {
 		return false;
 	}
 	// The second call stores over the first, so a frame always points one back.
-	const Projection next = apply_subpixel_jitter(base, Vector2(0.5, 0.5), size);
+	const Projection next = apply_subpixel_jitter(base, Vector2(0.5, 0.5), size, false);
 	slot.store(Transform3D(), base, next, 16.6);
 	if (!check(Math::is_equal_approx(slot.time, 16.6) &&
 						Math::is_equal_approx(slot.jittered_projection.columns[2].x,
@@ -360,6 +393,69 @@ bool SceneContext::run_self_test(String &r_error) {
 		jittered_context.end();
 	}
 	return true;
+}
+
+ResourceHandle SceneContext::render_sub_view(const SubViewDesc &p_desc,
+		SubViewRecorder p_record, void *p_userdata) {
+	ERR_FAIL_COND_V_MSG(!open, ResourceHandle(),
+			"render_sub_view: the call is not open.");
+	ERR_FAIL_COND_V_MSG(p_desc.name.is_empty(), ResourceHandle(),
+			"render_sub_view: the sub-view needs a name.");
+	ERR_FAIL_COND_V_MSG(!p_desc.output.is_valid(), ResourceHandle(),
+			"render_sub_view: the sub-view needs the texture it renders into.");
+	ERR_FAIL_NULL_V(p_record, ResourceHandle());
+
+	// The sub-view is compiled now and run by a pass of this call at UPDATE. That is
+	// what makes it a pass rather than a second render: the call's own schedule orders
+	// it against the other passes of UPDATE, the dump shows it, the removal rule sees
+	// it, and a call that fails to compile records no command of it.
+	SubView *owned = memnew(SubView);
+	owned->name = p_desc.name;
+	owned->context = memnew(SceneContext);
+	owned->context->begin_inputs(p_desc.frame_size, target_format,
+			p_desc.camera_transform, p_desc.camera_projection, p_desc.camera_orthogonal,
+			frame_slot, get_frame_number());
+	owned->context->viewport_history = p_desc.history;
+	owned->context->sub_view = true;
+	// The frame writes the dump of this call; a sub-view of it does not take the file
+	// name the frame would have got.
+	owned->context->get_graph().set_dump_suppressed(true);
+
+	// The output enters the sub-view first, so the recorder declares a pass against a
+	// resource the sub-view already knows.
+	const ResourceHandle sub_output = owned->context->get_graph().external_texture(
+			p_desc.name, p_desc.output);
+	p_record(owned->context->get_graph(), *owned->context, sub_output, p_userdata);
+	// The recorder sets the sub-view's own inputs — its jitter, its internal size — and
+	// they have to be in its matrices before its passes are compiled, not at the end.
+	owned->context->apply_frame_wide_inputs();
+
+	String error;
+	if (!owned->context->get_graph().compile(error)) {
+		ERR_PRINT(vformat("render_sub_view: %s did not compile: %s", p_desc.name, error));
+		memdelete(owned->context);
+		memdelete(owned);
+		return ResourceHandle();
+	}
+
+	// The same texture enters this graph, where the requesting feature reads it.
+	const ResourceHandle output = graph.external_texture(p_desc.name, p_desc.output);
+	FrameGraph::PassBuilder runner = graph.add_pass(
+			vformat("SubView %s", p_desc.name), PASS_UNSAFE, ANCHOR_UPDATE);
+	runner.write(output);
+	runner.record(_run_sub_view, owned);
+	sub_views.push_back(owned);
+	return output;
+}
+
+void SceneContext::_run_sub_view(FrameGraph::PassContext &p_pass_context, void *p_userdata) {
+	SubView *owned = static_cast<SubView *>(p_userdata);
+	ERR_FAIL_NULL(owned);
+	String error;
+	if (!owned->context->get_graph().execute(error)) {
+		ERR_PRINT(vformat("render_sub_view: %s did not execute: %s", owned->name, error));
+	}
+	owned->context->end();
 }
 
 String SceneContext::describe() const {

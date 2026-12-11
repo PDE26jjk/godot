@@ -825,6 +825,58 @@ of the identity field. A file-writing run was made with
 The device half of this pass is recorded in 7.15: the executor is checked on a
 real device, so the paragraph below no longer describes what is missing.
 
+### 7.22 Task 4.6, the sub-view
+
+`render_sub_view()` builds a second `SceneContext` and a second `FrameGraph` for
+another camera, compiles it, and adds a pass to the calling graph at `UPDATE` whose
+callback runs it. The sub-view is therefore a pass of the frame and not a second
+render: the schedule of the call orders it against the other passes of `UPDATE`, a
+call that fails to compile records no command of it, and the dump shows it, with the
+output it writes declared like any other write. The sub-view's `SceneContext` is
+owned by the call that asked for it, so it lives until the call ends whether or not
+the pass ran, and its graph writes no dump file of its own — it shares the frame
+number of the call, and that call writes the dump.
+
+One thing the removal rule does not do: a sub-view runs even when no pass of the frame
+reads its output, because its pass is a pass of `UPDATE` and those are never removed.
+The design says the ordinary rule applies, on the assumption that a feature only asks
+for what it reads; making the rule real needs a resource kind that is external storage
+and still removable, which is a kernel extension this change does not carry. Until
+then the rule of thumb is the assumption: a feature requests a sub-view only when it
+reads it.
+
+Three things make it a sub-view rather than a call of the engine: it opens through
+`begin_inputs()` with the values it was given and has no `RenderDataRD`; its history
+is the one the caller passes in, not the viewport's; and it is dumped under the frame
+number of the call that asked for it instead of taking a number of its own. Its own
+frame-wide inputs are applied after the recorder filled its passes and before its
+graph is compiled, so a jitter a feature set for the sub-view is in its matrices. The
+output texture is created by the requesting feature: the sub-view writes it as an
+external resource of its own graph and the same RID enters the calling graph.
+
+Verified on a device: a 4×4 texture, a sub-view that fills it with
+`texture_update()`, and a pass **of the context's own graph** that takes the handle
+`render_sub_view()` returned and resolves it with `p_context.texture()`, which has to
+be the RID the sub-view filled. The bytes come back out of the texture through
+`texture_get_data()` only after the frame executed, so the child ran as part of the
+frame's own schedule. A second case adds a sub-view whose output no pass reads and
+holds the behaviour above: the frame still runs it.
+
+Two things the review of this task changed: the first version ran the sub-view at the
+moment it was asked for, which put its commands on the device before the frame was
+known to compile; and its self-test read the texture from the test's own RID instead
+of through the context. A second review changed three more: `set_frame_size()` now
+reports whether it accepted, so the context only follows it when it did; the
+sub-view's inputs are applied before its compile; and the pass declares the output it
+writes.
+
+The frame number comes from the engine now: `begin()` takes it and hands it to the
+graph, so a dump selects frames by the engine's number and a sub-view shares it
+instead of consuming one.
+
+The three fixtures keep their hashes (`dbdf6bc4`, `445a78a6`, `0a219633`), the three
+self-tests pass, and the module builds with no warning.
+
 ### 7.21 Task 4.5, the jitter goes into the projection only
 
 The rule is one line of arithmetic and one line of ownership. The arithmetic lives in
