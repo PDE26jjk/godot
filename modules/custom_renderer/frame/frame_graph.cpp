@@ -271,6 +271,13 @@ void FrameGraph::begin_frame(const FrameSize &p_size) {
 	frame_open = true;
 }
 
+void FrameGraph::set_frame_size(const FrameSize &p_size) {
+	ERR_FAIL_COND_MSG(!frame_open, "set_frame_size: the call is not open.");
+	ERR_FAIL_COND_MSG(!resources.is_empty() || !passes.is_empty(),
+			"set_frame_size: a resource or a pass already resolved against the old size.");
+	frame_size = p_size;
+}
+
 void FrameGraph::end_frame() {
 	// The dump of a call is written when the call ends, so it reports what the
 	// executor saw and not only what was declared.

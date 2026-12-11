@@ -41,14 +41,33 @@ SceneContext::~SceneContext() {
 	end();
 }
 
+Projection apply_subpixel_jitter(const Projection &p_projection, const Vector2 &p_jitter,
+		const Vector2i &p_size) {
+	if (p_jitter.is_zero_approx() || p_size.x == 0 || p_size.y == 0) {
+		return p_projection;
+	}
+	// Clip space spans two units across the screen, so a shift of one pixel is two
+	// over the size; the jitter is a fraction of a pixel.
+	Projection result = p_projection;
+	result.columns[2].x += 2.0 * p_jitter.x / double(p_size.x);
+	result.columns[2].y += 2.0 * p_jitter.y / double(p_size.y);
+	return result;
+}
+
 void SceneContext::begin(RenderDataRD *p_render_data, uint32_t p_frame_slot,
-		HistoryResource *p_viewport_history) {
+		HistoryResource *p_viewport_history, PreviousFrameState *p_previous,
+		double p_time) {
 	ERR_FAIL_NULL(p_render_data);
 	ERR_FAIL_COND_MSG(open, "begin: the context of this call is already open.");
 
 	render_data = p_render_data;
 	scene_data = p_render_data->scene_data;
 	viewport_history = p_viewport_history;
+	// The state of this call is written back to the same place, so the next call of
+	// this viewport reads what this one saw.
+	next_previous = p_previous;
+	previous = p_previous ? *p_previous : PreviousFrameState();
+	time = p_time;
 	frame_slot = p_frame_slot;
 
 	// The sizes are resolved once: a call cannot change them, and every target the
@@ -68,6 +87,8 @@ void SceneContext::begin(RenderDataRD *p_render_data, uint32_t p_frame_slot,
 	}
 
 	graph.begin_frame(frame_size);
+	jittered_projection = camera_projection;
+	inputs_applied = false;
 	open = true;
 }
 
@@ -75,8 +96,141 @@ void SceneContext::end() {
 	if (!open) {
 		return;
 	}
+	// The inputs a feature set are applied even if nothing came to read them, so the
+	// matrices of this call are what the next call compares against.
+	apply_frame_wide_inputs();
+	if (next_previous) {
+		next_previous->store(camera_transform, camera_projection, jittered_projection, time);
+	}
 	graph.end_frame();
 	open = false;
+}
+
+void SceneContext::set_jitter(const Vector2 &p_jitter) {
+	inputs.jitter = p_jitter;
+	inputs_applied = false;
+}
+
+void SceneContext::set_exposure_normalization(float p_exposure) {
+	inputs.exposure_normalization = p_exposure;
+	inputs_applied = false;
+}
+
+void SceneContext::set_internal_size(const Vector2i &p_internal_size) {
+	inputs.internal_size = p_internal_size;
+	inputs_applied = false;
+}
+
+void SceneContext::apply_frame_wide_inputs() {
+	if (inputs_applied) {
+		return;
+	}
+	inputs_applied = true;
+
+	// The internal size is resolved before any pass is declared, because every
+	// transient of the call is measured against it.
+	if (inputs.internal_size.x > 0 && inputs.internal_size.y > 0 &&
+			inputs.internal_size != frame_size.internal_size) {
+		frame_size.internal_size = inputs.internal_size;
+		graph.set_frame_size(frame_size);
+	}
+	jittered_projection = apply_subpixel_jitter(camera_projection, inputs.jitter,
+			frame_size.internal_size);
+}
+
+namespace {
+
+bool check(bool p_condition, const char *p_message, String &r_error) {
+	if (p_condition) {
+		return true;
+	}
+	r_error = String(p_message);
+	return false;
+}
+
+} // namespace
+
+bool SceneContext::run_self_test(String &r_error) {
+	Projection base;
+	base.set_perspective(60.0, 1280.0 / 720.0, 0.05, 1000.0);
+	const Vector2i size(1280, 720);
+
+	// A frame without a jitter carries none: the passes read the camera's projection.
+	const Projection unjittered = apply_subpixel_jitter(base, Vector2(), size);
+	if (!check(Math::is_equal_approx(unjittered.columns[2].x, base.columns[2].x) &&
+						Math::is_equal_approx(unjittered.columns[2].y, base.columns[2].y),
+				"a frame without a jitter moved the projection", r_error)) {
+		return false;
+	}
+
+	// A jitter is a fraction of a pixel and clip space spans two units, so the shift
+	// of the projection is twice the jitter over the internal size.
+	const Vector2 jitter(0.25, -0.25);
+	const Projection jittered = apply_subpixel_jitter(base, jitter, size);
+	const real_t expected_x = base.columns[2].x + 2.0 * jitter.x / float(size.x);
+	const real_t expected_y = base.columns[2].y + 2.0 * jitter.y / float(size.y);
+	if (!check(Math::is_equal_approx(jittered.columns[2].x, expected_x) &&
+						Math::is_equal_approx(jittered.columns[2].y, expected_y),
+				"the jitter did not move the projection by the sub-pixel offset", r_error) ||
+			!check(Math::is_equal_approx(jittered.columns[0].x, base.columns[0].x) &&
+							Math::is_equal_approx(jittered.columns[1].y, base.columns[1].y),
+					"the jitter moved more than the last column of the projection", r_error)) {
+		return false;
+	}
+
+	// A bigger internal size moves the same jitter less, which is what keeps a
+	// half-resolution input on the same sample grid as the frame it belongs to.
+	const Projection half = apply_subpixel_jitter(base, jitter, size / 2);
+	if (!check(Math::abs(half.columns[2].x - base.columns[2].x) >
+						Math::abs(jittered.columns[2].x - base.columns[2].x),
+				"half the internal size did not double the jitter", r_error)) {
+		return false;
+	}
+
+	// What a call writes is what the next call reads, jittered and not.
+	PreviousFrameState slot;
+	if (!check(!slot.valid, "a fresh viewport reports a previous frame", r_error)) {
+		return false;
+	}
+	const Transform3D transform(Basis(), Vector3(1.0, 2.0, 3.0));
+	slot.store(transform, base, jittered, 12.5);
+	const PreviousFrameState read = slot;
+	if (!check(read.valid && Math::is_equal_approx(read.time, 12.5),
+				"the previous frame lost its time", r_error) ||
+			!check(Math::is_equal_approx(read.jittered_projection.columns[2].x,
+							jittered.columns[2].x),
+					"the previous frame lost the jittered projection", r_error) ||
+			!check(read.camera_transform.origin.is_equal_approx(Vector3(1.0, 2.0, 3.0)),
+					"the previous frame lost the camera transform", r_error)) {
+		return false;
+	}
+	// The second call stores over the first, so a frame always points one back.
+	const Projection next = apply_subpixel_jitter(base, Vector2(0.5, 0.5), size);
+	slot.store(Transform3D(), base, next, 16.6);
+	if (!check(Math::is_equal_approx(slot.time, 16.6) &&
+						Math::is_equal_approx(slot.jittered_projection.columns[2].x,
+								next.columns[2].x),
+				"the second call did not replace the previous frame", r_error)) {
+		return false;
+	}
+
+	// The internal size a frame is given is the one every transient resolves against.
+	FrameSize frame;
+	frame.internal_size = size;
+	frame.target_size = size;
+	frame.view_count = 1;
+	FrameGraph graph;
+	graph.begin_frame(frame);
+	FrameSize smaller = frame;
+	smaller.internal_size = Vector2i(640, 360);
+	graph.set_frame_size(smaller);
+	TextureDesc desc;
+	if (!check(desc.resolve_size(smaller) == Vector3i(640, 360, 1),
+				"a transient did not take the internal size of the frame", r_error)) {
+		return false;
+	}
+	graph.end_frame();
+	return true;
 }
 
 String SceneContext::describe() const {

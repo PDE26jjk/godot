@@ -40,6 +40,45 @@ class HistoryResource;
 class RenderDataRD;
 class RenderSceneDataRD;
 
+// What a frame needs from the frame before it: the camera matrices, both as the
+// passes of that frame read them and as the camera really stood, and the time. A
+// temporal method takes its motion from the difference, and the unjittered pair is
+// what keeps the jitter out of it.
+struct PreviousFrameState {
+	Transform3D camera_transform;
+	Projection camera_projection;
+	Projection jittered_projection;
+	double time = 0.0;
+	bool valid = false;
+
+	void store(const Transform3D &p_transform, const Projection &p_projection,
+			const Projection &p_jittered, double p_time) {
+		camera_transform = p_transform;
+		camera_projection = p_projection;
+		jittered_projection = p_jittered;
+		time = p_time;
+		valid = true;
+	}
+};
+
+// The inputs the whole frame shares. A feature sets them while the scene is updated
+// and they are applied once, before the first pass of the call is declared.
+struct FrameWideInputs {
+	// The sub-pixel offset, in the convention of the projection: a fraction of a
+	// pixel, so the shift in clip space is twice that over the internal size.
+	Vector2 jitter;
+	float exposure_normalization = 1.0f;
+	// Zero means the size the engine handed the call.
+	Vector2i internal_size;
+
+	bool has_jitter() const { return !jitter.is_zero_approx(); }
+};
+
+// The projection a pass of this frame uses: the camera's own, moved by the sub-pixel
+// jitter. A frame without a jitter gets the camera's projection unchanged.
+Projection apply_subpixel_jitter(const Projection &p_projection, const Vector2 &p_jitter,
+		const Vector2i &p_size);
+
 // One `_render_scene()` call. It holds the engine's data, the identity of the frame
 // and the graph of the call, and it lives on the stack of the call so that the graph
 // is closed on every return path. It owns the graph and borrows everything else: the
@@ -58,7 +97,8 @@ public:
 	// Opens the frame of the call: copies the inputs that cannot change during it and
 	// resolves the sizes. The engine's data and the history are only borrowed.
 	void begin(RenderDataRD *p_render_data, uint32_t p_frame_slot,
-			HistoryResource *p_viewport_history);
+			HistoryResource *p_viewport_history, PreviousFrameState *p_previous,
+			double p_time);
 	// Closes the graph. Safe to leave to the destructor, which every return path does.
 	void end();
 
@@ -79,8 +119,26 @@ public:
 	uint64_t get_frame_number() const { return graph.get_frame_number(); }
 
 	const Transform3D &get_camera_transform() const { return camera_transform; }
+	// The camera's projection without the sub-pixel jitter: the matrix the light and
+	// decal buffers were built from.
 	const Projection &get_camera_projection() const { return camera_projection; }
+	// The projection the passes of this frame read.
+	const Projection &get_view_projection() const { return jittered_projection; }
 	bool is_camera_orthogonal() const { return camera_orthogonal; }
+
+	// A feature sets these while the scene is updated; the adapter applies them once.
+	void set_jitter(const Vector2 &p_jitter);
+	void set_exposure_normalization(float p_exposure);
+	void set_internal_size(const Vector2i &p_internal_size);
+	const FrameWideInputs &get_frame_inputs() const { return inputs; }
+	float get_exposure_normalization() const { return inputs.exposure_normalization; }
+	// Applies what a feature set. Idempotent, so a second call before anything changed
+	// does nothing and every pass of the call reads the same matrices.
+	void apply_frame_wide_inputs();
+
+	// The frame before this one, which is invalid for the first call of a viewport.
+	const PreviousFrameState &get_previous_frame() const { return previous; }
+	double get_time() const { return time; }
 
 	const Vector2i &get_internal_size() const { return frame_size.internal_size; }
 	const Vector2i &get_target_size() const { return frame_size.target_size; }
@@ -89,6 +147,10 @@ public:
 
 	// One line for the log: what the call was given and what it built so far.
 	String describe() const;
+
+	// Exercises what a frame hands the next one and what the jitter does to the
+	// projection, without a device and without a render call.
+	static bool run_self_test(String &r_error);
 
 private:
 	RenderDataRD *render_data = nullptr;
@@ -99,8 +161,16 @@ private:
 	RD::DataFormat target_format = RD::DATA_FORMAT_MAX;
 	Transform3D camera_transform;
 	Projection camera_projection;
+	// The state of the call after this one is written back here by end(), which is
+	// what makes the matrices of the next call point at this one.
+	PreviousFrameState *next_previous = nullptr;
+	PreviousFrameState previous;
+	FrameWideInputs inputs;
+	Projection jittered_projection;
+	double time = 0.0;
 	uint32_t frame_slot = 0;
 	bool camera_orthogonal = false;
+	bool inputs_applied = false;
 	bool open = false;
 };
 

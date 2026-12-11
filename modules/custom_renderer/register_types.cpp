@@ -32,6 +32,8 @@
 
 #include "core/custom_renderer_diagnostics.h"
 #include "frame/frame_graph.h"
+#include "frame/render_feature.h"
+#include "frame/scene_context.h"
 #include "tools/direct_path_benchmark.h"
 #include "core/custom_scene_renderer.h"
 #include "core/config/engine.h"
@@ -63,6 +65,28 @@ void initialize_custom_renderer_module(ModuleInitializationLevel p_level) {
 				CRASH_NOW_MSG(vformat("[FrameGraph] self-test failed: %s", error));
 #else
 				ERR_PRINT(vformat("[FrameGraph] self-test failed: %s", error));
+#endif
+			}
+			// The scene context and the cache of a feature are units of their own, so
+			// each reports on its own line.
+			String context_error;
+			if (SceneContext::run_self_test(context_error)) {
+				print_line("[SceneContext] self-test passed");
+			} else {
+#ifdef DEV_ENABLED
+				CRASH_NOW_MSG(vformat("[SceneContext] self-test failed: %s", context_error));
+#else
+				ERR_PRINT(vformat("[SceneContext] self-test failed: %s", context_error));
+#endif
+			}
+			String cache_error;
+			if (run_cross_frame_cache_self_test(cache_error)) {
+				print_line("[CrossFrameCache] self-test passed");
+			} else {
+#ifdef DEV_ENABLED
+				CRASH_NOW_MSG(vformat("[CrossFrameCache] self-test failed: %s", cache_error));
+#else
+				ERR_PRINT(vformat("[CrossFrameCache] self-test failed: %s", cache_error));
 #endif
 			}
 		}

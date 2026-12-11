@@ -32,7 +32,61 @@
 #ifndef RENDER_FEATURE_H
 #define RENDER_FEATURE_H
 
-// Filled by task 5.1 of the frame architecture change. The
-// interface it declares is agreed in docs/frame_architecture_execution.md.
+#include "core/string/ustring.h"
+#include "core/templates/hash_set.h"
+#include "core/templates/vector.h"
+
+// A cache a feature keeps across frames: never complete in one frame, so its owner
+// queues work and this object runs as much of it as a budget allows.
+//
+// Two rules make it safe to read while it is being filled. The update of an engine
+// frame happens at most once — a second call in the same frame hands out nothing, so
+// several viewports of one frame do not each pay for it. And what does not fit the
+// budget stays queued instead of being dropped, so the cache always holds the last
+// result of every key it has ever processed and a partly updated cache lags, it is
+// never missing. A reader that asks for a key nobody processed gets what the feature
+// keeps as its fallback, which is the feature's business, not the cache's.
+//
+// The cache does not process anything itself: update() hands the items to its owner,
+// because only the feature knows what processing one means.
+class CrossFrameCache {
+public:
+	struct Item {
+		uint64_t key = 0;
+		// What the item costs against the budget. The unit is the feature's, as long
+		// as one item's cost means the same work as another's.
+		uint32_t cost = 1;
+	};
+
+	// Queues an item. A key already queued is not queued twice: the work of a frame
+	// is a set, not a list of requests.
+	void enqueue(uint64_t p_key, uint32_t p_cost = 1);
+	// Runs the update of this engine frame unless the frame already had one, and hands
+	// out the items that fit p_budget. Returns false when the frame already updated;
+	// r_items is empty then.
+	bool update(uint64_t p_engine_frame, uint32_t p_budget, Vector<Item> &r_items);
+
+	// Whether the result of a key exists, that is, whether the item was ever handed
+	// out. A processed key keeps its result even while the cache fills.
+	bool has_result(uint64_t p_key) const;
+
+	uint32_t get_queue_size() const { return queue.size(); }
+	uint32_t get_ready_count() const { return ready.size(); }
+	uint64_t get_last_update_frame() const { return last_update_frame; }
+
+	void clear();
+
+private:
+	Vector<Item> queue;
+	HashSet<uint64_t> queued;
+	HashSet<uint64_t> ready;
+	uint64_t last_update_frame = UINT64_MAX;
+	bool updated_once = false;
+};
+
+// Exercises the two rules and the budget: a queued set, a frame that updates once, a
+// remainder that survives to the next frame, and an item too expensive for a budget
+// that still runs rather than starving the queue.
+bool run_cross_frame_cache_self_test(String &r_error);
 
 #endif // RENDER_FEATURE_H

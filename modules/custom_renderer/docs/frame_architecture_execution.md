@@ -825,6 +825,82 @@ of the identity field. A file-writing run was made with
 The device half of this pass is recorded in 7.15: the executor is checked on a
 real device, so the paragraph below no longer describes what is missing.
 
+### 7.19 Task 4.3, the frame-wide inputs
+
+The context now carries what the whole frame shares and what it needs from the frame
+before it.
+
+`FrameWideInputs` is the sub-pixel jitter, the exposure normalization and an internal
+size that zero means "the size the engine gave". A feature sets them with
+`set_jitter()`, `set_exposure_normalization()` and `set_internal_size()`, and
+`apply_frame_wide_inputs()` applies them once: it resolves the internal size with
+`FrameGraph::set_frame_size()` — which refuses once a resource or a pass exists,
+because by then something has measured itself against the old size — and builds
+`get_view_projection()`. The guard makes it idempotent, so the matrices a pass reads
+cannot change halfway through a call. The renderer calls it right after `begin()`,
+which is where the update of the features will call it in 6.1.
+
+The jitter is a fraction of a pixel and clip space spans two units, so
+`apply_subpixel_jitter()` adds twice the jitter over the internal size to the last
+column of the projection and touches nothing else. A frame without a jitter gets the
+camera's projection unchanged, and a half-resolution input keeps its sample grid
+because the same fraction of a pixel moves it twice as far in clip space.
+
+`get_camera_projection()` stays unjittered: that is the matrix the light and decal
+buffers were built from, and 4.5 is the rule that keeps it that way.
+`get_view_projection()` is what a pass reads.
+
+`PreviousFrameState` is the other half: the camera transform, the projection, the
+jittered projection and the time. `begin()` copies it from the viewport's
+`RenderBufferDataCustom`, and `end()` writes this call's values back into the same
+slot, so the matrices of a frame are the matrices of the frame before it by
+construction and the first call of a viewport sees `valid == false`.
+
+`SceneContext::run_self_test()` covers the four statements of the task without a
+device: no jitter leaves the projection untouched, a jitter moves only the last
+column by the expected amount, half the internal size doubles the shift, and the
+state a frame writes is what the next one reads. That `set_frame_size()` is what a
+transient resolves against is checked with `TextureDesc::resolve_size()`. A
+transient created before the apply step would be measured against the engine's size,
+which is why `set_frame_size()` refuses in that case instead of changing the ground
+under a resource that already exists.
+
+Verified: the three fixtures keep their hashes (`dbdf6bc4`, `445a78a6`, `0a219633`),
+the context log still prints one line per call with the engine's sizes — nothing sets
+an input yet, the features that do arrive with 5.1 — and the three self-tests pass.
+
+### 7.18 Task 4.2, the cross-frame cache
+
+A cache that is never complete in one frame needs three rules, and they are the
+whole of `CrossFrameCache`, which lives in `frame/render_feature.*` because a
+feature is what owns one:
+
+- **The work of a frame is a set.** `enqueue()` ignores a key that is already
+  queued, so several viewports of one frame asking for the same entry is one entry.
+- **One update per engine frame.** `update()` remembers the frame it ran for; a
+  second call in the same frame returns false and hands out nothing. This is what
+  the task asks to verify, and it is the difference between two viewports sharing a
+  cache and each paying for it.
+- **The budget bounds the work, never drops it.** `update()` hands out the items
+  that fit and leaves the rest queued, so the next frame continues where this one
+  stopped. An item that costs more than the whole budget runs alone instead of
+  waiting for a budget it can never fit — otherwise one expensive entry would stall
+  the queue for good. A budget of zero still counts as the frame's update, because
+  "nothing this frame" is a decision and not an absence of one.
+
+The cache does not process anything: it hands the items to the feature, because only
+the feature knows what processing one means. What is processed keeps its result
+(`has_result()`), which is what "a partly updated cache lags, it is never missing"
+means at this level; the fallback a reader uses before the first result is the
+feature's own resource.
+
+`run_cross_frame_cache_self_test()` runs at module startup next to the graph tests
+and prints its own line, `[CrossFrameCache] self-test passed`. It covers the
+duplicate key, the budget bounding the work, the remainder surviving to the next
+frame, the second call in one frame, the zero budget, and the expensive item. No
+device is needed, and nothing in the renderer uses the cache yet: the first owner
+arrives with 5.1.
+
 ### 7.17 Task 4.1, the scene context
 
 `SceneContext` lives on the stack of `_render_scene()`. It owns the `FrameGraph` of

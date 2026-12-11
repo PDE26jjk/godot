@@ -29,10 +29,140 @@
 /**************************************************************************/
 
 
-// Filled by task 5.1 of the frame architecture change.
-// See docs/frame_architecture_execution.md for the agreement it follows.
+#include "frame/render_feature.h"
+
+void CrossFrameCache::enqueue(uint64_t p_key, uint32_t p_cost) {
+	if (queued.has(p_key)) {
+		return;
+	}
+	Item item;
+	item.key = p_key;
+	item.cost = p_cost;
+	queue.push_back(item);
+	queued.insert(p_key);
+}
+
+bool CrossFrameCache::update(uint64_t p_engine_frame, uint32_t p_budget,
+		Vector<Item> &r_items) {
+	r_items.clear();
+	if (updated_once && last_update_frame == p_engine_frame) {
+		return false;
+	}
+	updated_once = true;
+	last_update_frame = p_engine_frame;
+
+	// A budget of zero says "this frame runs nothing", which is not the same as a
+	// frame that had no work: the frame still counts as updated.
+	if (p_budget == 0 || queue.is_empty()) {
+		return true;
+	}
+
+	uint32_t used = 0;
+	uint32_t taken = 0;
+	while (taken < queue.size()) {
+		const Item &item = queue[taken];
+		// An item that costs more than the whole budget runs alone. Waiting for a
+		// budget it can never fit would stall the queue for good.
+		if (used > 0 && used + item.cost > p_budget) {
+			break;
+		}
+		used += item.cost;
+		r_items.push_back(item);
+		queued.erase(item.key);
+		ready.insert(item.key);
+		taken++;
+	}
+	if (taken > 0) {
+		queue = queue.slice(taken);
+	}
+	return true;
+}
+
+bool CrossFrameCache::has_result(uint64_t p_key) const {
+	return ready.has(p_key);
+}
+
+void CrossFrameCache::clear() {
+	queue.clear();
+	queued.clear();
+	ready.clear();
+	last_update_frame = UINT64_MAX;
+	updated_once = false;
+}
 
 namespace {
-// Keeps the module archive free of LNK4221 while this file is empty.
-constexpr int kUnimplementedTranslationUnit = 0;
+
+bool check(bool p_condition, const char *p_message, String &r_error) {
+	if (p_condition) {
+		return true;
+	}
+	r_error = String(p_message);
+	return false;
+}
+
 } // namespace
+
+bool run_cross_frame_cache_self_test(String &r_error) {
+	CrossFrameCache cache;
+	Vector<CrossFrameCache::Item> items;
+
+	cache.enqueue(1, 2);
+	cache.enqueue(2, 2);
+	cache.enqueue(3, 2);
+	// The same key twice is one work item.
+	cache.enqueue(1, 2);
+	if (!check(cache.get_queue_size() == 3, "a key was queued twice", r_error)) {
+		return false;
+	}
+
+	// A budget of four pays for two items of cost two; the third stays queued.
+	if (!check(cache.update(10, 4, items), "the first frame did not update", r_error) ||
+			!check(items.size() == 2, "the budget did not bound the work", r_error) ||
+			!check(cache.get_queue_size() == 1, "the remainder did not stay queued", r_error)) {
+		return false;
+	}
+	// What was processed is readable, what waits is not.
+	if (!check(cache.has_result(1) && cache.has_result(2),
+				"a processed key has no result", r_error) ||
+			!check(!cache.has_result(3), "a queued key already has a result", r_error)) {
+		return false;
+	}
+
+	// A second call in the same engine frame does nothing at all.
+	Vector<CrossFrameCache::Item> second;
+	if (!check(!cache.update(10, 8, second), "the same engine frame updated twice", r_error) ||
+			!check(second.is_empty(), "the second call of a frame handed out work", r_error) ||
+			!check(cache.get_queue_size() == 1, "the second call drained the queue", r_error)) {
+		return false;
+	}
+
+	// The next engine frame picks up the remainder.
+	Vector<CrossFrameCache::Item> third;
+	if (!check(cache.update(11, 4, third), "the next frame did not update", r_error) ||
+			!check(third.size() == 1 && third[0].key == 3, "the remainder did not run next", r_error) ||
+			!check(cache.get_queue_size() == 0, "the queue did not drain", r_error)) {
+		return false;
+	}
+
+	// A budget of zero runs nothing and still counts as this frame's update.
+	cache.enqueue(4, 1);
+	Vector<CrossFrameCache::Item> none;
+	if (!check(cache.update(12, 0, none), "a zero budget skipped the frame", r_error) ||
+			!check(none.is_empty(), "a zero budget handed out work", r_error) ||
+			!check(cache.get_queue_size() == 1, "a zero budget dropped the work", r_error) ||
+			!check(!cache.update(12, 8, none),
+					"a frame updated twice after a zero budget", r_error)) {
+		return false;
+	}
+
+	// An item that costs more than the budget runs alone instead of starving.
+	cache.clear();
+	cache.enqueue(7, 100);
+	Vector<CrossFrameCache::Item> expensive;
+	if (!check(cache.update(13, 4, expensive), "the expensive frame did not update", r_error) ||
+			!check(expensive.size() == 1, "an expensive item starved the queue", r_error) ||
+			!check(cache.has_result(7), "an expensive item left no result", r_error)) {
+		return false;
+	}
+	return true;
+}

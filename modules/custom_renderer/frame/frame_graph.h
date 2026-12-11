@@ -250,6 +250,9 @@ public:
 	// engine is drawing, because CUSTOM_RENDERER_GRAPH_DUMP_FRAMES selects frames by
 	// number; until it does, the count of calls of the process stands in.
 	void set_frame_number(uint64_t p_frame_number) { frame_number = p_frame_number; }
+	// The sizes of the call. The frame-wide inputs of a feature are applied before the
+	// first pass is declared, so nothing has resolved a size against the old ones yet.
+	void set_frame_size(const FrameSize &p_size);
 	// The number this call is dumped under.
 	uint64_t get_frame_number() const { return frame_number != 0 ? frame_number : stand_in_number; }
 	// Rotates the history buffers and releases the transients of the call.

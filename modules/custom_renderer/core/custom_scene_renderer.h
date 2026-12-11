@@ -33,6 +33,7 @@
 
 #include "core/custom_shading_strategy.h"
 #include "frame/history_resource.h"
+#include "frame/scene_context.h"
 
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
 
@@ -54,6 +55,9 @@ class CustomSceneRenderer : public RendererSceneRenderRD {
 		// the implementation of the effect rotates it once per call.
 		HistoryResource viewport_history;
 		Size2i history_size;
+		// The matrices and the time of the call before this one, which a temporal
+		// method reads so that motion vectors can be computed without the jitter.
+		PreviousFrameState previous_frame;
 
 	public:
 		RID get_color_only_fb();
@@ -61,6 +65,7 @@ class CustomSceneRenderer : public RendererSceneRenderRD {
 		// The histories whose scope is this viewport. A feature reaches them through
 		// the scene context of the call.
 		HistoryResource &get_viewport_history() { return viewport_history; }
+		PreviousFrameState &get_previous_frame() { return previous_frame; }
 
 		virtual void configure(RenderSceneBuffersRD *p_render_buffers) override;
 		virtual void free_data() override;

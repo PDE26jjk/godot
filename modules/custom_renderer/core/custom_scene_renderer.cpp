@@ -611,7 +611,13 @@ void CustomSceneRenderer::_render_scene(RenderDataRD *p_render_data, const Color
 	const uint32_t frame_slot = uint32_t(Engine::get_singleton()->get_frames_drawn() %
 			GPUBatching::Budgets::FRAMES_IN_FLIGHT);
 	SceneContext scene_context;
-	scene_context.begin(p_render_data, frame_slot, &rb_data->get_viewport_history());
+	const double now = double(OS::get_singleton()->get_ticks_usec()) * 1e-6;
+	scene_context.begin(p_render_data, frame_slot, &rb_data->get_viewport_history(),
+			&rb_data->get_previous_frame(), now);
+	// Nothing sets a frame-wide input yet: the features that do arrive with 5.1. The
+	// call is here so that the point where they are applied is already fixed, before
+	// any pass of the call exists.
+	scene_context.apply_frame_wide_inputs();
 	if (OS::get_singleton()->get_environment("CUSTOM_RENDERER_SCENE_CONTEXT_LOG") == "1") {
 		print_line(scene_context.describe());
 	}
