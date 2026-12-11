@@ -103,7 +103,17 @@ static void record_snapshot_copy(FrameGraph::PassContext &p_context, void *) {
 	RenderingDevice *rd = RD::get_singleton();
 	ERR_FAIL_NULL(rd);
 
-	if (source->kind == RESOURCE_BUFFER || source->kind == RESOURCE_WORK_LIST) {
+	if (source->kind == RESOURCE_WORK_LIST) {
+		// A work list is a storage buffer, but its handle is a work list handle and the
+		// buffer getter would refuse it.
+		const RID from = p_context.work_list(pass->copy_source);
+		const RID to = p_context.work_list(pass->copy_target);
+		if (from.is_valid() && to.is_valid()) {
+			rd->buffer_copy(from, to, 0, 0, source->work_list.capacity * source->work_list.element_size);
+		}
+		return;
+	}
+	if (source->kind == RESOURCE_BUFFER) {
 		const RID from = p_context.buffer(pass->copy_source);
 		const RID to = p_context.buffer(pass->copy_target);
 		if (from.is_valid() && to.is_valid()) {
@@ -114,10 +124,17 @@ static void record_snapshot_copy(FrameGraph::PassContext &p_context, void *) {
 
 	const RID from = p_context.texture(pass->copy_source);
 	const RID to = p_context.texture(pass->copy_target);
-	if (from.is_valid() && to.is_valid()) {
-		const Vector3i size = p_context.graph->get_texture_size(pass->copy_source);
-		rd->texture_copy(from, to, Vector3(0, 0, 0), Vector3(0, 0, 0),
-				Vector3(size.x, size.y, size.z), 0, 0, 0, 0);
+	if (!from.is_valid() || !to.is_valid()) {
+		return;
+	}
+	const RD::TextureFormat format = rd->texture_get_format(from);
+	Vector3i extent(format.width, format.height, format.depth);
+	for (uint32_t mip = 0; mip < format.mipmaps; mip++) {
+		for (uint32_t layer = 0; layer < format.array_layers; layer++) {
+			const Error error = rd->texture_copy(from, to, Vector3(), Vector3(), extent, mip, mip, layer, layer);
+			ERR_FAIL_COND(error != OK);
+		}
+		extent = (extent / 2).max(Vector3i(1, 1, 1));
 	}
 }
 
@@ -126,15 +143,9 @@ void FrameGraph::_insert_snapshot_copies() {
 		return;
 	}
 	snapshots_expanded = true;
-	const uint32_t authored = uint32_t(passes.size());
-	// An authored pass keeps an odd index, so a copy can take the even slot directly
-	// before its reader. The order inside an anchor falls back to this number, which
-	// is why a copy needs no edge to the pass it precedes.
-	for (uint32_t index = 0; index < authored; index++) {
-		passes.write[index].insertion_index = passes.write[index].insertion_index * 2 + 1;
-	}
-
-	for (uint32_t index = 0; index < authored; index++) {
+	const Vector<PassHandle> authored_order = pass_order;
+	for (uint32_t pos = 0; pos < authored_order.size(); pos++) {
+		const uint32_t index = authored_order[pos].index;
 		if (passes[index].snapshots.is_empty()) {
 			continue;
 		}
@@ -145,17 +156,8 @@ void FrameGraph::_insert_snapshot_copies() {
 			// this anchor, writes the resource; otherwise nothing can change between
 			// here and the read.
 			bool overwritten = false;
-			for (uint32_t later = 0; later < authored; later++) {
-				if (later == index) {
-					continue;
-				}
-				const PassRecord &other = passes[later];
-				if (other.anchor < passes[index].anchor ||
-						(other.anchor == passes[index].anchor &&
-								other.insertion_index <= passes[index].insertion_index)) {
-					continue;
-				}
-				if (_pass_writes(later, handle)) {
+			for (uint32_t later = pos + 1; later < authored_order.size(); later++) {
+				if (_pass_writes(authored_order[later].index, handle)) {
 					overwritten = true;
 					break;
 				}
@@ -173,13 +175,24 @@ void FrameGraph::_insert_snapshot_copies() {
 			// resource can reallocate the vector this pointer belongs to.
 			const ResourceKind source_kind = source->kind;
 			const String source_name = source->name;
-			const TextureDesc texture_desc = source->texture;
+			TextureDesc texture_desc = source->texture;
 			const BufferDesc buffer_desc = source->buffer;
 			const WorkListDesc work_list_desc = source->work_list;
+
+			if (source_kind == RESOURCE_TEXTURE &&
+					!(texture_desc.usage_bits & RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT)) {
+				// The device refuses to copy a texture that never said it could be read
+				// back, so the mistake is reported where it is made.
+				_report(ValidationReport::SNAPSHOT_SOURCE_NOT_COPYABLE, PassHandle(), handle,
+						PassHandle(),
+						vformat("%s is snapshotted but is not created with CAN_COPY_FROM", source_name));
+			}
 
 			const String copy_name = vformat("%s snapshot", source_name);
 			ResourceHandle target;
 			if (source_kind == RESOURCE_TEXTURE) {
+				// The device wants both ends to state that a copy is allowed.
+				texture_desc.usage_bits |= RD::TEXTURE_USAGE_CAN_COPY_TO_BIT;
 				target = create_texture(copy_name, texture_desc);
 			} else if (source_kind == RESOURCE_WORK_LIST) {
 				target = create_work_list(copy_name, work_list_desc);
@@ -194,7 +207,7 @@ void FrameGraph::_insert_snapshot_copies() {
 			copy.name = vformat("%s snapshot", passes[index].name);
 			copy.kind = PASS_COPY;
 			copy.anchor = passes[index].anchor;
-			copy.insertion_index = passes[index].insertion_index - 1;
+			copy.insertion_index = passes[index].insertion_index;
 			// The copy stands where the reader stands, so it inherits the reader's
 			// constraints and needs no edge of its own.
 			copy.dependencies = passes[index].dependencies;
@@ -216,6 +229,7 @@ void FrameGraph::_insert_snapshot_copies() {
 			passes.write[index].dependencies.push_back(copy_handle);
 			PassAccess read_copy;
 			read_copy.resource = target;
+			read_copy.snapshot_source = handle;
 			passes.write[index].reads.push_back(read_copy);
 		}
 	}
@@ -284,7 +298,9 @@ bool FrameGraph::_order_passes(String &r_error) {
 	Vector<Vector<uint32_t>> by_anchor;
 	by_anchor.resize(ANCHOR_COUNT);
 	for (uint32_t index = 0; index < passes.size(); index++) {
-		by_anchor.write[passes[index].anchor].push_back(index);
+		if (!passes[index].copy_source.is_valid()) {
+			by_anchor.write[passes[index].anchor].push_back(index);
+		}
 	}
 
 	for (int anchor = 0; anchor < ANCHOR_COUNT; anchor++) {
@@ -307,7 +323,7 @@ bool FrameGraph::_order_passes(String &r_error) {
 				}
 				bool ready = true;
 				for (const PassHandle &dependency : passes[group[slot]].dependencies) {
-					if (passes[dependency.index].anchor != StageAnchor(anchor)) {
+					if (passes[dependency.index].copy_source.is_valid() || passes[dependency.index].anchor != StageAnchor(anchor)) {
 						// An earlier anchor is already emitted as a whole.
 						continue;
 					}
@@ -515,7 +531,7 @@ void FrameGraph::_assign_pool() {
 				if (pool[entry].resolved_size != resolved) {
 					// The frame moved the size of this description, so the RID of the
 					// old target can never serve it again. A resize lands here.
-					if (stale < 0) {
+					if (stale < 0 && !pool[entry].assigned_this_compile) {
 						stale = int(entry);
 					}
 					continue;
@@ -550,6 +566,7 @@ void FrameGraph::_assign_pool() {
 				pool.write[reuse].owner = record.name;
 			}
 
+			pool.write[reuse].assigned_this_compile = true;
 			pool.write[reuse].in_use = true;
 			pool.write[reuse].last_use = record.last_use;
 			record.pool_index = uint32_t(reuse);
@@ -578,12 +595,27 @@ RID FrameGraph::_acquire_pool_rid(PoolEntry &r_entry) {
 				? uint32_t(r_entry.resolved_size.z)
 				: MAX(r_entry.depth, 1u);
 		r_entry.rid = rd->texture_create(format_desc, RD::TextureView());
-	} else if (r_entry.kind == RESOURCE_BUFFER) {
+	} else if (r_entry.kind == RESOURCE_BUFFER || r_entry.kind == RESOURCE_WORK_LIST) {
 		ERR_FAIL_COND_V(r_entry.buffer_size == 0, RID());
+		// A work list is the storage of its items plus the usage that lets a consumer
+		// dispatch from the counter; the pool keeps both, so one branch serves the two.
 		r_entry.rid = rd->storage_buffer_create(
 				r_entry.buffer_size, Span<uint8_t>(), r_entry.buffer_usage);
 	}
+	_name_resource(r_entry.owner, r_entry.rid);
 	return r_entry.rid;
+}
+
+void FrameGraph::_name_resource(const String &p_name, RID p_rid) const {
+	if (!p_rid.is_valid() || !frame_graph_dump_enabled()) {
+		return;
+	}
+	// The name carries the number the dump prints, so a RenderDoc capture of the same
+	// frame can be matched line by line.
+	RenderingDevice *rd = RD::get_singleton();
+	if (rd) {
+		rd->set_resource_name(p_rid, vformat("cr %s rid %016x", p_name, p_rid.get_id()));
+	}
 }
 
 bool FrameGraph::compile(String &r_error) {
@@ -603,6 +635,7 @@ bool FrameGraph::compile(String &r_error) {
 	// nothing, and a cache keyed by (RID, generation) only hits because they stay.
 	for (uint32_t index = 0; index < pool.size(); index++) {
 		pool.write[index].in_use = false;
+		pool.write[index].assigned_this_compile = false;
 	}
 	for (uint32_t index = 0; index < resources.size(); index++) {
 		resources.write[index].first_use = UINT32_MAX;
@@ -612,10 +645,6 @@ bool FrameGraph::compile(String &r_error) {
 		resources.write[index].pool_index = UINT32_MAX;
 		resources.write[index].generation = 0;
 	}
-
-	// The snapshot reads become copy passes before the order is built, because a copy
-	// is a pass like any other and has to be ordered with the rest.
-	_insert_snapshot_copies();
 
 	if (!_validate_edges(r_error)) {
 		ValidationReport report;
@@ -628,6 +657,20 @@ bool FrameGraph::compile(String &r_error) {
 		return false;
 	}
 
+	_insert_snapshot_copies();
+	// Expand derived copies at their reader in the already sorted schedule.
+	if (pass_order.size() != passes.size()) {
+		Vector<PassHandle> expanded;
+		for (const PassHandle reader : pass_order) {
+			for (const PassHandle dep : passes[reader.index].dependencies) {
+				if (passes[dep.index].copy_source.is_valid()) {
+					expanded.push_back(dep);
+				}
+			}
+			expanded.push_back(reader);
+		}
+		pass_order = expanded;
+	}
 	_cull_passes();
 	// The scan runs after the removal so that it can tell a pass that will run from
 	// one the compilation dropped.

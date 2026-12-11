@@ -32,7 +32,29 @@
 #ifndef SIMULATION_H
 #define SIMULATION_H
 
-// Filled by task 3.2 of the frame architecture change. The
-// interface it declares is agreed in docs/frame_architecture_execution.md.
+#include "frame/frame_graph.h"
+
+// The effect implements one fixed update. The two device resources stay owned by
+// the simulation and are only borrowed by the graphs consuming its result.
+class FrameSimulation {
+	RID state[2];
+	ResourceKind kind = RESOURCE_BUFFER;
+	double fixed_delta = 0;
+	double remainder = 0;
+	uint32_t current = 0;
+
+	FrameSimulation(const FrameSimulation &) = delete;
+	FrameSimulation &operator=(const FrameSimulation &) = delete;
+
+protected:
+	virtual bool advance(RID p_input, RID p_output, double p_fixed_delta) = 0;
+
+public:
+	FrameSimulation() = default;
+	virtual ~FrameSimulation();
+	bool initialize(double p_fixed_delta, ResourceKind p_kind, RID p_initial, RID p_scratch);
+	bool step(double p_delta);
+	ResourceHandle publish(FrameGraph &p_graph, const String &p_name) const;
+};
 
 #endif // SIMULATION_H

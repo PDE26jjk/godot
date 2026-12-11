@@ -84,13 +84,14 @@ String json_string(const String &p_text) {
 	return "\"" + json_escape(p_text) + "\"";
 }
 
-// The dump is off unless the environment asks for it. The settings are read once,
-// and the call counter walks the frames the request covers.
+// The dump is off unless the environment asks for it. The settings are read once:
+// a prefix, the frame numbers to write, and the calls written so far.
 struct DumpSettings {
 	bool enabled = false;
 	String prefix;
-	int frames_left = 0;
-	int calls_written = 0;
+	// The frames the request names. Without the list only the first frame is written,
+	// which is what the design says.
+	Vector<uint64_t> frames;
 	bool reported_failure = false;
 };
 
@@ -104,13 +105,27 @@ DumpSettings &dump_settings() {
 			settings.prefix = os->get_environment("CUSTOM_RENDERER_GRAPH_DUMP");
 			const String frames = os->get_environment("CUSTOM_RENDERER_GRAPH_DUMP_FRAMES");
 			settings.enabled = !settings.prefix.is_empty();
-			settings.frames_left = frames.is_valid_int() ? MAX(frames.to_int(), 0) : 1;
+			if (settings.enabled) {
+				for (const String &token : frames.split(",")) {
+					const String trimmed = token.strip_edges();
+					if (trimmed.is_valid_int()) {
+						settings.frames.push_back(uint64_t(trimmed.to_int()));
+					}
+				}
+				if (settings.frames.is_empty()) {
+					settings.frames.push_back(1);
+				}
+			}
 		}
 	}
 	return settings;
 }
 
 } // namespace
+
+bool frame_graph_dump_enabled() {
+	return dump_settings().enabled;
+}
 
 Vector<String> FrameGraph::_collect_black_frame_reasons() const {
 	Vector<String> reasons;
@@ -147,11 +162,21 @@ Vector<String> FrameGraph::_collect_black_frame_reasons() const {
 
 void FrameGraph::_write_dump_files() {
 	DumpSettings &settings = dump_settings();
-	if (!settings.enabled || settings.frames_left == 0) {
+	if (!settings.enabled) {
 		return;
 	}
-	const String index = vformat("%04d", settings.calls_written);
-	const String base = settings.prefix + "_" + index;
+	// The number the adapter named this call with, or the count of calls until it
+	// does: a frame list of the request selects by that number.
+	const uint64_t number = get_frame_number();
+	if (!settings.frames.has(number)) {
+		return;
+	}
+	const String index = vformat("%04d", int(number));
+	const String frame_base = settings.prefix + "_" + index;
+	String base = frame_base;
+	for (uint32_t call = 2; FileAccess::exists(base + ".txt") || FileAccess::exists(base + ".json"); call++) {
+		base = vformat("%s_call%d", frame_base, call);
+	}
 	const String text_path = base + ".txt";
 	const String json_path = base + ".json";
 
@@ -165,10 +190,6 @@ void FrameGraph::_write_dump_files() {
 			return;
 		}
 		file->store_string(path == json_path ? get_dump_json() : get_dump_text());
-	}
-	settings.calls_written++;
-	if (settings.frames_left > 0) {
-		settings.frames_left--;
 	}
 }
 
@@ -185,7 +206,8 @@ String FrameGraph::get_dump_text() const {
 	}
 
 	String out;
-	out += vformat("frame %dx%d target %dx%d views %d\n",
+	out += vformat("frame %d %dx%d target %dx%d views %d\n",
+			int(get_frame_number()),
 			frame_size.internal_size.x, frame_size.internal_size.y,
 			frame_size.target_size.x, frame_size.target_size.y,
 			int(frame_size.view_count));
@@ -306,12 +328,11 @@ String FrameGraph::get_dump_text() const {
 	}
 
 	for (const RemovedPass &removed : removed_passes) {
-		const PassRecord *pass = get_pass(removed.pass);
-		out += vformat("removed %s: %s\n",
-				pass ? pass->name : String("(skipped)"), removed.reason);
-	}
-	for (const RemovedPass &skipped : skipped_passes) {
-		out += vformat("skipped %s\n", skipped.reason);
+		if (!removed.pass.is_valid()) {
+			out += vformat("skipped %s (%s): %s\n", removed.skipped_name, get_stage_anchor_name(removed.skipped_anchor), removed.reason);
+		} else {
+			out += vformat("removed %s: %s\n", get_pass(removed.pass)->name, removed.reason);
+		}
 	}
 
 	for (const ValidationReport &report : reports) {
@@ -340,6 +361,7 @@ String FrameGraph::get_dump_json() const {
 	}
 
 	String out = "{\n";
+	out += vformat("\"frame\": %d,\n", int(get_frame_number()));
 	out += vformat("\"internal_size\": [%d, %d],\n", frame_size.internal_size.x,
 			frame_size.internal_size.y);
 	out += vformat("\"target_size\": [%d, %d],\n", frame_size.target_size.x,
@@ -441,25 +463,15 @@ String FrameGraph::get_dump_json() const {
 	bool first_removed = true;
 	for (uint32_t index = 0; index < removed_passes.size(); index++) {
 		const RemovedPass &removed = removed_passes[index];
-		const PassRecord *pass = get_pass(removed.pass);
+		const bool skipped = !removed.pass.is_valid();
+		const PassRecord *pass = skipped ? nullptr : get_pass(removed.pass);
 		if (!first_removed) {
 			out += ",\n";
 		}
 		first_removed = false;
-		out += vformat("\t{\"name\": %s, \"reason\": %s}",
-				json_string(pass ? pass->name : String("")),
-				json_string(removed.reason));
-	}
-	for (uint32_t index = 0; index < skipped_passes.size(); index++) {
-		if (!first_removed) {
-			out += ",\n";
-		}
-		first_removed = false;
-		// A pass the feature did not add is a different record from one the
-		// compilation dropped: it never entered the graph.
-		out += vformat("\t{\"name\": %s, \"reason\": %s}",
-				json_string(skipped_passes[index].reason),
-				json_string("the feature did not add it"));
+		out += vformat("\t{\"name\": %s, \"reason\": %s, \"anchor\": %s, \"skipped\": %s}",
+				json_string(skipped ? removed.skipped_name : pass->name), json_string(removed.reason),
+				json_string(get_stage_anchor_name(skipped ? removed.skipped_anchor : pass->anchor)), skipped ? "true" : "false");
 	}
 	if (!first_removed) {
 		out += "\n";

@@ -80,6 +80,8 @@ public:
 	void recreate();
 
 	void rotate();
+	// All views of one engine frame share the current world-history slot.
+	void begin_world_frame(uint64_t p_frame);
 	void release();
 
 	// The number of buffers a history of this name holds, and whether it exists.
@@ -100,6 +102,8 @@ private:
 	};
 
 	HashMap<String, Entry> entries;
+	uint64_t world_frame = 0;
+	bool has_world_frame = false;
 
 	void _release_entry(Entry &r_entry);
 	RID _create_buffer(const TextureDesc &p_desc, const Vector3i &p_size);

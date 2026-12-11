@@ -71,7 +71,10 @@ RID HistoryResource::get_buffer(const String &p_name, const TextureDesc &p_desc,
 
 	// A history that changed its size or its buffer count is rebuilt as a whole, so a
 	// resize never leaves a buffer of the old size in the ring.
-	if (entry->ring.count != count || entry->size != p_size) {
+	if (entry->ring.count != count || entry->size != p_size ||
+			entry->desc.format != p_desc.format || entry->desc.type != p_desc.type ||
+			entry->desc.usage_bits != p_desc.usage_bits || entry->desc.mipmaps != p_desc.mipmaps ||
+			entry->desc.array_layers != p_desc.array_layers) {
 		_release_entry(*entry);
 		entry->desc = p_desc;
 		entry->size = p_size;
@@ -104,7 +107,16 @@ void HistoryResource::rotate() {
 	}
 }
 
+void HistoryResource::begin_world_frame(uint64_t p_frame) {
+	if (has_world_frame && world_frame != p_frame) {
+		rotate();
+	}
+	world_frame = p_frame;
+	has_world_frame = true;
+}
+
 void HistoryResource::release() {
+	has_world_frame = false;
 	for (const KeyValue<String, Entry> &pair : entries) {
 		_release_entry(entries[pair.key]);
 	}

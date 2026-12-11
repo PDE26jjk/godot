@@ -221,12 +221,25 @@ bool FrameGraph::execute(String &r_error) {
 				pass.record(context, pass.record_userdata);
 				rd->draw_list_end();
 			} break;
-			case PASS_COMPUTE:
-			case PASS_COPY:
-			case PASS_RAYTRACE: {
+			case PASS_COMPUTE: {
 				context.compute_list = rd->compute_list_begin();
 				pass.record(context, pass.record_userdata);
 				rd->compute_list_end();
+			} break;
+			case PASS_COPY: {
+				// No list at all: the engine forbids buffer_copy inside a draw, compute
+				// or raytracing list, and a texture copy needs no list either.
+				pass.record(context, pass.record_userdata);
+			} break;
+			case PASS_RAYTRACE: {
+				context.raytracing_list = rd->raytracing_list_begin();
+				if (context.raytracing_list == RD::INVALID_ID) {
+					r_error = vformat("execute: the traced pass %s cannot open a raytracing list on this device.",
+							pass.name);
+					return false;
+				}
+				pass.record(context, pass.record_userdata);
+				rd->raytracing_list_end();
 			} break;
 			case PASS_UNSAFE: {
 				// No list of its own: the callback records whatever the engine call it
@@ -241,10 +254,19 @@ bool FrameGraph::execute(String &r_error) {
 	return true;
 }
 
+namespace {
+
+// A graph is built per call, so the fallback number has to live outside one: two
+// graphs of the same frame would both be the first call of their own.
+uint64_t stand_in_call_number = 0;
+
+} // namespace
+
 void FrameGraph::begin_frame(const FrameSize &p_size) {
 	reset();
 	// The declaration cost of a call starts here and ends when it is compiled.
 	declare_started_usec = OS::get_singleton() ? OS::get_singleton()->get_ticks_usec() : 0;
+	stand_in_number = ++stand_in_call_number;
 	frame_size = p_size;
 	frame_open = true;
 }
@@ -342,7 +364,8 @@ void FrameGraph::PassBuilder::read_optional(ResourceHandle p_resource) {
 	record->reads.push_back(access);
 }
 
-void FrameGraph::PassBuilder::read_snapshot(ResourceHandle p_resource) {	ERR_FAIL_COND_MSG(!graph, "read_snapshot: the builder is not attached to a graph.");
+void FrameGraph::PassBuilder::read_snapshot(ResourceHandle p_resource) {
+	ERR_FAIL_COND_MSG(!graph, "read_snapshot: the builder is not attached to a graph.");
 	PassRecord *record = graph->_get_pass(get_handle(), "read_snapshot");
 	ERR_FAIL_NULL(record);
 	ERR_FAIL_COND_MSG(!p_resource.is_valid(), "read_snapshot: the resource handle is invalid.");
@@ -463,8 +486,21 @@ void FrameGraph::PassBuilder::render_target(RID p_framebuffer, RD::DrawFlags p_f
 	record->clear_colors = p_clear_colors;
 }
 
+ResourceHandle FrameGraph::PassContext::snapshot_handle(ResourceHandle p_source) const {
+	const PassRecord *record = graph ? graph->get_pass(pass) : nullptr;
+	if (record && p_source.is_valid()) {
+		for (const PassAccess &read : record->reads) {
+			if (read.snapshot_source == p_source) {
+				return read.resource;
+			}
+		}
+	}
+	return p_source;
+}
+
 RID FrameGraph::PassContext::texture(ResourceHandle p_handle) {
 	ERR_FAIL_NULL_V(graph, RID());
+	p_handle = snapshot_handle(p_handle);
 	if (!graph->_check_declared_access(pass, p_handle, "texture")) {
 		return RID();
 	}
@@ -476,11 +512,32 @@ RID FrameGraph::PassContext::history(ResourceHandle p_handle, uint32_t p_frames_
 	if (!graph->_check_declared_access(pass, p_handle, "history")) {
 		return RID();
 	}
-	return graph->get_history_rid(p_handle, p_frames_back);
+	// The frame is part of the declaration: the order the graph built assumes the
+	// pass reads the frame it named, so another one is not what it asked for.
+	const PassRecord *record = graph->get_pass(pass);
+	ERR_FAIL_NULL_V(record, RID());
+	for (const PassAccess &access : record->reads) {
+		if (access.resource == p_handle && access.history && access.frames_back == p_frames_back) {
+			return graph->get_history_rid(p_handle, p_frames_back);
+		}
+	}
+	if (p_frames_back == 0) {
+		for (const PassAccess &access : record->writes) {
+			if (access.resource == p_handle && access.history) {
+				return graph->get_history_rid(p_handle, 0);
+			}
+		}
+	}
+	if (graph->validation_enabled) {
+		graph->_report(ValidationReport::HISTORY_FRAME_MISMATCH, pass, p_handle, PassHandle(),
+				vformat("%s requested undeclared history frame %d", record->name, int(p_frames_back)));
+	}
+	return RID();
 }
 
 RID FrameGraph::PassContext::buffer(ResourceHandle p_handle) {
 	ERR_FAIL_NULL_V(graph, RID());
+	p_handle = snapshot_handle(p_handle);
 	if (!graph->_check_declared_access(pass, p_handle, "buffer")) {
 		return RID();
 	}
@@ -489,6 +546,7 @@ RID FrameGraph::PassContext::buffer(ResourceHandle p_handle) {
 
 RID FrameGraph::PassContext::work_list(ResourceHandle p_handle) {
 	ERR_FAIL_NULL_V(graph, RID());
+	p_handle = snapshot_handle(p_handle);
 	if (!graph->_check_declared_access(pass, p_handle, "work list")) {
 		return RID();
 	}
@@ -513,7 +571,7 @@ void *FrameGraph::PassContext::list(ResourceHandle p_handle) {
 
 uint32_t FrameGraph::PassContext::generation(ResourceHandle p_handle) const {
 	ERR_FAIL_NULL_V(graph, 0);
-	return graph->get_generation(p_handle);
+	return graph->get_generation(snapshot_handle(p_handle));
 }
 
 ResourceHandle FrameGraph::_add_resource(const String &p_name, ResourceKind p_kind) {
@@ -630,6 +688,7 @@ bool FrameGraph::_resolve_texture(ResourceRecord &r_record) {
 	format.depth = r_record.texture.type == RD::TEXTURE_TYPE_3D ? uint32_t(extent.z) : MAX(r_record.texture.depth, 1u);
 
 	r_record.resolved_rid = rd->texture_create(format, RD::TextureView());
+	_name_resource(r_record.name, r_record.resolved_rid);
 	return r_record.resolved_rid.is_valid();
 }
 
@@ -645,12 +704,14 @@ bool FrameGraph::_resolve_buffer(ResourceRecord &r_record) {
 		r_record.resolved_rid = rd->storage_buffer_create(
 				r_record.work_list.element_size * r_record.work_list.capacity,
 				Span<uint8_t>(), RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
+		_name_resource(r_record.name, r_record.resolved_rid);
 		return r_record.resolved_rid.is_valid();
 	}
 	ERR_FAIL_COND_V(r_record.buffer.size == 0, false);
 
 	r_record.resolved_rid = rd->storage_buffer_create(
 			r_record.buffer.size, Span<uint8_t>(), r_record.buffer.usage);
+	_name_resource(r_record.name, r_record.resolved_rid);
 	return r_record.resolved_rid.is_valid();
 }
 
@@ -822,7 +883,9 @@ void FrameGraph::export_resource(ResourceHandle p_handle) {
 
 void FrameGraph::skip_pass(const String &p_name, StageAnchor p_anchor, const String &p_reason) {
 	RemovedPass skipped;
-	skipped.reason = vformat("%s (%s): %s", p_name, get_stage_anchor_name(p_anchor), p_reason);
+	skipped.skipped_name = p_name;
+	skipped.skipped_anchor = p_anchor;
+	skipped.reason = p_reason;
 	skipped_passes.push_back(skipped);
 }
 

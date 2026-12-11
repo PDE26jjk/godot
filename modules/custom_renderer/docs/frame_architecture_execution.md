@@ -478,6 +478,15 @@ its reader, and it inherits the reader's dependencies. The copy is a pass like a
 other, so it declares the read of the source and the write of the copy itself and
 the removal rule keeps it because the reader reads what it wrote.
 
+The copy has to be possible on the device, so the target is created with
+`TEXTURE_USAGE_CAN_COPY_TO_BIT` and a source that does not state
+`TEXTURE_USAGE_CAN_COPY_FROM_BIT` is reported as `SNAPSHOT_SOURCE_NOT_COPYABLE`
+rather than failing inside `texture_copy`. A buffer copy runs with no list open,
+which is what the executor gives a `COPY` pass. A texture with layers is copied
+one layer at a time; a 3D texture copies its whole depth in one call, and a work
+list is copied through its own getter because a work list handle is not a buffer
+handle.
+
 A resource that a snapshot was taken of carries that fact, and an overwrite of it
 is not reported as two writers: taking a copy of the earlier value is the
 statement that the overwrite was expected.
@@ -498,7 +507,11 @@ the gain, but its result never enters the baseline of tasks 1.5 and 7.2.
 
 `UNSAFE` passes receive no list from the graph: the graph closes its own list
 before them and reopens after, because the present step records its own lists
-inside the engine's post-process call.
+inside the engine's post-process call. A `COPY` pass receives no list either: the
+engine refuses `buffer_copy` inside a draw, compute or raytracing list, and a
+texture copy needs none. A `RAYTRACE` pass gets a raytracing list, which the
+engine refuses to open while a compute list is active — that is why it cannot
+share the compute branch.
 
 A frame draws into more than one target — the G-buffer and the scene colour are
 separate framebuffers — so a raster pass states its own with
@@ -583,6 +596,10 @@ Every phase ends with the same three checks, recorded next to the phase:
    and `tests/transparent_wrapper.tscn`. A new small parity fixture may be added
    when a gate needs a case none of them covers.
 3. One frame dump archived, with no undeclared access under the validation mode.
+4. `CUSTOM_RENDERER_GRAPH_SELFTEST=1` prints `[FrameGraph] self-test passed`, and
+   `CUSTOM_RENDERER_GRAPH_DEVICE_TEST=1` on a fixture prints
+   `[FrameGraph] device self-test passed`. The second one needs a device, so it
+   runs from `_render_scene()`; the first runs at module startup.
 
 Every capture runs with MSAA disabled (D9).
 
@@ -802,14 +819,70 @@ The `dump` check now also asserts the edge (`deps 0`), the `undeclared` mark of
 the unsafe pass, a `flow` line with the writer and the reader, and the presence
 of the identity field. A file-writing run was made with
 `CUSTOM_RENDERER_GRAPH_DUMP=R:/Temp/graphdump/self` and
-`_FRAMES=2`: four files appeared, `self_0000.txt/.json` and
-`self_0001.txt/.json`, and no third pair, which is what the frame count means.
+`_FRAMES=2,3`: exactly two pairs appeared, `_0002.txt/.json` and
+`_0003.txt/.json`, and no pair for a frame the list did not name.
 
-What this pass does not cover, and why: `execute()` needs a rendering device and
-the graph is not part of a frame yet, so the order of the callbacks, the `UNSAFE`
-pass between two compute passes and the skipped callback of a removed pass are
-checked when 6.1 puts the graph into `_render_scene()`. The self-test says the
-same thing in its own comment.
+The device half of this pass is recorded in 7.15: the executor is checked on a
+real device, so the paragraph below no longer describes what is missing.
+
+### 7.15 Tasks 2.5, 2.6 and 2.8 at runtime, and task 3.2
+
+The executor had two branches that only a device could show as wrong, and the
+review named both:
+
+| Defect | Why it failed | Fix |
+| --- | --- | --- |
+| A `COPY` pass was given a compute list | the engine refuses `buffer_copy` while a draw, compute or raytracing list is active, so a buffer snapshot failed at record time | a `COPY` pass gets no list; a texture copy needs none either |
+| A `RAYTRACE` pass was given a compute list | the engine refuses to open a raytracing list while a compute list is active, so a traced pass could not record at all | `PassContext::raytracing_list` and `raytracing_list_begin()` / `raytracing_list_end()` for that kind |
+
+`run_frame_graph_device_self_test()` now runs inside a real frame, because a
+rendering device only exists there. It is started by
+`CUSTOM_RENDERER_GRAPH_DEVICE_TEST=1` from `_render_scene()` once, and it records
+compute passes, an `UNSAFE` pass between them, a pass that the compilation
+removes, and — where the device has a raytracing pipeline — a traced pass. It
+asserts the order of the callbacks, that each kind got the list of its kind and
+nothing else, that the removed pass's callback never ran, and that the anchor
+hook ran once per anchor. A run of the transparent fixture prints
+`[FrameGraph] device self-test passed`.
+
+The same entry point runs four more device tests:
+
+- `device_snapshot`: a texture snapshot is copied for real, so the usage bits and
+  the no-list rule are exercised where they matter.
+- `device_history`: a three buffer history wraps and a resize hands out new
+  storage, with real RIDs.
+- `device_indirect`: a compute pass fills a work list and a second pass dispatches
+  from its counter — this is the runtime half of task 2.8, and it is why the pool
+  needed the work list branch: a pooled work list was created as a buffer, which
+  left the handle with no RID at all.
+- `device_simulation`: task 3.2 with real buffers.
+
+The pool now creates a work list through the same branch as a buffer, because a
+work list is a storage buffer plus the indirect usage; the branch was missing and
+a pooled work list got an empty RID.
+
+The dump learned its second half:
+
+- `CUSTOM_RENDERER_GRAPH_DUMP_FRAMES` is a list of numbers (`2,3`), as the design
+  says, not a count. Without it only the first frame is written.
+- The header carries the number, and `set_frame_number()` lets the adapter name
+  the engine frame; until it does, a process-wide counter stands in, because a
+  graph lives one call and two graphs of one frame would both be call one.
+- When the number already has a dump, the file gets a `_callN` suffix, which is
+  what several calls of one frame (a main view and its sub-views) need.
+- With the dump asked for, every resource the graph creates is named
+  `cr <name> rid <hex>`, so a RenderDoc capture of the same frame shows the string
+  the dump prints and the two can be read side by side. The name is only set when
+  the dump is on, so a normal run pays nothing.
+
+Task 3.2 is `FrameSimulation`: two device resources that the effect owns and the
+graphs only borrow, a fixed delta, an accumulator, and `publish()` handing the
+current state to a graph as an external resource. The device test drives its
+counter: 0.0625 s advances nothing, 0.25 s advances twice, 0.1875 s adds two more
+from the remainder, and the published handle is the state the steps last wrote.
+
+The viewport history has its caller now: `_render_scene()` rotates it once after
+the post process step, which is the "once per call" of the design.
 
 ### 7.12 Task 2.8, work lists and indirect calls
 

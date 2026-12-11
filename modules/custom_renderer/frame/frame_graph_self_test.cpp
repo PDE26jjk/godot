@@ -30,6 +30,8 @@
 
 #include "frame/frame_graph.h"
 #include "frame/history_resource.h"
+#include "frame/simulation.h"
+#include "servers/rendering/rendering_device_binds.h"
 
 // The resource model of the graph is bookkeeping: it resolves a size from the
 // description and the frame, it keeps the kind of every handle, it rotates a
@@ -617,10 +619,10 @@ bool skipped_self_test(String &r_error) {
 	bool commands_listed = false;
 	for (const FrameGraph::RemovedPass &entry : removed) {
 		deferred_listed = deferred_listed ||
-				(entry.reason.contains("DeferredLighting") &&
+				(entry.skipped_name == "DeferredLighting" &&
 						entry.reason.contains("no deferred draw item"));
 		commands_listed = commands_listed ||
-				(entry.reason.contains("GpuSceneCommands") &&
+				(entry.skipped_name == "GpuSceneCommands" &&
 						entry.reason.contains("no scene record"));
 	}
 	if (!check(deferred_listed, "a skipped pass was not listed", r_error) ||
@@ -767,6 +769,25 @@ bool pool_resize_pair_self_test(String &r_error) {
 // A pass reaches only what it declared: the context refuses a resource it did not
 // name and the validation mode reports the attempt. Without a device there is no
 // RID to compare, so the check is the refusal and the report.
+bool mixed_size_pool_self_test(String &r_error) {
+	FrameGraph graph;
+	graph.begin_frame(make_frame(Vector2i(128, 128)));
+	TextureDesc half_desc;
+	half_desc.size_mode = TEXTURE_SIZE_SCALED;
+	half_desc.downsample = 2;
+	const ResourceHandle full = graph.create_texture("full", TextureDesc());
+	const ResourceHandle half = graph.create_texture("half", half_desc);
+	auto early = graph.add_pass("Early", PASS_COMPUTE, ANCHOR_UPDATE);
+	early.write(full);
+	early.keep();
+	auto late = graph.add_pass("Late", PASS_COMPUTE, ANCHOR_LIGHTING);
+	late.write(half);
+	late.keep();
+	return graph.compile(r_error) &&
+			check(graph.get_pool_resolved_size(full) == Vector3i(128, 128, 1), "later lifetime resized the first target", r_error) &&
+			check(graph.get_pool_resolved_size(half) == Vector3i(64, 64, 1), "half target has the wrong size", r_error);
+}
+
 bool undeclared_access_self_test(String &r_error) {
 	FrameGraph graph;
 	graph.set_validation_enabled(true);
@@ -803,6 +824,7 @@ bool undeclared_access_self_test(String &r_error) {
 
 	// With the switch off the pass is still refused; only the report is absent.
 	FrameGraph quiet;
+	quiet.set_validation_enabled(false);
 	quiet.begin_frame(make_frame(Vector2i(64, 64)));
 	const ResourceHandle quiet_declared = quiet.create_texture("declared", TextureDesc());
 	const ResourceHandle quiet_other = quiet.create_texture("other", TextureDesc());
@@ -1117,6 +1139,27 @@ bool history_frame_self_test(String &r_error) {
 			!check(later_writer == 1, "a current frame history read before its writer was not reported", r_error)) {
 		return false;
 	}
+
+	// The frame is part of the declaration: a pass that declared frame one and asks
+	// for another one at record time gets nothing, and the mismatch is reported.
+	const uint32_t before = owner.requests.size();
+	FrameGraph::PassContext context;
+	context.graph = &graph;
+	context.pass = past.get_handle();
+	context.name = "Past";
+	const RID mismatched = context.history(history, 0);
+	int frame_mismatch = 0;
+	for (const FrameGraph::ValidationReport &report : graph.get_reports()) {
+		if (report.kind == FrameGraph::ValidationReport::HISTORY_FRAME_MISMATCH) {
+			frame_mismatch++;
+		}
+	}
+	if (!check(!mismatched.is_valid(), "a pass read a frame it did not declare", r_error) ||
+			!check(frame_mismatch == 1, "the frame mismatch was not reported once", r_error) ||
+			!check(owner.requests.size() == before,
+					"the owner was asked for a frame the pass did not declare", r_error)) {
+		return false;
+	}
 	return true;
 }
 
@@ -1212,7 +1255,11 @@ bool dump_self_test(String &r_error) {
 	const String text = graph.get_dump_text();
 	const String json = graph.get_dump_json();
 
-	if (!check(text.contains("frame 320x180"), "the dump lost the frame size", r_error) ||
+	if (!check(text.contains("320x180"), "the dump lost the frame size", r_error) ||
+			!check(text.begins_with(vformat("frame %d ", int(graph.get_frame_number()))),
+					"the dump lost the frame number", r_error) ||
+			!check(json.contains(vformat("\"frame\": %d", int(graph.get_frame_number()))),
+					"the json lost the frame number", r_error) ||
 			!check(text.contains("passes 3 scheduled, 1 removed"), "the dump lost the counts", r_error) ||
 			!check(text.contains("schedule  0 Lighting") == false, "the order in the dump is not the schedule", r_error) ||
 			!check(text.contains("Opaque"), "the dump lost a pass", r_error) ||
@@ -1330,6 +1377,407 @@ bool dump_self_test(String &r_error) {
 
 } // namespace
 
+// The device test runs inside a real frame, because a rendering device only exists
+// there. It records the order the callbacks arrive in, which list each kind of pass
+// got, and whether the callback of a removed pass stayed away.
+namespace {
+
+struct DeviceTestLog {
+	Vector<int> calls;
+	Vector<StageAnchor> anchors;
+	bool dropped_called = false;
+	bool lists_ok = true;
+	bool traced_ran = false;
+};
+
+void device_log_list(DeviceTestLog *p_log, bool p_ok) {
+	p_log->lists_ok = p_log->lists_ok && p_ok;
+}
+
+void device_first(FrameGraph::PassContext &p_context, void *p_userdata) {
+	DeviceTestLog *log = static_cast<DeviceTestLog *>(p_userdata);
+	log->calls.push_back(1);
+	// A compute pass records inside a compute list and inside nothing else.
+	device_log_list(log, p_context.compute_list != 0 && p_context.draw_list == 0 &&
+							p_context.raytracing_list == 0);
+}
+
+void device_unsafe(FrameGraph::PassContext &p_context, void *p_userdata) {
+	DeviceTestLog *log = static_cast<DeviceTestLog *>(p_userdata);
+	log->calls.push_back(2);
+	// An unsafe pass between two compute passes must see no list open at all.
+	device_log_list(log, p_context.compute_list == 0 && p_context.draw_list == 0 &&
+							p_context.raytracing_list == 0);
+}
+
+void device_second(FrameGraph::PassContext &p_context, void *p_userdata) {
+	DeviceTestLog *log = static_cast<DeviceTestLog *>(p_userdata);
+	log->calls.push_back(3);
+	device_log_list(log, p_context.compute_list != 0 && p_context.draw_list == 0 &&
+							p_context.raytracing_list == 0);
+}
+
+void device_dropped(FrameGraph::PassContext &, void *p_userdata) {
+	static_cast<DeviceTestLog *>(p_userdata)->dropped_called = true;
+}
+
+void device_traced(FrameGraph::PassContext &p_context, void *p_userdata) {
+	DeviceTestLog *log = static_cast<DeviceTestLog *>(p_userdata);
+	// A traced pass records inside a raytracing list, which the engine refuses to open
+	// while a compute list is active, so this is the path that used to be impossible.
+	device_log_list(log, p_context.raytracing_list != 0 && p_context.compute_list == 0 &&
+							p_context.draw_list == 0);
+	log->traced_ran = true;
+}
+
+struct IndirectProbe {
+	ResourceHandle list;
+	ResourceHandle counter;
+	ResourceHandle result;
+	RID shader;
+	RID pipeline;
+	RID sets[2];
+	~IndirectProbe() {
+		RenderingDevice *rd = RD::get_singleton();
+		for (RID set : sets) {
+			if (set.is_valid() && rd->uniform_set_is_valid(set)) {
+				rd->free_rid(set);
+			}
+		}
+		if (pipeline.is_valid()) {
+			rd->free_rid(pipeline);
+		}
+		if (shader.is_valid()) {
+			rd->free_rid(shader);
+		}
+	}
+};
+
+void record_indirect_probe(FrameGraph::PassContext &p_context, void *p_data) {
+	IndirectProbe &probe = *static_cast<IndirectProbe *>(p_data);
+	const uint32_t shade = p_context.anchor == ANCHOR_LIGHTING;
+	RenderingDevice *rd = RD::get_singleton();
+	Vector<RD::Uniform> uniforms;
+	for (uint32_t binding = 0; binding < 2; binding++) {
+		RD::Uniform storage;
+		storage.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+		storage.binding = binding;
+		storage.append_id(binding == 0 ? p_context.work_list(probe.list) :
+										 p_context.buffer(shade ? probe.result : probe.counter));
+		uniforms.push_back(storage);
+	}
+	probe.sets[shade] = rd->uniform_set_create(uniforms, probe.shader, 0);
+	ERR_FAIL_COND(probe.sets[shade].is_null());
+	rd->compute_list_bind_compute_pipeline(p_context.compute_list, probe.pipeline);
+	rd->compute_list_bind_uniform_set(p_context.compute_list, probe.sets[shade], 0);
+	rd->compute_list_set_push_constant(p_context.compute_list, &shade, sizeof(shade));
+	if (shade) {
+		rd->compute_list_dispatch_indirect(p_context.compute_list, p_context.buffer(probe.counter), 0);
+	} else {
+		rd->compute_list_dispatch(p_context.compute_list, 1, 1, 1);
+	}
+}
+
+bool device_indirect_self_test(String &r_error) {
+	RenderingDevice *rd = RD::get_singleton();
+	Ref<RDShaderFile> file;
+	file.instantiate();
+	const Error error = file->parse_versions_from_text(R"glsl(#[compute]
+#version 450
+#VERSION_DEFINES
+layout(local_size_x = 1) in;
+layout(set = 0, binding = 0, std430) buffer Pixels { uint pixels[]; };
+layout(set = 0, binding = 1, std430) buffer Output { uint values[]; };
+layout(push_constant, std430) uniform Mode { uint shade; };
+void main() {
+	if (shade == 0u) {
+		uint count = 0u;
+		for (uint pixel = 0u; pixel < 8u; pixel += 2u) {
+			pixels[count++] = pixel;
+		}
+		values[0] = count;
+		values[1] = 1u;
+		values[2] = 1u;
+	} else {
+		uint index = gl_GlobalInvocationID.x;
+		values[index] = pixels[index] + 10u;
+	}
+}
+)glsl");
+	if (!check(error == OK, "indirect probe shader failed to compile", r_error)) {
+		return false;
+	}
+	FrameGraph graph;
+	graph.set_validation_enabled(true);
+	graph.begin_frame(make_frame(Vector2i(8, 1)));
+	IndirectProbe probe;
+	probe.shader = rd->shader_create_from_spirv(file->get_spirv_stages(), "FrameGraphIndirectProbe");
+	if (!check(probe.shader.is_valid(), "indirect probe shader unavailable", r_error)) {
+		return false;
+	}
+	probe.pipeline = rd->compute_pipeline_create(probe.shader);
+	if (!check(probe.pipeline.is_valid(), "indirect probe pipeline unavailable", r_error)) {
+		return false;
+	}
+	WorkListDesc items;
+	items.element_size = sizeof(uint32_t);
+	items.capacity = 8;
+	probe.list = graph.create_work_list("pixel indices", items);
+	BufferDesc counter;
+	counter.size = 3 * sizeof(uint32_t);
+	counter.usage = RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT;
+	probe.counter = graph.create_buffer("dispatch arguments", counter);
+	BufferDesc result;
+	result.size = 4 * sizeof(uint32_t);
+	probe.result = graph.create_buffer("shaded pixels", result);
+	auto bin = graph.add_pass("Bin Pixels", PASS_COMPUTE, ANCHOR_PRE_OPAQUE);
+	bin.write(probe.list);
+	bin.write(probe.counter);
+	bin.record(record_indirect_probe, &probe);
+	auto shade = graph.add_pass("Shade Bin", PASS_COMPUTE, ANCHOR_LIGHTING);
+	shade.indirect_dispatch(probe.list, probe.counter);
+	shade.write(probe.result);
+	shade.keep();
+	shade.record(record_indirect_probe, &probe);
+	if (!graph.compile(r_error) || !graph.execute(r_error) ||
+			!check(graph.get_reports().is_empty(), "indirect probe produced a validation report", r_error)) {
+		return false;
+	}
+	const Vector<uint8_t> output = rd->buffer_get_data(graph.get_buffer_rid(probe.result));
+	const uint32_t expected[] = { 10, 12, 14, 16 };
+	graph.end_frame();
+	return check(output.size() == sizeof(expected) && memcmp(output.ptr(), expected, sizeof(expected)) == 0,
+			"indirect consumer did not process the GPU-built bin", r_error);
+}
+
+bool device_history_self_test(String &r_error) {
+	HistoryResource world;
+	TextureDesc desc;
+	desc.usage_bits |= RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT;
+	const Vector3i size(4, 4, 1);
+	auto slot = [&](uint32_t frames_back) {
+		return world.get_buffer("world", desc, size, 3, frames_back);
+	};
+	world.begin_world_frame(7);
+	const RID first = slot(0);
+	RD::get_singleton()->texture_clear(first, Color(1, 0, 0, 1), 0, 1, 0, 1);
+	world.begin_world_frame(7);
+	if (!check(slot(0) == first, "second viewport advanced world history", r_error)) {
+		return false;
+	}
+	world.begin_world_frame(8);
+	const RID second = slot(0);
+	const Vector<uint8_t> previous = RD::get_singleton()->texture_get_data(slot(1), 0);
+	if (!check(slot(1) == first && second != first && previous.size() == 64 && previous[0] == 255,
+				"world history lost the previous frame", r_error)) {
+		return false;
+	}
+	world.begin_world_frame(9);
+	if (!check(slot(0) != first && slot(0) != second && slot(2) == first, "world history lost its oldest frame", r_error)) {
+		return false;
+	}
+	world.begin_world_frame(10);
+	if (!check(slot(0) == first, "three-buffer history failed to wrap", r_error)) {
+		return false;
+	}
+	world.recreate();
+	const RID resized = world.get_buffer("world", desc, Vector3i(8, 4, 1), 3, 0);
+	return check(resized != first && RD::get_singleton()->texture_get_format(resized).width == 8,
+			"history resize reused old storage", r_error);
+}
+
+class CounterSimulation : public FrameSimulation {
+public:
+	uint32_t steps = 0;
+
+	bool advance(RID p_input, RID p_output, double p_fixed_delta) override {
+		RenderingDevice *rd = RD::get_singleton();
+		Vector<uint8_t> bytes = rd->buffer_get_data(p_input);
+		if (bytes.size() != 4 || bytes[0] != steps || p_fixed_delta != 0.125) {
+			return false;
+		}
+		bytes.write[0]++;
+		if (rd->buffer_update(p_output, 0, bytes.size(), bytes.ptr()) != OK) {
+			return false;
+		}
+		steps++;
+		return true;
+	}
+};
+
+bool device_simulation_self_test(String &r_error) {
+	RenderingDevice *rd = RD::get_singleton();
+	const uint32_t zero = 0;
+	const RID initial = rd->storage_buffer_create(4, Span(reinterpret_cast<const uint8_t *>(&zero), sizeof(zero)));
+	const RID scratch = rd->storage_buffer_create(4);
+	CounterSimulation simulation;
+	if (!simulation.initialize(0.125, RESOURCE_BUFFER, initial, scratch)) {
+		if (initial.is_valid()) {
+			rd->free_rid(initial);
+		}
+		if (scratch.is_valid()) {
+			rd->free_rid(scratch);
+		}
+		return false;
+	}
+	FrameGraph graph;
+	graph.begin_frame(make_frame(Vector2i(1, 1)));
+	if (!check(simulation.step(0.0625) && simulation.steps == 0, "simulation stepped before its tick", r_error) ||
+			!check(simulation.step(0.25) && simulation.steps == 2, "simulation lost two ticks", r_error) ||
+			!check(simulation.step(0.1875) && simulation.steps == 4, "simulation lost its remainder", r_error) ||
+			!check(simulation.step(0.125) && simulation.steps == 5, "simulation state discontinuity", r_error)) {
+		return false;
+	}
+	const ResourceHandle published = simulation.publish(graph, "simulation");
+	return check(graph.get_resource(published)->external_rid == scratch, "simulation published the wrong state", r_error);
+}
+
+struct SnapshotProbe {
+	ResourceHandle color;
+	RID source;
+	RID snapshot;
+};
+
+bool device_snapshot_self_test(String &r_error) {
+	FrameGraph graph;
+	graph.set_validation_enabled(true);
+	graph.begin_frame(make_frame(Vector2i(8, 8)));
+	TextureDesc desc;
+	desc.mipmaps = 3;
+	desc.usage_bits |= RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT;
+	SnapshotProbe probe;
+	probe.color = graph.create_texture("mipped", desc);
+
+	auto seed = graph.add_pass("Seed", PASS_COPY, ANCHOR_UPDATE);
+	seed.write(probe.color);
+	seed.record([](FrameGraph::PassContext &ctx, void *data) {
+		SnapshotProbe &p = *static_cast<SnapshotProbe *>(data);
+		p.source = ctx.texture(p.color);
+		RD::get_singleton()->texture_clear(p.source, Color(1, 0, 0, 1), 0, 3, 0, 1);
+	}, &probe);
+	auto replace = graph.add_pass("Replace", PASS_COPY, ANCHOR_UPDATE);
+	replace.write(probe.color);
+	replace.keep();
+	replace.record([](FrameGraph::PassContext &ctx, void *data) {
+		SnapshotProbe &p = *static_cast<SnapshotProbe *>(data);
+		RD::get_singleton()->texture_clear(ctx.texture(p.color), Color(0, 1, 0, 1), 0, 3, 0, 1);
+	}, &probe);
+	auto observe = graph.add_pass("Observe", PASS_COPY, ANCHOR_UPDATE);
+	observe.read_snapshot(probe.color);
+	observe.keep();
+	observe.record([](FrameGraph::PassContext &ctx, void *data) {
+		SnapshotProbe &p = *static_cast<SnapshotProbe *>(data);
+		p.snapshot = ctx.texture(p.color);
+	}, &probe);
+	replace.depends_on(observe.get_handle());
+	if (!graph.compile(r_error) || !graph.compile(r_error) || !graph.execute(r_error) ||
+			!check(probe.snapshot.is_valid() && probe.snapshot != probe.source,
+					"snapshot consumer did not receive a copy", r_error) ||
+			!check(graph.get_reports().is_empty(), "snapshot execution raised a validation report", r_error)) {
+		return false;
+	}
+	const Vector<uint8_t> saved = RD::get_singleton()->texture_get_data(probe.snapshot, 0);
+	const Vector<uint8_t> current = RD::get_singleton()->texture_get_data(probe.source, 0);
+	if (!check(saved.size() == (64 + 16 + 4) * 4 && current.size() == saved.size(), "wrong mip chain size", r_error)) {
+		return false;
+	}
+	for (int byte = 0; byte < saved.size(); byte += 4) {
+		if (!check(saved[byte] == 255 && saved[byte + 1] == 0 && current[byte] == 0 && current[byte + 1] == 255,
+					"snapshot lost a mip or captured the later writer", r_error)) {
+			return false;
+		}
+	}
+	graph.end_frame();
+	return true;
+}
+
+void device_anchor(StageAnchor p_anchor, void *p_userdata) {
+	static_cast<DeviceTestLog *>(p_userdata)->anchors.push_back(p_anchor);
+}
+
+} // namespace
+
+bool run_frame_graph_device_self_test(String &r_error) {
+	RenderingDevice *rd = RD::get_singleton();
+	ERR_FAIL_NULL_V_MSG(rd, false, "the device test needs a rendering device.");
+
+	DeviceTestLog log;
+	FrameGraph graph;
+	graph.begin_frame(make_frame(Vector2i(64, 64)));
+
+	BufferDesc buffer_desc;
+	buffer_desc.size = 64;
+	const ResourceHandle first_buffer = graph.create_buffer("first", buffer_desc);
+	const ResourceHandle second_buffer = graph.create_buffer("second", buffer_desc);
+	const ResourceHandle dropped_target = graph.create_texture("dropped", TextureDesc());
+
+	FrameGraph::PassBuilder first = graph.add_pass("First", PASS_COMPUTE, ANCHOR_UPDATE);
+	first.write(first_buffer);
+	first.record(device_first, &log);
+
+	FrameGraph::PassBuilder unsafe = graph.add_pass("Unsafe", PASS_UNSAFE, ANCHOR_OPAQUE);
+	unsafe.read(first_buffer);
+	unsafe.record(device_unsafe, &log);
+
+	// A traced pass needs a raytracing pipeline on the device, so it enters the call
+	// only where the device says it has one.
+	const bool trace_supported = rd->has_feature(RD::SUPPORTS_RAYTRACING_PIPELINE);
+	const ResourceHandle structure = graph.external_acceleration_structure("tlas", RID());
+	if (trace_supported) {
+		FrameGraph::PassBuilder traced = graph.add_pass("Traced", PASS_RAYTRACE, ANCHOR_OPAQUE);
+		traced.trace(structure, 0xFF, RAY_FLAG_OPAQUE);
+		traced.keep();
+		traced.record(device_traced, &log);
+	}
+
+	// Nobody reads what this pass writes, so the compilation drops it and its
+	// callback must never run.
+	FrameGraph::PassBuilder dropped = graph.add_pass("Dropped", PASS_COMPUTE, ANCHOR_LIGHTING);
+	dropped.write(dropped_target);
+	dropped.record(device_dropped, &log);
+
+	FrameGraph::PassBuilder second = graph.add_pass("Second", PASS_COMPUTE, ANCHOR_TRANSPARENT);
+	second.write(second_buffer);
+	second.keep();
+	second.record(device_second, &log);
+
+	graph.set_anchor_hook(device_anchor, &log);
+
+	String error;
+	if (!check(graph.compile(error), "the device call did not compile", r_error)) {
+		return false;
+	}
+	if (!check(graph.execute(error), "the device call did not execute", r_error)) {
+		return false;
+	}
+
+	if (!check(log.calls.size() == 3, "the callbacks did not run once each", r_error) ||
+			!check(log.calls[0] == 1 && log.calls[1] == 2 && log.calls[2] == 3,
+					"the callbacks did not run in the schedule order", r_error)) {
+		return false;
+	}
+	if (!check(!log.dropped_called, "the callback of a removed pass ran", r_error)) {
+		return false;
+	}
+	if (!check(log.lists_ok, "a pass did not get the list of its kind", r_error)) {
+		return false;
+	}
+	if (trace_supported && !check(log.traced_ran,
+									 "the traced pass did not run with a raytracing list", r_error)) {
+		return false;
+	}
+	// The hook runs once per anchor the schedule enters, so the host step of 6.5 has
+	// one place between two anchors.
+	if (!check(log.anchors.size() == 3, "the anchor hook did not run once per anchor", r_error) ||
+			!check(log.anchors[0] == ANCHOR_UPDATE && log.anchors[1] == ANCHOR_OPAQUE &&
+							log.anchors[2] == ANCHOR_TRANSPARENT,
+					"the anchor hook ran at the wrong anchors", r_error)) {
+		return false;
+	}
+	graph.end_frame();
+	return device_snapshot_self_test(r_error) && device_simulation_self_test(r_error) && device_history_self_test(r_error) && device_indirect_self_test(r_error);
+}
+
 bool run_frame_graph_compile_self_test(String &r_error) {
 	if (!cull_self_test(r_error)) {
 		return false;
@@ -1358,7 +1806,7 @@ bool run_frame_graph_compile_self_test(String &r_error) {
 	if (!pool_resize_self_test(r_error)) {
 		return false;
 	}
-	if (!pool_resize_pair_self_test(r_error)) {
+	if (!pool_resize_pair_self_test(r_error) || !mixed_size_pool_self_test(r_error)) {
 		return false;
 	}
 	if (!settings_self_test(r_error)) {

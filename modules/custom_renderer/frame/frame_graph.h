@@ -109,6 +109,7 @@ public:
 	// zero is the frame the call writes, one the frame before it.
 	struct PassAccess {
 		ResourceHandle resource;
+		ResourceHandle snapshot_source;
 		bool optional = false;
 		bool history = false;
 		uint32_t frames_back = 0;
@@ -125,15 +126,18 @@ public:
 		StageAnchor anchor = ANCHOR_UPDATE;
 		FrameSize frame;
 
-		// The list the pass records into. A raster pass gets a draw list, a compute or
-		// copy pass a compute list, and an unsafe pass gets none because it opens its
-		// own, which is what the engine post process needs.
+		// The list the pass records into. A raster pass gets a draw list, a compute
+		// pass a compute list, a raytrace pass a raytracing list, and an unsafe pass
+		// or a copy pass none: the engine post process opens its own, and a copy is
+		// forbidden inside a list of any kind.
 		RD::DrawListID draw_list = 0;
 		RD::ComputeListID compute_list = 0;
+		RD::RaytracingListID raytracing_list = 0;
 
 		// These hand out only what this pass declared. A pass that reaches for a
 		// resource it did not name gets nothing, and the validation mode reports it:
 		// that is the record-time half of the undeclared-access check.
+		ResourceHandle snapshot_handle(ResourceHandle p_source) const;
 		RID texture(ResourceHandle p_handle);
 		RID history(ResourceHandle p_handle, uint32_t p_frames_back);
 		RID buffer(ResourceHandle p_handle);
@@ -242,6 +246,12 @@ public:
 	// Starts a call. The records of the previous call are dropped and the sizes a
 	// feature may derive from are fixed for the call.
 	void begin_frame(const FrameSize &p_size);
+	// The number the dump knows this call by. The adapter sets it to the frame the
+	// engine is drawing, because CUSTOM_RENDERER_GRAPH_DUMP_FRAMES selects frames by
+	// number; until it does, the count of calls of the process stands in.
+	void set_frame_number(uint64_t p_frame_number) { frame_number = p_frame_number; }
+	// The number this call is dumped under.
+	uint64_t get_frame_number() const { return frame_number != 0 ? frame_number : stand_in_number; }
 	// Rotates the history buffers and releases the transients of the call.
 	void end_frame();
 	// Drops every record without rotating a history, for a call that failed. The
@@ -282,6 +292,8 @@ public:
 	struct RemovedPass {
 		PassHandle pass;
 		String reason;
+		String skipped_name;
+		StageAnchor skipped_anchor = ANCHOR_COUNT;
 	};
 
 	// Something the validation saw. A report never changes the order.
@@ -304,6 +316,12 @@ public:
 			PASS_WITHOUT_RECORD,
 			// A traced pass that names no structure, so it has nothing to trace.
 			TRACE_WITHOUT_STRUCTURE,
+			// A history read at record time that names another frame than the one the
+			// pass declared, so the order the graph built does not hold for it.
+			HISTORY_FRAME_MISMATCH,
+			// A snapshot of a resource that cannot be copied from, so the copy the
+			// compilation inserted would fail on the device.
+			SNAPSHOT_SOURCE_NOT_COPYABLE,
 		};
 
 		Kind kind = READ_WITHOUT_WRITER;
@@ -412,6 +430,14 @@ private:
 	void *anchor_hook_userdata = nullptr;
 	// When the call was opened, so the statistics can report the cost of declaring it.
 	uint64_t declare_started_usec = 0;
+	// The number of the call when the adapter names no frame: one counter for the
+	// process, because two graphs of one frame would otherwise both be call one.
+	uint64_t stand_in_number = 0;
+	uint64_t frame_number = 0;
+
+	// Gives a resource the name a capture shows, so a dump and a RenderDoc capture
+	// of the same frame can be read side by side. Only when the dump is asked for.
+	void _name_resource(const String &p_name, RID p_rid) const;
 
 
 	// A pooled resource: one description, one RID that is created on demand, and
@@ -442,6 +468,7 @@ private:
 		uint32_t generation = 0;
 		uint32_t last_use = 0;
 		bool in_use = false;
+		bool assigned_this_compile = false;
 
 		bool matches_static(const ResourceRecord &p_record) const;
 	};
@@ -523,5 +550,14 @@ bool run_frame_graph_dump_self_test(String &r_error);
 // producer, a producer nobody consumes is removed, and a consumer without a counter
 // is reported. Also started by CUSTOM_RENDERER_GRAPH_SELFTEST=1.
 bool run_frame_graph_work_list_self_test(String &r_error);
+
+// Whether CUSTOM_RENDERER_GRAPH_DUMP asked for a dump. The graph names its resources
+// for a capture only when it did.
+bool frame_graph_dump_enabled();
+
+// Runs the executor on a real device: the callbacks in schedule order, the list each
+// kind of pass gets, the anchor hook, and no callback for a removed pass. It needs a
+// device, so it is started from a frame through CUSTOM_RENDERER_GRAPH_DEVICE_TEST=1.
+bool run_frame_graph_device_self_test(String &r_error);
 
 #endif // FRAME_GRAPH_H

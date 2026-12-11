@@ -85,6 +85,7 @@ class CustomSceneRenderer : public RendererSceneRenderRD {
 	bool shadow_reset_test_done = false;
 	bool shadow_recreate_test_done = false;
 	bool indirect_count_test_done = false;
+	bool graph_device_test_done = false;
 
 
 	void _report_unsupported_once(const StringName &p_reason, const String &p_detail = String());

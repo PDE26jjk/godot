@@ -31,6 +31,7 @@
 #include "core/custom_scene_renderer.h"
 
 #include "frame/clustered_shading_strategy.h"
+#include "frame/frame_graph.h"
 #include "core/custom_geometry_instance.h"
 #include "frame/custom_renderer_profiling.h"
 #include "shadow/custom_shadow_renderer.h"
@@ -49,7 +50,7 @@ using namespace RendererSceneRenderImplementation;
 
 namespace {
 
-const StringName RB_SCOPE_CUSTOM_SCENE = SNAME("custom_scene");
+#define RB_SCOPE_CUSTOM_SCENE SNAME("custom_scene")
 
 class NoopShadingStrategy : public CustomShadingStrategy {
 public:
@@ -574,6 +575,24 @@ void CustomSceneRenderer::_render_scene(RenderDataRD *p_render_data, const Color
 	if (!_check_backend()) {
 		return;
 	}
+	// The executor needs a device, so this test cannot run at module startup with the
+	// rest of the graph self-tests. It records with no raster pass and no target, so
+	// the frame it runs inside is unaffected.
+	if (!graph_device_test_done &&
+			OS::get_singleton()->get_environment(
+					"CUSTOM_RENDERER_GRAPH_DEVICE_TEST") == "1") {
+		graph_device_test_done = true;
+		String error;
+		if (run_frame_graph_device_self_test(error)) {
+			print_line("[FrameGraph] device self-test passed");
+		} else {
+#ifdef DEV_ENABLED
+			CRASH_NOW_MSG(vformat("[FrameGraph] device self-test failed: %s", error));
+#else
+			ERR_PRINT(vformat("[FrameGraph] device self-test failed: %s", error));
+#endif
+		}
+	}
 	if (!shading_strategy) {
 		_report_unsupported_once(SNAME("shading_strategy"));
 		return;
@@ -719,6 +738,7 @@ void CustomSceneRenderer::_render_scene(RenderDataRD *p_render_data, const Color
 	_render_buffers_post_process_and_tonemap(p_render_data, use_msaa);
 	CUSTOM_RENDERER_PROFILE_STAGE("Composite + Tonemap");
 	CUSTOM_RENDERER_PROFILE_STAGE("Scene Complete");
+	rb_data->get_viewport_history().rotate();
 }
 
 void CustomSceneRenderer::_render_material(const Transform3D &p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, const PagedArray<RenderGeometryInstance *> &p_instances, RID p_framebuffer, const Rect2i &p_region, float p_exposure_normalization) {
