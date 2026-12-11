@@ -29,10 +29,41 @@
 /**************************************************************************/
 
 
-// Filled by task 6.1 of the frame architecture change.
-// See docs/frame_architecture_execution.md for the agreement it follows.
+#include "frame/clustered_shading_strategy.h"
 
-namespace {
-// Keeps the module archive free of LNK4221 while this file is empty.
-constexpr int kUnimplementedTranslationUnit = 0;
-} // namespace
+#include "core/os/os.h"
+#include "servers/rendering/renderer_rd/storage_rd/render_scene_buffers_rd.h"
+
+bool ClusteredShadingStrategy::prepare(Frame &p_frame) {
+	if (!_prepare_scene(p_frame.render_data, p_frame.framebuffer)) {
+		return false;
+	}
+	p_frame.begin(gpu_storage->get_current_slot());
+	render_features.build(p_frame.context);
+
+	// Individual features replace this pass as their rendering work is migrated.
+	const Ref<RenderSceneBuffersRD> &buffers = p_frame.render_data->render_buffers;
+	const bool use_msaa = buffers->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED;
+	const RID color = use_msaa ? buffers->get_color_msaa() : buffers->get_internal_texture();
+	const ResourceHandle target = p_frame.graph.external_texture("Scene Color", color);
+	p_frame.graph.export_resource(target);
+	auto pass = p_frame.graph.add_pass("Clustered Scene", PASS_UNSAFE, ANCHOR_OPAQUE);
+	pass.write(target);
+	pass.record([](FrameGraph::PassContext &, void *p_data) {
+		Frame &frame = *static_cast<Frame *>(p_data);
+		auto *strategy = static_cast<ClusteredShadingStrategy *>(frame.strategy);
+		strategy->_record_scene(frame.render_data, frame.framebuffer, frame.clear_color);
+	}, &p_frame);
+	String error;
+	ERR_FAIL_COND_V_MSG(!p_frame.graph.compile(error), false, error);
+	if (OS::get_singleton()->get_environment("CUSTOM_RENDERER_SCENE_CONTEXT_LOG") == "1") {
+		print_line(p_frame.context.describe());
+	}
+	return true;
+}
+
+bool ClusteredShadingStrategy::render(Frame &p_frame) {
+	String error;
+	ERR_FAIL_COND_V_MSG(!p_frame.graph.execute(error), false, error);
+	return true;
+}

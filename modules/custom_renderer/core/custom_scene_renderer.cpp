@@ -57,12 +57,26 @@ namespace {
 class NoopShadingStrategy : public CustomShadingStrategy {
 public:
 	virtual String get_name() const override { return "noop"; }
-	virtual bool prepare(RenderDataRD *p_render_data, RID p_framebuffer) override { return true; }
-	virtual void render(RenderDataRD *p_render_data, RID p_framebuffer, const Color &p_clear_color) override {
-		Vector<Color> clear_colors;
-		clear_colors.push_back(p_clear_color);
-		const RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(p_framebuffer, RD::DRAW_CLEAR_ALL, clear_colors, 0.0f, 0);
-		RD::get_singleton()->draw_list_end();
+	virtual bool prepare(Frame &p_frame) override {
+		p_frame.begin(0);
+		p_frame.context.apply_frame_wide_inputs();
+		const Ref<RenderSceneBuffersRD> &buffers = p_frame.render_data->render_buffers;
+		const bool use_msaa = buffers->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED;
+		const auto color = p_frame.graph.external_texture("Scene Color",
+				use_msaa ? buffers->get_color_msaa() : buffers->get_internal_texture());
+		p_frame.graph.export_resource(color);
+		auto clear = p_frame.graph.add_pass("Clear Scene", PASS_RASTER, ANCHOR_OPAQUE);
+		clear.write(color);
+		clear.render_target(p_frame.framebuffer, RD::DRAW_CLEAR_ALL, { p_frame.clear_color });
+		clear.record([](FrameGraph::PassContext &, void *) {}, nullptr);
+		String error;
+		ERR_FAIL_COND_V_MSG(!p_frame.graph.compile(error), false, error);
+		return true;
+	}
+	virtual bool render(Frame &p_frame) override {
+		String error;
+		ERR_FAIL_COND_V_MSG(!p_frame.graph.execute(error), false, error);
+		return true;
 	}
 	virtual void release() override {}
 };
@@ -660,21 +674,14 @@ void CustomSceneRenderer::_render_scene(RenderDataRD *p_render_data, const Color
 	p_render_data->directional_light_count =
 			compatibility_directional_light_count;
 
-	if (!shading_strategy->prepare(p_render_data, framebuffer)) {
+	CustomShadingStrategy::Frame frame{
+		shading_strategy, p_render_data, framebuffer, clear_color,
+		rb_data->get_viewport_history(), rb_data->get_frame_history(), rb_data->get_graph(),
+		Engine::get_singleton()->get_frames_drawn(), double(OS::get_singleton()->get_ticks_usec()) * 1e-6, {}
+	};
+	if (!shading_strategy->prepare(frame)) {
 		_report_unsupported_once(SNAME("strategy_prepare"));
 		return;
-	}
-
-	// The storage rotates per prepared call, which can happen several times in an
-	// engine frame. Use its selected slot and keep the engine frame as a separate ID.
-	SceneContext scene_context;
-	const double now = double(OS::get_singleton()->get_ticks_usec()) * 1e-6;
-	scene_context.begin(p_render_data, shading_strategy->get_prepared_frame_slot(),
-			&rb_data->get_viewport_history(), &rb_data->get_frame_history(), now,
-			Engine::get_singleton()->get_frames_drawn(), rb_data->get_graph());
-	scene_context.apply_frame_wide_inputs();
-	if (OS::get_singleton()->get_environment("CUSTOM_RENDERER_SCENE_CONTEXT_LOG") == "1") {
-		print_line(scene_context.describe());
 	}
 
 	CUSTOM_RENDERER_PROFILE_STAGE("Shadow Render");
@@ -729,7 +736,9 @@ void CustomSceneRenderer::_render_scene(RenderDataRD *p_render_data, const Color
 	}
 
 	CUSTOM_RENDERER_PROFILE_STAGE("Record Scene Passes");
-	shading_strategy->render(p_render_data, framebuffer, clear_color);
+	if (!shading_strategy->render(frame)) {
+		return;
+	}
 	const bool use_msaa = p_render_data->render_buffers->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED;
 	if (use_msaa) {
 		CUSTOM_RENDERER_PROFILE_STAGE("MSAA Resolve");
@@ -753,7 +762,7 @@ void CustomSceneRenderer::_render_scene(RenderDataRD *p_render_data, const Color
 	_render_buffers_post_process_and_tonemap(p_render_data, use_msaa);
 	CUSTOM_RENDERER_PROFILE_STAGE("Composite + Tonemap");
 	CUSTOM_RENDERER_PROFILE_STAGE("Scene Complete");
-	scene_context.complete();
+	frame.context.complete();
 }
 
 void CustomSceneRenderer::_render_material(const Transform3D &p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, const PagedArray<RenderGeometryInstance *> &p_instances, RID p_framebuffer, const Rect2i &p_region, float p_exposure_normalization) {

@@ -824,7 +824,7 @@ void ClusteredShadingStrategy::_collect_deferred_shadow_views(
 	}
 }
 
-bool ClusteredShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_framebuffer) {
+bool ClusteredShadingStrategy::_prepare_scene(RenderDataRD *p_render_data, RID p_framebuffer) {
 	CUSTOM_RENDERER_PROFILE_STAGE("Initialize Shading Strategy");
 	RendererStatistics::get_singleton().begin_frame();
 	material_resolution_check_serial++;
@@ -2396,7 +2396,7 @@ bool ClusteredShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 	return true;
 }
 
-void ClusteredShadingStrategy::render(RenderDataRD *p_render_data, RID p_framebuffer, const Color &p_clear_color) {
+void ClusteredShadingStrategy::_record_scene(RenderDataRD *p_render_data, RID p_framebuffer, const Color &p_clear_color) {
 	ERR_FAIL_NULL(p_render_data);
 	ERR_FAIL_COND(p_framebuffer.is_null());
 	RenderingDevice *rd = RD::get_singleton();

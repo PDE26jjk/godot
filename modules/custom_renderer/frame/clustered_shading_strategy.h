@@ -54,6 +54,8 @@ class ClusteredShadingStrategy : public CustomShadingStrategy {
 
 	ForwardSceneMaterialPass *forward_material_compatibility_pass = nullptr;
 	RenderFeatureRegistry render_features;
+	bool _prepare_scene(RenderDataRD *p_render_data, RID p_framebuffer);
+	void _record_scene(RenderDataRD *p_render_data, RID p_framebuffer, const Color &p_clear_color);
 	LocalVector<ForwardSceneMaterialPass::DrawItem> forward_material_items;
 
 	enum ShaderMode {
@@ -504,9 +506,8 @@ public:
 	virtual ~ClusteredShadingStrategy() override;
 
 	virtual String get_name() const override { return "clustered"; }
-	virtual bool prepare(RenderDataRD *p_render_data, RID p_framebuffer) override;
-	virtual uint32_t get_prepared_frame_slot() const override { return gpu_storage->get_current_slot(); }
-	virtual void render(RenderDataRD *p_render_data, RID p_framebuffer, const Color &p_clear_color) override;
+	virtual bool prepare(Frame &p_frame) override;
+	virtual bool render(Frame &p_frame) override;
 	virtual void release() override;
 	virtual void set_forward_material_compatibility_pass(
 			ForwardSceneMaterialPass *p_pass) override {

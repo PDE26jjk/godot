@@ -31,6 +31,7 @@
 #ifndef CUSTOM_SHADING_STRATEGY_H
 #define CUSTOM_SHADING_STRATEGY_H
 
+#include "frame/scene_context.h"
 #include "servers/rendering/renderer_rd/storage_rd/render_data_rd.h"
 
 class CustomGeometryInstance;
@@ -39,13 +40,29 @@ class ForwardSceneMaterialPass;
 
 class CustomShadingStrategy {
 public:
+	struct Frame {
+		CustomShadingStrategy *strategy;
+		RenderDataRD *render_data;
+		RID framebuffer;
+		Color clear_color;
+		HistoryResource &texture_history;
+		ViewportFrameHistory &camera_history;
+		FrameGraph &graph;
+		uint64_t frame_number;
+		double time;
+		SceneContext context;
+
+		void begin(uint32_t p_storage_slot) {
+			context.begin(render_data, p_storage_slot, &texture_history, &camera_history,
+					time, frame_number, graph);
+		}
+	};
+
 	virtual ~CustomShadingStrategy() {}
 
 	virtual String get_name() const = 0;
-	virtual bool prepare(RenderDataRD *p_render_data, RID p_framebuffer) = 0;
-	// The storage slot selected by the last successful prepare().
-	virtual uint32_t get_prepared_frame_slot() const { return 0; }
-	virtual void render(RenderDataRD *p_render_data, RID p_framebuffer, const Color &p_clear_color) = 0;
+	virtual bool prepare(Frame &p_frame) = 0;
+	virtual bool render(Frame &p_frame) = 0;
 	virtual void release() = 0;
 	virtual void set_forward_material_compatibility_pass(
 			ForwardSceneMaterialPass *p_pass) {
