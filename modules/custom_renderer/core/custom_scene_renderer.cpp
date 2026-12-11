@@ -41,7 +41,6 @@
 
 #include "core/config/engine.h"
 #include "core/os/os.h"
-#include "gpu/gpu_batching_abi.h"
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
 #include "servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.h"
 #include "servers/rendering/renderer_rd/forward_clustered/scene_shader_forward_clustered.h"
@@ -605,24 +604,6 @@ void CustomSceneRenderer::_render_scene(RenderDataRD *p_render_data, const Color
 	Ref<RenderBufferDataCustom> rb_data = p_render_data->render_buffers->get_custom_data(RB_SCOPE_CUSTOM_SCENE);
 	ERR_FAIL_COND(rb_data.is_null());
 
-	// One context and one graph for this call. The context lives on the stack, so its
-	// destructor closes the graph on every return path below and a call can never
-	// leave a frame open.
-	const uint32_t frame_slot = uint32_t(Engine::get_singleton()->get_frames_drawn() %
-			GPUBatching::Budgets::FRAMES_IN_FLIGHT);
-	SceneContext scene_context;
-	const double now = double(OS::get_singleton()->get_ticks_usec()) * 1e-6;
-	scene_context.begin(p_render_data, frame_slot, &rb_data->get_viewport_history(),
-			&rb_data->get_previous_frame(), now,
-			Engine::get_singleton()->get_frames_drawn(), rb_data->get_graph());
-	// Nothing sets a frame-wide input yet: the features that do arrive with 5.1. The
-	// call is here so that the point where they are applied is already fixed, before
-	// any pass of the call exists.
-	scene_context.apply_frame_wide_inputs();
-	if (OS::get_singleton()->get_environment("CUSTOM_RENDERER_SCENE_CONTEXT_LOG") == "1") {
-		print_line(scene_context.describe());
-	}
-
 	const RID framebuffer = rb_data->get_color_only_fb();
 	ERR_FAIL_COND(framebuffer.is_null());
 	Color clear_color = p_default_color;
@@ -681,6 +662,18 @@ void CustomSceneRenderer::_render_scene(RenderDataRD *p_render_data, const Color
 	if (!shading_strategy->prepare(p_render_data, framebuffer)) {
 		_report_unsupported_once(SNAME("strategy_prepare"));
 		return;
+	}
+
+	// The storage rotates per prepared call, which can happen several times in an
+	// engine frame. Use its selected slot and keep the engine frame as a separate ID.
+	SceneContext scene_context;
+	const double now = double(OS::get_singleton()->get_ticks_usec()) * 1e-6;
+	scene_context.begin(p_render_data, shading_strategy->get_prepared_frame_slot(),
+			&rb_data->get_viewport_history(), &rb_data->get_previous_frame(), now,
+			Engine::get_singleton()->get_frames_drawn(), rb_data->get_graph());
+	scene_context.apply_frame_wide_inputs();
+	if (OS::get_singleton()->get_environment("CUSTOM_RENDERER_SCENE_CONTEXT_LOG") == "1") {
+		print_line(scene_context.describe());
 	}
 
 	CUSTOM_RENDERER_PROFILE_STAGE("Shadow Render");

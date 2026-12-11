@@ -43,6 +43,8 @@ public:
 
 	virtual String get_name() const = 0;
 	virtual bool prepare(RenderDataRD *p_render_data, RID p_framebuffer) = 0;
+	// The storage slot selected by the last successful prepare().
+	virtual uint32_t get_prepared_frame_slot() const { return 0; }
 	virtual void render(RenderDataRD *p_render_data, RID p_framebuffer, const Color &p_clear_color) = 0;
 	virtual void release() = 0;
 	virtual void set_forward_material_compatibility_pass(

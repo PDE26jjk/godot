@@ -503,6 +503,7 @@ public:
 
 	virtual String get_name() const override { return "clustered"; }
 	virtual bool prepare(RenderDataRD *p_render_data, RID p_framebuffer) override;
+	virtual uint32_t get_prepared_frame_slot() const override { return gpu_storage->get_current_slot(); }
 	virtual void render(RenderDataRD *p_render_data, RID p_framebuffer, const Color &p_clear_color) override;
 	virtual void release() override;
 	virtual void set_forward_material_compatibility_pass(
