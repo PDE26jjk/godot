@@ -35,6 +35,7 @@
 #include "core/math/projection.h"
 #include "core/math/transform_3d.h"
 #include "frame/frame_graph.h"
+#include "frame/shading_bindings.h"
 
 class HistoryResource;
 class RenderDataRD;
@@ -163,6 +164,7 @@ public:
 
 	// The frame before this one, which is invalid for the first call of a viewport.
 	const PreviousFrameState &get_previous_frame() const { return previous; }
+	ShadingBindings::Frame &get_shading_bindings() { return shading_bindings; }
 	double get_time() const { return time; }
 
 	const Vector2i &get_internal_size() const { return frame_size.internal_size; }
@@ -220,6 +222,7 @@ private:
 	Projection camera_projection;
 	ViewportFrameHistory *frame_history = nullptr;
 	PreviousFrameState previous;
+	ShadingBindings::Frame shading_bindings;
 	FrameWideInputs inputs;
 	Projection jittered_projection;
 	double time = 0.0;

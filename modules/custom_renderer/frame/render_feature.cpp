@@ -92,16 +92,36 @@ bool RenderFeatureRegistry::initialize(String &r_error) {
 			return false;
 		}
 	}
+	bindings.entries.clear();
+	bindings.declaration_error = String();
+	for (RenderFeature *feature : ordered) {
+		bindings.declaring_feature = feature->get_name();
+		feature->declare_bindings(bindings);
+		if (!bindings.declaration_error.is_empty()) {
+			r_error = bindings.declaration_error;
+			bindings.declaring_feature = StringName();
+			ordered.clear();
+			return false;
+		}
+	}
+	bindings.declaring_feature = StringName();
 	initialized = true;
 	return true;
 }
 
-void RenderFeatureRegistry::build(SceneContext &p_scene) const {
+void RenderFeatureRegistry::build(SceneContext &p_scene) {
 	ERR_FAIL_COND(!initialized || !p_scene.has_graph());
 	for (RenderFeature *feature : ordered) {
 		feature->update_scene(p_scene);
 	}
 	p_scene.apply_frame_wide_inputs();
+	auto &frame_bindings = p_scene.get_shading_bindings();
+	frame_bindings._begin(bindings, p_scene.get_graph());
+	for (RenderFeature *feature : ordered) {
+		frame_bindings.publisher = feature->get_name();
+		feature->publish_bindings(p_scene);
+	}
+	frame_bindings.publisher = StringName();
 	for (RenderFeature *feature : ordered) {
 		feature->add_passes(p_scene.get_graph(), p_scene);
 	}

@@ -1940,7 +1940,9 @@ bool run_frame_graph_device_self_test(String &r_error) {
 		return false;
 	}
 	graph.end_frame();
-	return device_snapshot_self_test(r_error) && device_simulation_self_test(r_error) && device_history_self_test(r_error) && device_indirect_self_test(r_error);
+	return device_snapshot_self_test(r_error) && device_simulation_self_test(r_error) &&
+			device_history_self_test(r_error) && device_indirect_self_test(r_error) &&
+			ShadingBindings::run_device_self_test(r_error);
 }
 
 bool run_frame_graph_compile_self_test(String &r_error) {

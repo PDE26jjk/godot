@@ -181,6 +181,7 @@ void SceneContext::end() {
 	if (graph) {
 		graph->end_frame();
 	}
+	shading_bindings.clear();
 	open = false;
 }
 

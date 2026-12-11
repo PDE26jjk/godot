@@ -159,6 +159,7 @@ public:
 		uint32_t insertion_index = 0;
 		Vector<PassAccess> reads;
 		Vector<PassAccess> writes;
+		Vector<StringName> missing_optional_bindings;
 		Vector<PassHandle> dependencies;
 		PassRecordFunction record = nullptr;
 		void *record_userdata = nullptr;
@@ -214,6 +215,7 @@ public:
 
 		void read(ResourceHandle p_resource);
 		void read_optional(ResourceHandle p_resource);
+		void read_optional(const StringName &p_binding, ResourceHandle p_resource);
 		// Reads the value this resource has at this point of the frame, even if a
 		// later pass overwrites it. The compilation inserts the copy; when no later
 		// pass writes the resource, the read is an ordinary one.
@@ -340,6 +342,7 @@ public:
 			// A snapshot of a resource that cannot be copied from, so the copy the
 			// compilation inserted would fail on the device.
 			SNAPSHOT_SOURCE_NOT_COPYABLE,
+			OPTIONAL_WITHOUT_DEFAULT,
 		};
 
 		Kind kind = READ_WITHOUT_WRITER;

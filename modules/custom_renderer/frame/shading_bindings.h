@@ -32,7 +32,63 @@
 #ifndef SHADING_BINDINGS_H
 #define SHADING_BINDINGS_H
 
-// Filled by task 5.2 of the frame architecture change. The
-// interface it declares is agreed in docs/frame_architecture_execution.md.
+#include "frame/frame_graph.h"
+
+class RenderFeatureRegistry;
+
+// Binding declarations are shared by every view. The resources a view publishes
+// live in its own Frame and use handles from its own graph.
+class ShadingBindings {
+public:
+	enum Fallback {
+		NO_FALLBACK,
+		BLACK_TEXTURE,
+		WHITE_TEXTURE,
+		EMPTY_STORAGE_BUFFER,
+		FALLBACK_COUNT,
+	};
+
+	class Frame {
+		friend class RenderFeatureRegistry;
+
+		ShadingBindings *bindings = nullptr;
+		FrameGraph *graph = nullptr;
+		StringName publisher;
+		HashMap<StringName, ResourceHandle> published;
+		ResourceHandle defaults[FALLBACK_COUNT];
+
+		void _begin(ShadingBindings &p_bindings, FrameGraph &p_graph);
+
+	public:
+		void clear();
+		bool publish(const StringName &p_name, ResourceHandle p_resource);
+		ResourceHandle read_optional(FrameGraph::PassBuilder &p_pass, const StringName &p_name);
+	};
+
+	~ShadingBindings();
+
+	// These declarations are collected from enabled features at startup.
+	void declare_optional(const StringName &p_name, Fallback p_fallback);
+	void offer(const StringName &p_name, ResourceKind p_kind);
+	void release();
+
+	static bool run_device_self_test(String &r_error);
+
+private:
+	friend class RenderFeatureRegistry;
+
+	struct Binding {
+		ResourceKind kind = RESOURCE_TEXTURE;
+		Fallback fallback = NO_FALLBACK;
+		StringName producer;
+	};
+
+	HashMap<StringName, Binding> entries;
+	StringName declaring_feature;
+	String declaration_error;
+	RID fallback_rids[FALLBACK_COUNT];
+
+	RID _get_fallback(Fallback p_fallback);
+};
 
 #endif // SHADING_BINDINGS_H

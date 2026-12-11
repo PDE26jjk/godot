@@ -63,6 +63,12 @@ bool FrameGraph::_validate_static() {
 	// draw or dispatch, so this is reported before the per-resource scan.
 	for (uint32_t order = 0; order < pass_order.size(); order++) {
 		const PassRecord &pass = passes[pass_order[order].index];
+		for (const StringName &binding : pass.missing_optional_bindings) {
+			_report(ValidationReport::OPTIONAL_WITHOUT_DEFAULT, pass_order[order],
+					ResourceHandle(), PassHandle(),
+					vformat("%s reads optional shading binding '%s' with no producer or usable default.",
+							pass.name, binding));
+		}
 		if (pass.indirect_without_counter) {
 			_report(ValidationReport::INDIRECT_WITHOUT_COUNTER, pass_order[order],
 					ResourceHandle(), PassHandle(),

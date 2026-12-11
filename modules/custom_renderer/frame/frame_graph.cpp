@@ -372,6 +372,17 @@ void FrameGraph::PassBuilder::read_optional(ResourceHandle p_resource) {
 	record->reads.push_back(access);
 }
 
+void FrameGraph::PassBuilder::read_optional(const StringName &p_binding, ResourceHandle p_resource) {
+	if (p_resource.is_valid()) {
+		read_optional(p_resource);
+		return;
+	}
+	ERR_FAIL_NULL(graph);
+	PassRecord *record = graph->_get_pass(get_handle(), "read_optional");
+	ERR_FAIL_NULL(record);
+	record->missing_optional_bindings.push_back(p_binding);
+}
+
 void FrameGraph::PassBuilder::read_snapshot(ResourceHandle p_resource) {
 	ERR_FAIL_COND_MSG(!graph, "read_snapshot: the builder is not attached to a graph.");
 	PassRecord *record = graph->_get_pass(get_handle(), "read_snapshot");
