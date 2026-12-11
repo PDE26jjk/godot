@@ -1848,15 +1848,7 @@ bool ClusteredShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 		}
 	}
 	if (material_resolution_frame % 120 == 0) {
-		Vector<RID> expired_materials;
-		for (const KeyValue<RID, MaterialResolution> &entry : material_resolutions) {
-			if (material_resolution_frame - entry.value.last_used_frame > 120) {
-				expired_materials.push_back(entry.key);
-			}
-		}
-		for (const RID &material : expired_materials) {
-			material_resolutions.erase(material);
-		}
+		material_page_pool->prune_resolutions(material_resolution_frame, 120);
 	}
 	const RID batch_uniform_set = _get_batch_uniform_set(frame_slot);
 
@@ -3221,9 +3213,9 @@ void ClusteredShadingStrategy::release() {
 
 	draw_items.clear();
 	batch_groups.clear();
-	// The surface cache lives in the geometry pool and is cleared when the pool is
-	// released, which happens above.
-	material_resolutions.clear();
+	// The surface cache lives in the geometry pool and the material resolutions in
+	// the page pool; both are cleared when that pool is released, which happens
+	// above.
 	deferred_active = false;
 	initialized = false;
 }

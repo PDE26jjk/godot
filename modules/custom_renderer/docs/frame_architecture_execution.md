@@ -858,9 +858,6 @@ module builds with no warning.
 
 What remains of 3.1, and why it is not in this pass:
 
-- `material_resolutions` (the material to page placement map) belongs to the page
-  pool the same way the surface cache belonged to the geometry pool. It is the
-  next move.
 - The `scene_*` bookkeeping — materials, entries, counters, the working set — is
   the scene store's. Moving it touches every site of the scene path, so it goes
   with the surface routing feature of 6.2, which is where that code leaves the
@@ -868,6 +865,22 @@ What remains of 3.1, and why it is not in this pass:
 - The descriptor sets, the shaders and the deferred targets are shading state, not
   owner state: 5.3 gives each feature its own set, and the strategy keeps them
   until then. The features receive the owners through their constructors in 5.1.
+
+`material_resolutions` followed the surface cache: it is
+`BatchingMaterialPagePool::Resolution`, reached through `find_resolution()`,
+`store_resolution()`, `remove_resolution()`, `prune_resolutions()` and
+`clear_resolutions()`. Every placement in an entry is a page allocation, so the
+pages and the map are released together. `_resolve_material()` still returns a
+reference into the map, which is what it did before; what changed is who owns the
+storage. The three fixtures keep their hashes after this move as well.
+
+One thing outside the module came out of the same pass: the editor could not
+resolve a single include of the module, because the generated `godot.vcxproj` is a
+Makefile project whose props carries no include path at all. `Directory.Build.props`
+at the repository root now states the two roots the build really uses — the tree
+and `modules/custom_renderer` — and MSBuild imports it before the project, so a
+`vsproj` regeneration keeps it. It feeds IntelliSense only; the build still runs
+the batch file.
 
 ### 7.15 Tasks 2.5, 2.6 and 2.8 at runtime, and task 3.2
 

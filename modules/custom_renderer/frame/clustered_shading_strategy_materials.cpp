@@ -778,33 +778,34 @@ bool ClusteredShadingStrategy::_register_scene_instance(
 }
 
 const ClusteredShadingStrategy::MaterialResolution &ClusteredShadingStrategy::_resolve_material(RID p_material) {
-	HashMap<RID, MaterialResolution>::Iterator existing = material_resolutions.find(p_material);
-	if (existing != material_resolutions.end()) {
-		existing->value.last_used_frame = material_resolution_frame;
-		if (existing->value.last_resolved_frame ==
+	BatchingMaterialPagePool::Resolution *existing = material_page_pool->find_resolution(p_material);
+	if (existing != nullptr) {
+		existing->last_used_frame = material_resolution_frame;
+		if (existing->last_resolved_frame ==
 				material_resolution_frame) {
-			return existing->value;
+			return *existing;
 		}
 	}
 	const uint64_t material_revision =
 			RendererRD::MaterialStorage::get_singleton()->material_get_version(p_material);
-	if (existing != material_resolutions.end()) {
-		if (existing->value.material_revision == material_revision) {
-			if (existing->value.revision_check_serial ==
+	if (existing != nullptr) {
+		if (existing->material_revision == material_revision) {
+			if (existing->revision_check_serial ==
 					material_resolution_check_serial) {
-				existing->value.last_resolved_frame =
+				existing->last_resolved_frame =
 						material_resolution_frame;
-				return existing->value;
+				return *existing;
 			}
-			if (!_material_textures_changed(p_material, existing->value)) {
-				existing->value.revision_check_serial =
+			if (!_material_textures_changed(p_material, *existing)) {
+				existing->revision_check_serial =
 						material_resolution_check_serial;
-				existing->value.last_resolved_frame =
+				existing->last_resolved_frame =
 						material_resolution_frame;
-				return existing->value;
+				return *existing;
 			}
 		}
-		material_resolutions.remove(existing);
+		material_page_pool->remove_resolution(p_material);
+		existing = nullptr;
 	}
 
 	MaterialResolution resolution;
@@ -1141,5 +1142,5 @@ const ClusteredShadingStrategy::MaterialResolution &ClusteredShadingStrategy::_r
 				resolution.emission,
 				resolution.specular));
 	}
-	return material_resolutions.insert(p_material, resolution)->value;
+	return material_page_pool->store_resolution(p_material, resolution);
 }

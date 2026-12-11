@@ -448,6 +448,35 @@ Dictionary BatchingMaterialPagePool::get_diagnostics() const {
 	return result;
 }
 
+BatchingMaterialPagePool::Resolution *BatchingMaterialPagePool::find_resolution(RID p_material) {
+	return resolutions.getptr(p_material);
+}
+
+BatchingMaterialPagePool::Resolution &BatchingMaterialPagePool::store_resolution(
+		RID p_material, const Resolution &p_resolution) {
+	return resolutions.insert(p_material, p_resolution)->value;
+}
+
+void BatchingMaterialPagePool::remove_resolution(RID p_material) {
+	resolutions.erase(p_material);
+}
+
+void BatchingMaterialPagePool::prune_resolutions(uint32_t p_current_frame, uint32_t p_retention) {
+	Vector<RID> expired;
+	for (const KeyValue<RID, Resolution> &entry : resolutions) {
+		if (p_current_frame - entry.value.last_used_frame > p_retention) {
+			expired.push_back(entry.key);
+		}
+	}
+	for (const RID &material : expired) {
+		resolutions.erase(material);
+	}
+}
+
+void BatchingMaterialPagePool::clear_resolutions() {
+	resolutions.clear();
+}
+
 void BatchingMaterialPagePool::frame_begin() {
 	// The pool keeps its pages across frames; only the growth of this frame is
 	// per frame, so a budget check can read it without diffing two totals.
@@ -459,6 +488,7 @@ void BatchingMaterialPagePool::frame_end() {
 }
 
 void BatchingMaterialPagePool::release() {
+	resolutions.clear();
 	RenderingDevice *rd = RD::get_singleton();
 	if (rd) {
 		for (Page &page : pages) {

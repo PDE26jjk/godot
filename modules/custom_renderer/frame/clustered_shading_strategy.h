@@ -223,62 +223,9 @@ class ClusteredShadingStrategy : public CustomShadingStrategy {
 		}
 	};
 
-	struct MaterialResolution {
-		Color albedo;
-		Color emission;
-		BatchingMaterialPagePool::Placement page;
-		BatchingMaterialPagePool::Placement normal_page;
-		BatchingMaterialPagePool::Placement roughness_page;
-		BatchingMaterialPagePool::Placement metallic_page;
-		BatchingMaterialPagePool::Placement ao_page;
-		BatchingMaterialPagePool::Placement emission_page;
-		RID texture;
-		RID normal_texture;
-		RID roughness_texture;
-		RID metallic_texture;
-		RID emission_texture;
-		RID ao_texture;
-		uint64_t texture_revision = 0;
-		uint64_t normal_revision = 0;
-		uint64_t roughness_revision = 0;
-		uint64_t metallic_revision = 0;
-		uint64_t emission_revision = 0;
-		uint64_t ao_revision = 0;
-		uint64_t material_revision = 0;
-		uint32_t revision_check_serial = 0;
-		uint32_t last_used_frame = 0;
-		uint32_t last_resolved_frame = 0;
-		bool texture_is_render_target = false;
-		uint32_t material_id = 0;
-		uint32_t sampler_class = 5;
-		uint32_t material_flags = 0;
-		RD::PolygonCullMode cull_mode = RD::POLYGON_CULL_BACK;
-		float roughness = 1.0f;
-		float metallic = 0.0f;
-		float specular = 0.5f;
-		float ao = 1.0f;
-		uint32_t blend_mode = 0;
-		float alpha_scissor_threshold = 0.0f;
-		Vector2 uv1_scale = Vector2(1.0f, 1.0f);
-		Vector2 uv1_offset;
-		bool transparent = false;
-		bool unshaded = false;
-		bool depth_test = true;
-		bool depth_write = true;
-		bool use_point_size = false;
-		bool use_vertex_color = false;
-		bool vertex_color_srgb = false;
-		bool billboard = false;
-		bool fixed_size = false;
-		int32_t render_priority = 0;
-		float point_size = 1.0f;
-		uint32_t overlay_flags = 0;
-		bool page_rendering = true;
-		bool deferred_textures_paged = true;
-		bool standard_shader_compatible = true;
-		bool deferred_parameter_compatible = true;
-		bool deferred_compatible = true;
-	};
+	// The map lives in the material page pool, because what it holds is a set of
+	// page placements; this name is how the strategy refers to it.
+	typedef BatchingMaterialPagePool::Resolution MaterialResolution;
 
 	RID shader;
 	RID page_shader;
@@ -343,7 +290,6 @@ class ClusteredShadingStrategy : public CustomShadingStrategy {
 	RID deferred_directional_shadow_texture;
 	RID deferred_positional_shadow_texture;
 	uint32_t deferred_lighting_uniform_generation = UINT32_MAX;
-	HashMap<RID, MaterialResolution> material_resolutions;
 	CustomPipelineCache *pipeline_cache = nullptr;
 	BatchingGPUStorage *gpu_storage = nullptr;
 	BatchingGeometryPool *geometry_pool = nullptr;

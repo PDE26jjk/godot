@@ -31,12 +31,14 @@
 #ifndef BATCHING_MATERIAL_PAGES_H
 #define BATCHING_MATERIAL_PAGES_H
 
+#include "core/math/color.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/hash_set.h"
 #include "core/templates/rid.h"
 #include "core/templates/vector.h"
 #include "core/variant/dictionary.h"
 #include "gpu/gpu_batching_abi.h"
+#include "servers/rendering/rendering_device.h"
 
 class BatchingMaterialPagePool {
 public:
@@ -56,21 +58,82 @@ public:
 		uint32_t layer = UINT32_MAX;
 	};
 
-	struct Stats {
-		uint32_t page_count = 0;
-		uint32_t material_layers = 0;
-		uint32_t texture_count = 0;
-		uint32_t rejected_textures = 0;
-		uint32_t page_growths = 0;
-		// Pages created since the frame opened, which is what a budget check needs
-		// to read without comparing two totals.
-		uint32_t frame_page_growths = 0;
-		uint64_t source_bytes = 0;
-		uint64_t page_bytes = 0;
-		uint64_t duplicate_bytes = 0;
-		uint64_t upload_usec = 0;
-		uint64_t class_source_bytes[BUDGET_CLASS_COUNT] = {};
-		uint64_t class_page_bytes[BUDGET_CLASS_COUNT] = {};
+	// What a material resolved to: where its textures live in the pages, which
+	// textures they are, and the flags the draw needs. It belongs to the pool for
+	// the same reason the surface cache belongs to the geometry pool: every
+	// placement in it is a page allocation.
+	struct Resolution {
+		Color albedo;
+		Color emission;
+		Placement page;
+		Placement normal_page;
+		Placement roughness_page;
+		Placement metallic_page;
+		Placement ao_page;
+		Placement emission_page;
+		RID texture;
+		RID normal_texture;
+		RID roughness_texture;
+		RID metallic_texture;
+		RID emission_texture;
+		RID ao_texture;
+		uint64_t texture_revision = 0;
+		uint64_t normal_revision = 0;
+		uint64_t roughness_revision = 0;
+		uint64_t metallic_revision = 0;
+		uint64_t emission_revision = 0;
+		uint64_t ao_revision = 0;
+		uint64_t material_revision = 0;
+		uint32_t revision_check_serial = 0;
+		uint32_t last_used_frame = 0;
+		uint32_t last_resolved_frame = 0;
+		bool texture_is_render_target = false;
+		uint32_t material_id = 0;
+		uint32_t sampler_class = 5;
+		uint32_t material_flags = 0;
+		RD::PolygonCullMode cull_mode = RD::POLYGON_CULL_BACK;
+		float roughness = 1.0f;
+		float metallic = 0.0f;
+		float specular = 0.5f;
+		float ao = 1.0f;
+		uint32_t blend_mode = 0;
+		float alpha_scissor_threshold = 0.0f;
+		Vector2 uv1_scale = Vector2(1.0f, 1.0f);
+		Vector2 uv1_offset;
+		bool transparent = false;
+		bool unshaded = false;
+		bool depth_test = true;
+		bool depth_write = true;
+		bool use_point_size = false;
+		bool use_vertex_color = false;
+		bool vertex_color_srgb = false;
+		bool billboard = false;
+		bool fixed_size = false;
+		int32_t render_priority = 0;
+		float point_size = 1.0f;
+		uint32_t overlay_flags = 0;
+		bool page_rendering = true;
+		bool deferred_textures_paged = true;
+		bool standard_shader_compatible = true;
+		bool deferred_parameter_compatible = true;
+		bool deferred_compatible = true;
+	};
+
+struct Stats {
+	uint32_t page_count = 0;
+	uint32_t material_layers = 0;
+	uint32_t texture_count = 0;
+	uint32_t rejected_textures = 0;
+	uint32_t page_growths = 0;
+	// Pages created since the frame opened, which is what a budget check needs
+	// to read without comparing two totals.
+	uint32_t frame_page_growths = 0;
+	uint64_t source_bytes = 0;
+	uint64_t page_bytes = 0;
+	uint64_t duplicate_bytes = 0;
+	uint64_t upload_usec = 0;
+	uint64_t class_source_bytes[BUDGET_CLASS_COUNT] = {};
+	uint64_t class_page_bytes[BUDGET_CLASS_COUNT] = {};
 	};
 
 private:
@@ -135,6 +198,7 @@ private:
 	HashMap<String, uint32_t> rejection_reasons;
 	Placement fallback;
 	Stats stats;
+	HashMap<RID, Resolution> resolutions;
 	uint32_t page_limit = GPUBatching::Budgets::MAX_MATERIAL_PAGES;
 	uint64_t aggregate_byte_budget = GPUBatching::Budgets::MATERIAL_AGGREGATE_BYTE_BUDGET;
 	uint64_t class_byte_budgets[BUDGET_CLASS_COUNT] = {
@@ -165,6 +229,14 @@ public:
 	Stats get_stats() const;
 	String get_rejection_summary() const;
 	Dictionary get_diagnostics() const;
+	// The per material cache of the placements, keyed by the material RID.
+	Resolution *find_resolution(RID p_material);
+	Resolution &store_resolution(RID p_material, const Resolution &p_resolution);
+	void remove_resolution(RID p_material);
+	// Drops the materials nobody drew for p_retention frames.
+	void prune_resolutions(uint32_t p_current_frame, uint32_t p_retention);
+	void clear_resolutions();
+
 	void frame_begin();
 	void frame_end();
 	void release();
