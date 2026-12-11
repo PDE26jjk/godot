@@ -37,6 +37,7 @@
 #include "core/templates/hash_set.h"
 #include "core/templates/vector.h"
 #include "frame/shading_bindings.h"
+#include "frame/surface_outputs.h"
 
 class FrameGraph;
 class SceneContext;
@@ -48,6 +49,7 @@ public:
 	virtual StringName get_name() const = 0;
 	virtual Vector<StringName> get_requirements() const { return {}; }
 	virtual void declare_bindings(ShadingBindings &p_bindings) {}
+	virtual void declare_surface_outputs(SurfaceOutputs &p_outputs) {}
 	virtual void update_scene(SceneContext &p_scene) {}
 	// Publish resources before consumers build their passes, regardless of registration order.
 	virtual void publish_bindings(SceneContext &p_scene) {}
@@ -60,6 +62,7 @@ class RenderFeatureRegistry {
 	HashMap<StringName, int> indices;
 	Vector<RenderFeature *> ordered;
 	ShadingBindings bindings;
+	SurfaceOutputs surface_outputs;
 	bool initialized = false;
 
 	bool _visit(int p_index, Vector<uint8_t> &r_state, Vector<int> &r_path, String &r_error);
@@ -68,6 +71,7 @@ public:
 	bool add(RenderFeature &p_feature, String &r_error);
 	bool initialize(String &r_error);
 	void build(SceneContext &p_scene);
+	const SurfaceOutputs &get_surface_outputs() const { return surface_outputs; }
 
 	static bool run_self_test(String &r_error);
 };

@@ -95,23 +95,32 @@ bool RenderFeatureRegistry::initialize(String &r_error) {
 	bindings.entries.clear();
 	bindings.layouts.clear();
 	bindings.declaration_error = String();
+	surface_outputs.registrations.clear();
+	surface_outputs.declaration_error = String();
 	for (RenderFeature *feature : ordered) {
 		bindings.declaring_feature = feature->get_name();
+		surface_outputs.declaring_feature = feature->get_name();
 		feature->declare_bindings(bindings);
-		if (!bindings.declaration_error.is_empty()) {
-			r_error = bindings.declaration_error;
-			bindings.declaring_feature = StringName();
-			ordered.clear();
-			return false;
+		feature->declare_surface_outputs(surface_outputs);
+		if (!bindings.declaration_error.is_empty() || !surface_outputs.declaration_error.is_empty()) {
+			r_error = bindings.declaration_error.is_empty() ? surface_outputs.declaration_error :
+															  bindings.declaration_error;
+			break;
 		}
 	}
 	bindings.declaring_feature = StringName();
+	surface_outputs.declaring_feature = StringName();
+	if (!r_error.is_empty()) {
+		ordered.clear();
+		return false;
+	}
 	initialized = true;
 	return true;
 }
 
 void RenderFeatureRegistry::build(SceneContext &p_scene) {
 	ERR_FAIL_COND(!initialized || !p_scene.has_graph());
+	p_scene.set_surface_outputs(surface_outputs);
 	for (RenderFeature *feature : ordered) {
 		feature->update_scene(p_scene);
 	}

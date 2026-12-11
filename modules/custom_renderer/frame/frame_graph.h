@@ -173,6 +173,7 @@ public:
 		// draws into more than one: the G-buffer and the scene colour are separate
 		// framebuffers. A pass that states none uses the target of the call.
 		RID framebuffer;
+		Vector<ResourceHandle> attachments;
 		bool has_render_target = false;
 		RD::DrawFlags draw_flags = RD::DRAW_DEFAULT_ALL;
 		Vector<Color> clear_colors;
@@ -239,6 +240,8 @@ public:
 		void render_target(RID p_framebuffer,
 				RD::DrawFlags p_flags = RD::DRAW_DEFAULT_ALL,
 				const Vector<Color> &p_clear_colors = Vector<Color>());
+		void render_target(const Vector<ResourceHandle> &p_attachments, RD::DrawFlags p_flags,
+				const Vector<Color> &p_clear_colors);
 		// An indirect draw or dispatch reads its work list and the counter that says how
 		// many items it holds. Naming the counter is what keeps its producer: the read is
 		// an ordinary read of that buffer, so the removal rule needs no special case.
@@ -429,6 +432,7 @@ public:
 	PassBuilder add_pass(const String &p_name, PassKind p_kind, StageAnchor p_anchor);
 
 	const PassRecord *get_pass(PassHandle p_handle) const;
+	RID get_pass_framebuffer(PassHandle p_handle);
 	uint32_t get_pass_count() const { return uint32_t(passes.size()); }
 
 	// A resource the host reads after the call, so the passes that produce it

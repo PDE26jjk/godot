@@ -29,6 +29,7 @@
 /**************************************************************************/
 
 #include "frame/frame_graph.h"
+#include "frame/features/opaque_gbuffer_feature.h"
 #include "frame/scene_context.h"
 #include "frame/history_resource.h"
 #include "frame/simulation.h"
@@ -1943,7 +1944,8 @@ bool run_frame_graph_device_self_test(String &r_error) {
 	return device_snapshot_self_test(r_error) && device_simulation_self_test(r_error) &&
 			device_history_self_test(r_error) && device_indirect_self_test(r_error) &&
 			ShadingBindings::run_device_self_test(r_error) &&
-			ShadingBindings::run_descriptor_self_test(r_error);
+			ShadingBindings::run_descriptor_self_test(r_error) &&
+			OpaqueGBufferFeature::run_device_self_test(r_error);
 }
 
 bool run_frame_graph_compile_self_test(String &r_error) {

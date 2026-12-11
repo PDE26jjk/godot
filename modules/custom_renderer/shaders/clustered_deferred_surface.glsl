@@ -103,6 +103,7 @@ layout(location = 1) out vec4 normal_roughness_out;
 layout(location = 2) out vec4 albedo_out;
 layout(location = 3) out vec4 material_out;
 layout(location = 4) out vec4 emission_out;
+// CUSTOM_RENDERER_SURFACE_OUTPUT_DECLARATIONS
 
 layout(set = 0, binding = 1) uniform sampler2DArray material_page_0;
 layout(set = 0, binding = 2) uniform sampler2DArray material_page_1;
@@ -331,4 +332,5 @@ void main() {
 			1.0,
 			clamp(material.emission.w, 0.0, 1.0));
 	emission_out = vec4(max(emission, vec3(0.0)), 1.0);
+// CUSTOM_RENDERER_SURFACE_OUTPUT_WRITES
 }

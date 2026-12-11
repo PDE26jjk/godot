@@ -32,7 +32,36 @@
 #ifndef SURFACE_OUTPUTS_H
 #define SURFACE_OUTPUTS_H
 
-// Filled by task 5.4 of the frame architecture change. The
-// interface it declares is agreed in docs/frame_architecture_execution.md.
+#include "frame/frame_graph_types.h"
+
+class RenderFeatureRegistry;
+
+class SurfaceOutputs {
+public:
+	struct Chunk {
+		StringName name;
+		TextureDesc attachment;
+		String value_type = "vec4";
+		String expression;
+		String declarations;
+	};
+
+	// A chunk is registered under the declaring feature and the named attachment.
+	void add(const Chunk &p_chunk);
+	bool select(const Vector<StringName> &p_enabled_features, Vector<Chunk> &r_chunks, String &r_error) const;
+	static bool assemble_shader(const String &p_source, uint32_t p_color_count,
+			const Vector<Chunk> &p_chunks, String &r_source, String &r_error);
+
+private:
+	friend class RenderFeatureRegistry;
+
+	struct Registration {
+		StringName feature;
+		Chunk chunk;
+	};
+	Vector<Registration> registrations;
+	StringName declaring_feature;
+	String declaration_error;
+};
 
 #endif // SURFACE_OUTPUTS_H

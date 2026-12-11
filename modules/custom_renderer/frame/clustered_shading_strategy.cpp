@@ -210,15 +210,20 @@ void ClusteredShadingStrategy::_initialize() {
 			material_shader_semantic_hash(packed_forward_source.utf8().get_data());
 
 	bool deferred_shaders_valid = true;
+	String deferred_surface_source;
+	String surface_error;
+	ERR_FAIL_COND_MSG(!SurfaceOutputs::assemble_shader(clustered_deferred_surface_shader_glsl,
+							  5, {}, deferred_surface_source, surface_error),
+			surface_error);
 	Ref<RDShaderFile> deferred_surface_shader_file;
 	deferred_surface_shader_file.instantiate();
-	err = deferred_surface_shader_file->parse_versions_from_text(clustered_deferred_surface_shader_glsl);
+	err = deferred_surface_shader_file->parse_versions_from_text(deferred_surface_source);
 	if (err == OK) {
 		deferred_surface_shader = rd->shader_create_from_spirv(
 				deferred_surface_shader_file->get_spirv_stages(),
 				"CustomClusteredDeferredSurface");
 		deferred_surface_shader_semantic_hash =
-				material_shader_semantic_hash(clustered_deferred_surface_shader_glsl);
+				material_shader_semantic_hash(deferred_surface_source.utf8().get_data());
 	} else {
 		deferred_shaders_valid = false;
 	}
@@ -232,7 +237,7 @@ void ClusteredShadingStrategy::_initialize() {
 	// The version marker of the shared source is where the variant define has to
 	// land, before any declaration of the stage.
 	const String scene_surface_source =
-			String(clustered_deferred_surface_shader_glsl).replace(
+			deferred_surface_source.replace(
 					"#VERSION_DEFINES", "#define GPU_SCENE_RECORDS");
 	err = scene_surface_shader_file->parse_versions_from_text(scene_surface_source);
 	if (err == OK) {

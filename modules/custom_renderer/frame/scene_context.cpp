@@ -182,6 +182,7 @@ void SceneContext::end() {
 		graph->end_frame();
 	}
 	shading_bindings.clear();
+	surface_outputs = nullptr;
 	open = false;
 }
 

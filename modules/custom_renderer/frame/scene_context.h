@@ -38,6 +38,7 @@
 #include "frame/shading_bindings.h"
 
 class HistoryResource;
+class SurfaceOutputs;
 class RenderDataRD;
 class RenderSceneDataRD;
 
@@ -165,6 +166,8 @@ public:
 	// The frame before this one, which is invalid for the first call of a viewport.
 	const PreviousFrameState &get_previous_frame() const { return previous; }
 	ShadingBindings::Frame &get_shading_bindings() { return shading_bindings; }
+	void set_surface_outputs(const SurfaceOutputs &p_outputs) { surface_outputs = &p_outputs; }
+	const SurfaceOutputs *get_surface_outputs() const { return surface_outputs; }
 	double get_time() const { return time; }
 
 	const Vector2i &get_internal_size() const { return frame_size.internal_size; }
@@ -223,6 +226,7 @@ private:
 	ViewportFrameHistory *frame_history = nullptr;
 	PreviousFrameState previous;
 	ShadingBindings::Frame shading_bindings;
+	const SurfaceOutputs *surface_outputs = nullptr;
 	FrameWideInputs inputs;
 	Projection jittered_projection;
 	double time = 0.0;

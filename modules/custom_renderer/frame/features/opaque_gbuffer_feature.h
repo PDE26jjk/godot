@@ -32,7 +32,30 @@
 #ifndef OPAQUE_GBUFFER_FEATURE_H
 #define OPAQUE_GBUFFER_FEATURE_H
 
-// Filled by task 6.3 of the frame architecture change. The
-// interface it declares is agreed in docs/frame_architecture_execution.md.
+#include "core/custom_pipeline_cache.h"
+#include "frame/frame_graph.h"
+#include "frame/surface_outputs.h"
+
+class OpaqueGBufferFeature {
+public:
+	// One selection feeds both the shader and the framebuffer in the same order.
+	struct Variant {
+		Vector<SurfaceOutputs::Chunk> outputs;
+		String shader_source;
+		ShadingFeatureMask features = 0;
+		uint32_t base_color_count = 0;
+
+		void apply_to_pipeline_identity(CustomPipelineCache::Identity &r_identity) const;
+	};
+
+	static bool build_variant(const SurfaceOutputs &p_outputs, const Vector<StringName> &p_enabled,
+			const String &p_shader_source, uint32_t p_base_color_count, ShadingFeatureMask p_features,
+			Variant &r_variant, String &r_error);
+	static Vector<ResourceHandle> declare_targets(FrameGraph &p_graph, FrameGraph::PassBuilder &p_pass,
+			const Vector<ResourceHandle> &p_base_colors, ResourceHandle p_depth,
+			const Variant &p_variant, RD::DrawFlags p_flags);
+
+	static bool run_device_self_test(String &r_error);
+};
 
 #endif // OPAQUE_GBUFFER_FEATURE_H

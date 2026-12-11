@@ -29,6 +29,7 @@
 /**************************************************************************/
 
 #include "frame/frame_graph.h"
+#include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
 
 #include "frame/custom_renderer_profiling.h"
 
@@ -169,6 +170,30 @@ void FrameGraph::set_anchor_hook(AnchorHookFunction p_hook, void *p_userdata) {
 	anchor_hook_userdata = p_userdata;
 }
 
+RID FrameGraph::get_pass_framebuffer(PassHandle p_handle) {
+	ERR_FAIL_COND_V(!compiled, RID());
+	const PassRecord *pass = get_pass(p_handle);
+	ERR_FAIL_COND_V(!pass || pass->kind != PASS_RASTER, RID());
+	if (!pass->has_render_target) {
+		return render_target;
+	}
+	if (pass->attachments.is_empty()) {
+		return pass->framebuffer;
+	}
+	Vector<RID> textures;
+	for (ResourceHandle attachment : pass->attachments) {
+		if (!_check_declared_access(p_handle, attachment, "framebuffer attachment")) {
+			return RID();
+		}
+		const RID texture = get_texture_rid(attachment);
+		ERR_FAIL_COND_V(!texture.is_valid(), RID());
+		textures.push_back(texture);
+	}
+	FramebufferCacheRD *cache = FramebufferCacheRD::get_singleton();
+	ERR_FAIL_NULL_V(cache, RID());
+	return cache->get_cache_multipass(textures, {}, frame_size.view_count);
+}
+
 bool FrameGraph::execute(String &r_error) {
 	ERR_FAIL_COND_V_MSG(!compiled, false, "execute: the graph was not compiled.");
 	RenderingDevice *rd = RD::get_singleton();
@@ -190,7 +215,7 @@ bool FrameGraph::execute(String &r_error) {
 
 		// A pass states where it draws when the frame has more than one target; a pass
 		// that states none uses the target of the call.
-		const RID target = pass.has_render_target ? pass.framebuffer : render_target;
+		const RID target = pass.kind == PASS_RASTER ? get_pass_framebuffer(entry.pass) : RID();
 		const RD::DrawFlags flags = pass.has_render_target ? pass.draw_flags : render_flags;
 		const Vector<Color> &clears = pass.has_render_target ? pass.clear_colors : render_clear_colors;
 		if (pass.kind == PASS_RASTER && !target.is_valid()) {
@@ -218,6 +243,10 @@ bool FrameGraph::execute(String &r_error) {
 		switch (pass.kind) {
 			case PASS_RASTER: {
 				context.draw_list = rd->draw_list_begin(target, flags, clears);
+				if (context.draw_list == RD::INVALID_ID) {
+					r_error = vformat("execute: the raster pass %s cannot open its draw list.", pass.name);
+					return false;
+				}
 				pass.record(context, pass.record_userdata);
 				rd->draw_list_end();
 			} break;
@@ -508,9 +537,19 @@ void FrameGraph::PassBuilder::render_target(RID p_framebuffer, RD::DrawFlags p_f
 	PassRecord *record = graph->_get_pass(get_handle(), "render_target");
 	ERR_FAIL_NULL(record);
 	record->framebuffer = p_framebuffer;
+	record->attachments.clear();
 	record->has_render_target = true;
 	record->draw_flags = p_flags;
 	record->clear_colors = p_clear_colors;
+}
+
+void FrameGraph::PassBuilder::render_target(const Vector<ResourceHandle> &p_attachments, RD::DrawFlags p_flags,
+		const Vector<Color> &p_clear_colors) {
+	ERR_FAIL_COND(p_attachments.is_empty());
+	render_target(RID(), p_flags, p_clear_colors);
+	PassRecord *record = graph ? graph->_get_pass(get_handle(), "render_target") : nullptr;
+	ERR_FAIL_NULL(record);
+	record->attachments = p_attachments;
 }
 
 ResourceHandle FrameGraph::PassContext::snapshot_handle(ResourceHandle p_source) const {
