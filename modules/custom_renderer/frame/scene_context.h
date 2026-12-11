@@ -81,8 +81,11 @@ Projection apply_subpixel_jitter(const Projection &p_projection, const Vector2 &
 
 // One `_render_scene()` call. It holds the engine's data, the identity of the frame
 // and the graph of the call, and it lives on the stack of the call so that the graph
-// is closed on every return path. It owns the graph and borrows everything else: the
-// engine's data, the viewport and the histories outlive it.
+// is closed on every return path.
+//
+// The graph is borrowed, not owned: it belongs to the viewport, because its pool of
+// transient resources is what a call reuses from the call before it. A graph that
+// lived as long as a context would hand every call a fresh pool and free it again.
 //
 // A pass reads the frame through this context and never through the renderer, which
 // is what lets a second context (a sub-view) exist beside the first.
@@ -96,34 +99,37 @@ public:
 
 	// Opens the frame of the call: copies the inputs that cannot change during it and
 	// resolves the sizes. The engine's data and the history are only borrowed.
+	// p_graph is the viewport's graph: this call closes it but does not own it.
 	void begin(RenderDataRD *p_render_data, uint32_t p_frame_slot,
 			HistoryResource *p_viewport_history, PreviousFrameState *p_previous,
-			double p_time, uint64_t p_frame_number);
+			double p_time, uint64_t p_frame_number, FrameGraph &p_graph);
 	// The same opening from the values themselves. begin() reads them from the engine
 	// and calls this; a test calls it directly, because the jitter rule is about these
 	// values and not about the engine.
-	void begin_inputs(const FrameSize &p_size, RD::DataFormat p_target_format,
-			const Transform3D &p_camera_transform, const Projection &p_camera_projection,
-			bool p_camera_orthogonal, uint32_t p_frame_slot,
-			uint64_t p_frame_number = 0);
+	void begin_inputs(FrameGraph &p_graph, const FrameSize &p_size,
+			RD::DataFormat p_target_format, const Transform3D &p_camera_transform,
+			const Projection &p_camera_projection, bool p_camera_orthogonal,
+			uint32_t p_frame_slot, uint64_t p_frame_number = 0);
 	// Closes the graph. Safe to leave to the destructor, which every return path does.
 	void end();
 
+	// Binds the graph of the viewport. It outlives this call and keeps its pool.
+	void bind_graph(FrameGraph &p_graph) { graph = &p_graph; }
 	bool is_open() const { return open; }
-	bool has_graph() const { return graph.is_frame_open(); }
+	bool has_graph() const { return graph && graph->is_frame_open(); }
 
 	RenderDataRD *get_render_data() const { return render_data; }
 	RenderSceneDataRD *get_scene_data() const { return scene_data; }
 	HistoryResource *get_viewport_history() const { return viewport_history; }
 
-	FrameGraph &get_graph() { return graph; }
-	const FrameGraph &get_graph() const { return graph; }
+	FrameGraph &get_graph() { return *graph; }
+	const FrameGraph &get_graph() const { return *graph; }
 
 	// The slot of the frame in flight, which is what a per-frame buffer and a history
 	// array are indexed by.
 	uint32_t get_frame_slot() const { return frame_slot; }
 	// The number the dump knows this call by.
-	uint64_t get_frame_number() const { return graph.get_frame_number(); }
+	uint64_t get_frame_number() const { return graph ? graph->get_frame_number() : 0; }
 
 	const Transform3D &get_camera_transform() const { return camera_transform; }
 	// The camera's projection without the sub-pixel jitter: the matrix the light and
@@ -200,7 +206,8 @@ private:
 	RenderDataRD *render_data = nullptr;
 	RenderSceneDataRD *scene_data = nullptr;
 	HistoryResource *viewport_history = nullptr;
-	FrameGraph graph;
+	// Borrowed: the viewport owns it, and its pool is what a call reuses.
+	FrameGraph *graph = nullptr;
 	FrameSize frame_size;
 	RD::DataFormat target_format = RD::DATA_FORMAT_MAX;
 	Transform3D camera_transform;
@@ -224,6 +231,9 @@ private:
 	// pass that runs it holds the pointer, so it lives until the call ends.
 	struct SubView {
 		SceneContext *context = nullptr;
+		// A sub-view has no viewport of its own, so it brings a graph and keeps it
+		// while the call that asked for it lives.
+		FrameGraph *graph = nullptr;
 		String name;
 	};
 	static void _run_sub_view(FrameGraph::PassContext &p_pass_context, void *p_userdata);

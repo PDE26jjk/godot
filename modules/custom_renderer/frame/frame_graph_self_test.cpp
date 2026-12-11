@@ -1828,9 +1828,10 @@ bool run_frame_graph_device_self_test(String &r_error) {
 		SubViewProbe probe;
 		probe.output = sub_output;
 		probe.byte_count = width * height * 4;
+		FrameGraph viewport_graph;
 		SceneContext context;
-		context.begin_inputs(make_frame(Vector2i(64, 64)), RD::DATA_FORMAT_R8G8B8A8_UNORM,
-				Transform3D(), Projection(), false, 0, 7);
+		context.begin_inputs(viewport_graph, make_frame(Vector2i(64, 64)),
+				RD::DATA_FORMAT_R8G8B8A8_UNORM, Transform3D(), Projection(), false, 0, 7);
 		SceneContext::SubViewDesc desc;
 		desc.name = "probe view";
 		desc.frame_size = make_frame(Vector2i(width, height));
@@ -1888,9 +1889,10 @@ bool run_frame_graph_device_self_test(String &r_error) {
 		SubViewProbe probe;
 		probe.output = unread_output;
 		probe.byte_count = width * height * 4;
+		FrameGraph viewport_graph;
 		SceneContext context;
-		context.begin_inputs(make_frame(Vector2i(64, 64)), RD::DATA_FORMAT_R8G8B8A8_UNORM,
-				Transform3D(), Projection(), false, 0, 8);
+		context.begin_inputs(viewport_graph, make_frame(Vector2i(64, 64)),
+				RD::DATA_FORMAT_R8G8B8A8_UNORM, Transform3D(), Projection(), false, 0, 8);
 		SceneContext::SubViewDesc desc;
 		desc.name = "unread view";
 		desc.frame_size = make_frame(Vector2i(width, height));

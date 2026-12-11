@@ -55,6 +55,9 @@ class CustomSceneRenderer : public RendererSceneRenderRD {
 		// the implementation of the effect rotates it once per call.
 		HistoryResource viewport_history;
 		Size2i history_size;
+		// The graph of this viewport. Its pool of transient resources is what a call
+		// hands to the next one instead of freeing it at the end of every frame.
+		FrameGraph graph;
 		// The matrices and the time of the call before this one, which a temporal
 		// method reads so that motion vectors can be computed without the jitter.
 		PreviousFrameState previous_frame;
@@ -65,6 +68,7 @@ class CustomSceneRenderer : public RendererSceneRenderRD {
 		// The histories whose scope is this viewport. A feature reaches them through
 		// the scene context of the call.
 		HistoryResource &get_viewport_history() { return viewport_history; }
+		FrameGraph &get_graph() { return graph; }
 		PreviousFrameState &get_previous_frame() { return previous_frame; }
 
 		virtual void configure(RenderSceneBuffersRD *p_render_buffers) override;

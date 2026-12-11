@@ -825,6 +825,37 @@ of the identity field. A file-writing run was made with
 The device half of this pass is recorded in 7.15: the executor is checked on a
 real device, so the paragraph below no longer describes what is missing.
 
+### 7.23 The graph belongs to the viewport, not to the call
+
+The context used to own its graph, and since the context lives on the stack of
+`_render_scene()`, that meant a fresh pool of transient resources for every call and a
+release at the end of it: exactly what the pool exists to avoid. The review named it as
+a hazard to fix before 6.1, and 6.1 is where passes start creating transients every
+frame.
+
+`FrameGraph` now belongs to `RenderBufferDataCustom`, one per viewport, and
+`SceneContext` borrows it: `bind_graph()` or the `p_graph` argument of `begin()`. The
+context still closes it on every return path — `end_frame()` is what ends the call — so
+ownership and lifetime are separate concerns: the viewport decides how long the pool
+lives, the call decides when a frame of it begins and ends.
+
+A sub-view has no viewport, so it brings a graph of its own, kept in the `SubView` the
+calling context owns and released with it. That graph's pool lives one call, which is
+the right lifetime for an extra camera: it is not the frame's pool and nothing of it is
+worth carrying.
+
+Evidence that the borrow is real: with `CUSTOM_RENDERER_SCENE_CONTEXT_LOG=1` on the
+transparent fixture with `--frame=8`, the eight lines name **one** graph address —
+`graph 254d4420` — so all eight calls of that viewport share one graph and one pool.
+The same run also shows two calls of one engine frame reporting `frame 1`: the number
+is the engine's now, which is what makes several calls of a frame share it and take a
+`_callN` suffix in the dump.
+
+Still open, and named by the review: the frame slot of the context is computed from the
+engine frame while the storage computes its own from the calls it opened, so several
+calls of one engine frame disagree. Unifying them is a 6.1 change, because it is 6.1
+that starts feeding the storage from the same frame the context describes.
+
 ### 7.22 Task 4.6, the sub-view
 
 `render_sub_view()` builds a second `SceneContext` and a second `FrameGraph` for

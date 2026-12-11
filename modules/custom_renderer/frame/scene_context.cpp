@@ -66,7 +66,7 @@ Projection apply_subpixel_jitter(const Projection &p_projection, const Vector2 &
 
 void SceneContext::begin(RenderDataRD *p_render_data, uint32_t p_frame_slot,
 		HistoryResource *p_viewport_history, PreviousFrameState *p_previous,
-		double p_time, uint64_t p_frame_number) {
+		double p_time, uint64_t p_frame_number, FrameGraph &p_graph) {
 	ERR_FAIL_NULL(p_render_data);
 	ERR_FAIL_COND_MSG(open, "begin: the context of this call is already open.");
 
@@ -89,8 +89,8 @@ void SceneContext::begin(RenderDataRD *p_render_data, uint32_t p_frame_slot,
 		engine_projection = p_render_data->scene_data->cam_projection;
 		engine_orthogonal = p_render_data->scene_data->cam_orthogonal;
 	}
-	begin_inputs(engine_size, engine_format, engine_transform, engine_projection,
-			engine_orthogonal, p_frame_slot, p_frame_number);
+	begin_inputs(p_graph, engine_size, engine_format, engine_transform,
+			engine_projection, engine_orthogonal, p_frame_slot, p_frame_number);
 
 	viewport_history = p_viewport_history;
 	// The state of this call is written back to the same place, so the next call of
@@ -102,10 +102,12 @@ void SceneContext::begin(RenderDataRD *p_render_data, uint32_t p_frame_slot,
 
 }
 
-void SceneContext::begin_inputs(const FrameSize &p_size, RD::DataFormat p_target_format,
-		const Transform3D &p_camera_transform, const Projection &p_camera_projection,
-		bool p_camera_orthogonal, uint32_t p_frame_slot, uint64_t p_frame_number) {
+void SceneContext::begin_inputs(FrameGraph &p_graph, const FrameSize &p_size,
+		RD::DataFormat p_target_format, const Transform3D &p_camera_transform,
+		const Projection &p_camera_projection, bool p_camera_orthogonal,
+		uint32_t p_frame_slot, uint64_t p_frame_number) {
 	ERR_FAIL_COND_MSG(open, "begin_inputs: the context of this call is already open.");
+	graph = &p_graph;
 
 	frame_size = p_size;
 	target_format = p_target_format;
@@ -119,8 +121,8 @@ void SceneContext::begin_inputs(const FrameSize &p_size, RD::DataFormat p_target
 
 	// A sub-view is not a frame of the engine, so it is dumped under the number of the
 	// call that asked for it instead of taking a number of its own.
-	graph.set_frame_number(p_frame_number);
-	graph.begin_frame(frame_size);
+	graph->set_frame_number(p_frame_number);
+	graph->begin_frame(frame_size);
 	jittered_projection = camera_projection;
 	inputs_applied = false;
 	open = true;
@@ -143,29 +145,34 @@ void SceneContext::end() {
 			owned->context->end();
 			memdelete(owned->context);
 		}
+		if (owned->graph) {
+			memdelete(owned->graph);
+		}
 		memdelete(owned);
 	}
 	sub_views.clear();
-	graph.end_frame();
+	if (graph) {
+		graph->end_frame();
+	}
 	open = false;
 }
 
 void SceneContext::set_jitter(const Vector2 &p_jitter) {
-	ERR_FAIL_COND_MSG(graph.get_pass_count() > 0,
+	ERR_FAIL_COND_MSG(graph && graph->get_pass_count() > 0,
 			"set_jitter: the inputs are set before the first pass of the call.");
 	inputs.jitter = p_jitter;
 	inputs_applied = false;
 }
 
 void SceneContext::set_exposure_normalization(float p_exposure) {
-	ERR_FAIL_COND_MSG(graph.get_pass_count() > 0,
+	ERR_FAIL_COND_MSG(graph && graph->get_pass_count() > 0,
 			"set_exposure_normalization: the inputs are set before the first pass of the call.");
 	inputs.exposure_normalization = p_exposure;
 	inputs_applied = false;
 }
 
 void SceneContext::set_internal_size(const Vector2i &p_internal_size) {
-	ERR_FAIL_COND_MSG(graph.get_pass_count() > 0,
+	ERR_FAIL_COND_MSG(graph && graph->get_pass_count() > 0,
 			"set_internal_size: the inputs are set before the first pass of the call.");
 	inputs.internal_size = p_internal_size;
 	inputs_applied = false;
@@ -185,7 +192,7 @@ void SceneContext::apply_frame_wide_inputs() {
 		// context only follows it when it accepted, so the two never disagree.
 		FrameSize resized = frame_size;
 		resized.internal_size = inputs.internal_size;
-		if (graph.set_frame_size(resized)) {
+		if (graph->set_frame_size(resized)) {
 			frame_size = resized;
 		}
 	}
@@ -372,9 +379,10 @@ bool SceneContext::run_self_test(String &r_error) {
 	// for value, so a jittered frame keeps those buffers instead of rebuilding them.
 	{
 		SceneContext jittered_context;
+		FrameGraph jittered_graph;
 		const Transform3D camera(Basis::from_euler(Vector3(0.2, 0.4, 0.1)), Vector3(4.0, 5.0, 6.0));
-		jittered_context.begin_inputs(frame, RD::DATA_FORMAT_R8G8B8A8_UNORM, camera, base,
-				false, 3);
+		jittered_context.begin_inputs(jittered_graph, frame, RD::DATA_FORMAT_R8G8B8A8_UNORM,
+				camera, base, false, 3);
 		jittered_context.set_jitter(Vector2(0.25, -0.5));
 		jittered_context.apply_frame_wide_inputs();
 		const Projection &view = jittered_context.get_view_projection();
@@ -411,8 +419,9 @@ ResourceHandle SceneContext::render_sub_view(const SubViewDesc &p_desc,
 	// it, and a call that fails to compile records no command of it.
 	SubView *owned = memnew(SubView);
 	owned->name = p_desc.name;
+	owned->graph = memnew(FrameGraph);
 	owned->context = memnew(SceneContext);
-	owned->context->begin_inputs(p_desc.frame_size, target_format,
+	owned->context->begin_inputs(*owned->graph, p_desc.frame_size, target_format,
 			p_desc.camera_transform, p_desc.camera_projection, p_desc.camera_orthogonal,
 			frame_slot, get_frame_number());
 	owned->context->viewport_history = p_desc.history;
@@ -434,13 +443,14 @@ ResourceHandle SceneContext::render_sub_view(const SubViewDesc &p_desc,
 	if (!owned->context->get_graph().compile(error)) {
 		ERR_PRINT(vformat("render_sub_view: %s did not compile: %s", p_desc.name, error));
 		memdelete(owned->context);
+		memdelete(owned->graph);
 		memdelete(owned);
 		return ResourceHandle();
 	}
 
 	// The same texture enters this graph, where the requesting feature reads it.
-	const ResourceHandle output = graph.external_texture(p_desc.name, p_desc.output);
-	FrameGraph::PassBuilder runner = graph.add_pass(
+	const ResourceHandle output = graph->external_texture(p_desc.name, p_desc.output);
+	FrameGraph::PassBuilder runner = graph->add_pass(
 			vformat("SubView %s", p_desc.name), PASS_UNSAFE, ANCHOR_UPDATE);
 	runner.write(output);
 	runner.record(_run_sub_view, owned);
@@ -459,9 +469,11 @@ void SceneContext::_run_sub_view(FrameGraph::PassContext &p_pass_context, void *
 }
 
 String SceneContext::describe() const {
-	return vformat("[SceneContext] frame %d slot %d open %s internal %dx%d target %dx%d views %d graph passes %d",
+	return vformat("[SceneContext] frame %d slot %d open %s internal %dx%d target %dx%d views %d graph %s passes %d",
 			int(get_frame_number()), int(frame_slot), open ? "yes" : "no",
 			frame_size.internal_size.x, frame_size.internal_size.y,
 			frame_size.target_size.x, frame_size.target_size.y,
-			int(frame_size.view_count), int(graph.get_pass_count()));
+			int(frame_size.view_count),
+			graph ? vformat("%08x", uint32_t(reinterpret_cast<uintptr_t>(graph))) : String("none"),
+			int(graph ? graph->get_pass_count() : 0));
 }
