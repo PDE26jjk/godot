@@ -857,8 +857,11 @@ bool ClusteredShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 	}
 
 	draw_items.clear();
-	gpu_storage->begin_frame();
-	geometry_pool->begin_frame();
+	pipeline_cache->frame_begin();
+	gpu_storage->frame_begin();
+	geometry_pool->frame_begin();
+	material_page_pool->frame_begin();
+	clustered_light_builder->frame_begin();
 	// Releases happen on the CPU path and on the shadow path of a frame, so the
 	// counter is consumed on every frame, whether the GPU path is selected or
 	// not. A frame that skips it would reopen with stale records.
@@ -916,7 +919,7 @@ bool ClusteredShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 		if (!scene_store->set_capacity(scene_record_capacity) ||
 				!scene_culling->set_page_count(geometry_pages) ||
 				!scene_culling->set_record_capacity(scene_record_capacity) ||
-				!scene_store->begin_frame() || !scene_culling->begin_frame()) {
+				!scene_store->frame_begin() || !scene_culling->frame_begin()) {
 			scene_gpu_active = false;
 			if (!scene_gate_diagnostic_printed) {
 				scene_gate_diagnostic_printed = true;
@@ -1145,21 +1148,23 @@ bool ClusteredShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 					object_identity ^
 					(uint64_t(surface_index + 1) *
 							0x9E3779B97F4A7C15ULL);
-			HashMap<uint64_t, CachedSurfaceInputs>::Iterator cached_surface =
+			// The cache belongs to the geometry pool: what it holds is a pool
+			// allocation, so the two are released together.
+			BatchingGeometryPool::SurfaceInputs *cached_surface =
 					cacheable_surface
-					? cached_surface_inputs.find(surface_cache_key)
-					: HashMap<uint64_t, CachedSurfaceInputs>::Iterator();
+					? geometry_pool->find_surface(surface_cache_key)
+					: nullptr;
 			bool surface_cache_hit = cacheable_surface &&
-					cached_surface != cached_surface_inputs.end() &&
-					cached_surface->value.mesh == mesh &&
-					cached_surface->value.material == material &&
-					cached_surface->value.structure_revision ==
+					cached_surface != nullptr &&
+					cached_surface->mesh == mesh &&
+					cached_surface->material == material &&
+					cached_surface->structure_revision ==
 							mesh_structure_revision &&
-					cached_surface->value.surface_generation ==
+					cached_surface->surface_generation ==
 							mesh_storage->mesh_surface_get_generation(
 									surface);
 			if (surface_cache_hit) {
-				CachedSurfaceInputs &cached = cached_surface->value;
+				BatchingGeometryPool::SurfaceInputs &cached = *cached_surface;
 				cached.last_used_frame = material_resolution_frame;
 				vertex_array = cached.vertex_array;
 				vertex_format = cached.vertex_format;
@@ -1219,7 +1224,7 @@ bool ClusteredShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 				if (cacheable_surface && pooled_geometry &&
 						!vertex_array.is_null() &&
 						vertex_format != RD::INVALID_FORMAT_ID) {
-					CachedSurfaceInputs cached;
+					BatchingGeometryPool::SurfaceInputs cached;
 					cached.mesh = mesh;
 					cached.material = material;
 					cached.vertex_array = vertex_array;
@@ -1235,8 +1240,7 @@ bool ClusteredShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 					cached.geometry_page = geometry_page;
 					cached.last_used_frame = material_resolution_frame;
 					cached.pooled_geometry = pooled_geometry;
-					cached_surface_inputs.insert(
-							surface_cache_key, cached);
+					geometry_pool->store_surface(surface_cache_key, cached);
 				}
 			}
 			if (vertex_array.is_null() || vertex_format == RD::INVALID_FORMAT_ID) {
@@ -1550,7 +1554,7 @@ bool ClusteredShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 		CUSTOM_RENDERER_PROFILE_STAGE("Collect: Material Refresh");
 		_refresh_scene_materials();
 		CUSTOM_RENDERER_PROFILE_STAGE("Collect: Scene Commit");
-		if (!scene_store->commit()) {
+		if (!scene_store->frame_end()) {
 			scene_gpu_active = false;
 		}
 	}
@@ -1617,21 +1621,12 @@ bool ClusteredShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 	}
 
 	if (material_resolution_frame % 120 == 0) {
-		Vector<uint64_t> expired_surface_inputs;
-		for (const KeyValue<uint64_t, CachedSurfaceInputs> &entry :
-				cached_surface_inputs) {
-			if (material_resolution_frame - entry.value.last_used_frame >
-					120) {
-				expired_surface_inputs.push_back(entry.key);
-			}
-		}
-		for (uint64_t key : expired_surface_inputs) {
-			cached_surface_inputs.erase(key);
-		}
+		geometry_pool->prune_surfaces(material_resolution_frame, 120);
 	}
 
 	CUSTOM_RENDERER_PROFILE_STAGE("Collect: Geometry Pool End");
-	geometry_pool->end_frame();
+	geometry_pool->frame_end();
+	material_page_pool->frame_end();
 	_publish_geometry_statistics();
 	const BatchingGeometryPool::Stats geometry_stats = geometry_pool->get_stats();
 	if (OS::get_singleton()->get_environment(
@@ -2286,7 +2281,7 @@ bool ClusteredShadingStrategy::prepare(RenderDataRD *p_render_data, RID p_frameb
 			gpu_storage->get_invalid_command_ranges());
 
 	CUSTOM_RENDERER_PROFILE_STAGE("Upload Batching Data");
-	gpu_storage->commit();
+	gpu_storage->frame_end();
 	_publish_batching_statistics();
 	if (OS::get_singleton()->get_environment("CUSTOM_RENDERER_BATCHING_COMMAND_DUMP") == "1" &&
 			gpu_storage->get_command_count() > 0) {
@@ -2843,7 +2838,7 @@ void ClusteredShadingStrategy::render(RenderDataRD *p_render_data, RID p_framebu
 					forward_material_compatibility_pass->render(
 							p_render_data, p_framebuffer);
 				}
-				pipeline_cache->end_frame();
+				pipeline_cache->frame_end();
 				return;
 			}
 			RendererStatistics::get_singleton().set_draw_list_active(false);
@@ -2995,7 +2990,8 @@ void ClusteredShadingStrategy::render(RenderDataRD *p_render_data, RID p_framebu
 		forward_material_compatibility_pass->render(
 				p_render_data, p_framebuffer);
 	}
-	pipeline_cache->end_frame();
+	clustered_light_builder->frame_end();
+	pipeline_cache->frame_end();
 }
 
 void ClusteredShadingStrategy::release() {
@@ -3225,7 +3221,8 @@ void ClusteredShadingStrategy::release() {
 
 	draw_items.clear();
 	batch_groups.clear();
-	cached_surface_inputs.clear();
+	// The surface cache lives in the geometry pool and is cleared when the pool is
+	// released, which happens above.
 	material_resolutions.clear();
 	deferred_active = false;
 	initialized = false;

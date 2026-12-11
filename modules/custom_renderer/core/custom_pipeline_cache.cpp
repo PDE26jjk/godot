@@ -380,7 +380,12 @@ RID CustomPipelineCache::get_pipeline(const Identity &p_identity, RSE::PipelineS
 	return pipeline;
 }
 
-void CustomPipelineCache::end_frame() {
+void CustomPipelineCache::frame_begin() {
+	// The cache evicts at the end of a frame, so it has nothing to prepare here; the
+	// method exists so that every owner of the strategy has the same three calls.
+}
+
+void CustomPipelineCache::frame_end() {
 	if (pipelines.size() + failed_identities.size() > max_entries) {
 		_evict_all();
 	}

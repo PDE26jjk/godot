@@ -406,6 +406,15 @@ bool ClusteredLightBuilder::build(
 	return true;
 }
 
+void ClusteredLightBuilder::frame_begin() {
+	// Nothing of the previous frame survives in the cells: build() fills them for
+	// the frame that asked, and a frame that builds nothing reports zero.
+	cell_count = 0;
+}
+
+void ClusteredLightBuilder::frame_end() {
+}
+
 void ClusteredLightBuilder::release() {
 	_release_buffers();
 	RenderingDevice *rd = RD::get_singleton();

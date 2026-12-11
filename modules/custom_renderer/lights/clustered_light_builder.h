@@ -109,6 +109,10 @@ public:
 			bool p_orthogonal,
 			float p_z_near,
 			float p_z_far);
+	// The builder keeps its buffers across frames; the cell count belongs to the
+	// frame that built them, so it is cleared when the frame opens.
+	void frame_begin();
+	void frame_end();
 	void release();
 
 	RID get_offsets_buffer() const { return offsets_buffer; }

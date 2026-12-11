@@ -101,7 +101,7 @@ BatchingGeometryPool::~BatchingGeometryPool() {
 	release();
 }
 
-void BatchingGeometryPool::begin_frame() {
+void BatchingGeometryPool::frame_begin() {
 	current_frame = frame_serial++;
 	stats.range_reuses = 0;
 	stats.shared_instance_reuses = 0;
@@ -109,9 +109,32 @@ void BatchingGeometryPool::begin_frame() {
 	_free_ready_retired_arrays();
 }
 
-void BatchingGeometryPool::end_frame() {
-	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
-	Vector<SurfaceKey> expired;
+BatchingGeometryPool::SurfaceInputs *BatchingGeometryPool::find_surface(uint64_t p_key) {
+	return surface_inputs.getptr(p_key);
+}
+
+void BatchingGeometryPool::store_surface(uint64_t p_key, const SurfaceInputs &p_inputs) {
+	surface_inputs.insert(p_key, p_inputs);
+}
+
+void BatchingGeometryPool::prune_surfaces(uint32_t p_current_frame, uint32_t p_retention) {
+	Vector<uint64_t> expired;
+	for (const KeyValue<uint64_t, SurfaceInputs> &entry : surface_inputs) {
+		if (p_current_frame - entry.value.last_used_frame > p_retention) {
+			expired.push_back(entry.key);
+		}
+	}
+	for (uint64_t key : expired) {
+		surface_inputs.erase(key);
+	}
+}
+
+void BatchingGeometryPool::clear_surfaces() {
+	surface_inputs.clear();
+}
+
+void BatchingGeometryPool::frame_end() {
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();	Vector<SurfaceKey> expired;
 	HashMap<uint64_t, uint64_t> mesh_revisions;
 	for (HashMap<SurfaceKey, Entry, SurfaceKey>::Iterator entry = entries.begin();
 			entry != entries.end(); ++entry) {
@@ -752,6 +775,7 @@ void BatchingGeometryPool::_free_ready_retired_arrays() {
 }
 
 void BatchingGeometryPool::release() {
+	surface_inputs.clear();
 	WorkerThreadPool *worker_thread_pool = WorkerThreadPool::get_singleton();
 	if (worker_thread_pool) {
 		for (const KeyValue<SurfaceKey, ConversionJob *> &entry : conversion_jobs) {
@@ -893,7 +917,7 @@ bool BatchingGeometryPool::run_self_test(String &r_error) {
 	pool.initial_vertex_page_bytes = 256;
 	pool.initial_index_page_bytes = 64;
 	pool.retention_frames = 2;
-	pool.begin_frame();
+	pool.frame_begin();
 
 	String reason;
 	uint32_t vertex_offset = 0;
@@ -1252,7 +1276,7 @@ bool BatchingGeometryPool::run_self_test(String &r_error) {
 	}
 	const uint64_t old_revision = lifecycle_pool.entries.begin()->key.mesh_revision;
 	rendering_server->mesh_clear(lifecycle_mesh);
-	lifecycle_pool.end_frame();
+	lifecycle_pool.frame_end();
 	if (!lifecycle_pool.entries.is_empty()) {
 		r_error = "mesh_clear did not invalidate the old geometry range.";
 		rendering_server->free_rid(lifecycle_mesh);
@@ -1302,7 +1326,7 @@ bool BatchingGeometryPool::run_self_test(String &r_error) {
 	const uint64_t populated_revision =
 			RendererRD::MeshStorage::get_singleton()->mesh_get_structure_revision(remove_mesh);
 	rendering_server->mesh_surface_remove(remove_mesh, 0);
-	remove_pool.end_frame();
+	remove_pool.frame_end();
 	Allocation moved_surface;
 	if (populated_revision == 0 ||
 			RendererRD::MeshStorage::get_singleton()->mesh_get_structure_revision(remove_mesh) == populated_revision ||

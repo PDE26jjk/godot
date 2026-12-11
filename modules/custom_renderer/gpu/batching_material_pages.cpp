@@ -250,6 +250,7 @@ uint32_t BatchingMaterialPagePool::_create_texture_page(const PageKey &p_key,
 	stats.page_bytes += page_bytes;
 	stats.class_page_bytes[p_budget_class] += page_bytes;
 	stats.page_growths++;
+	stats.frame_page_growths++;
 	return pages.size() - 1;
 }
 
@@ -445,6 +446,16 @@ Dictionary BatchingMaterialPagePool::get_diagnostics() const {
 	}
 	result["rejection_reasons"] = reasons;
 	return result;
+}
+
+void BatchingMaterialPagePool::frame_begin() {
+	// The pool keeps its pages across frames; only the growth of this frame is
+	// per frame, so a budget check can read it without diffing two totals.
+	stats.frame_page_growths = 0;
+}
+
+void BatchingMaterialPagePool::frame_end() {
+	stats.frame_page_growths = 0;
 }
 
 void BatchingMaterialPagePool::release() {

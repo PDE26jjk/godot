@@ -37,6 +37,7 @@
 #include "core/templates/vector.h"
 #include "core/variant/dictionary.h"
 #include "gpu/gpu_batching_abi.h"
+#include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_server_types.h"
 
 class BatchingGeometryPool {
@@ -60,6 +61,26 @@ public:
 		GPUBatching::GeometryRange range;
 		uint32_t source_lod_count = 0;
 		RID index_array;
+	};
+
+	// What a surface resolved to the last time it was drawn: the arrays, the
+	// format, the range inside a page and the revisions it was built from. It is
+	// the pool's cache, because everything it holds comes from a pool allocation,
+	// and it lives beside the pages so that the two are released together.
+	struct SurfaceInputs {
+		RID mesh;
+		RID material;
+		RID vertex_array;
+		RID index_array;
+		RD::VertexFormatID vertex_format = RD::INVALID_FORMAT_ID;
+		GPUBatching::GeometryRange geometry_range;
+		uint64_t structure_revision = 0;
+		uint64_t surface_generation = 0;
+		uint32_t vertex_count = 0;
+		uint32_t geometry_page = UINT32_MAX;
+		// The frame the surface was last drawn on, which is what the prune reads.
+		uint32_t last_used_frame = 0;
+		bool pooled_geometry = false;
 	};
 
 	struct Stats {
@@ -161,6 +182,9 @@ private:
 	Vector<Page> pages;
 	HashMap<SurfaceKey, Entry, SurfaceKey> entries;
 	HashMap<SurfaceKey, ConversionJob *, SurfaceKey> conversion_jobs;
+	// Keyed by the caller's surface identity, which is what the caller can name
+	// before the pool has an entry for the surface.
+	HashMap<uint64_t, SurfaceInputs> surface_inputs;
 	HashMap<String, uint32_t> fallback_reasons;
 	Vector<RID> retired_index_arrays;
 	Vector<uint64_t> retired_index_array_frames;
@@ -205,13 +229,21 @@ public:
 	BatchingGeometryPool();
 	~BatchingGeometryPool();
 
-	void begin_frame();
-	void end_frame();
+	void frame_begin();
+	void frame_end();
 	bool ensure_surface(RID p_mesh, uint32_t p_surface, Allocation &r_allocation, String &r_reason);
 	void record_fallback(const String &p_reason);
 	void invalidate_mesh(RID p_mesh);
 	void invalidate_surface(RID p_mesh, uint32_t p_surface);
 	void release();
+
+	// The per surface cache of what the pool handed out last time. A hit is only a
+	// hit when the caller's own revisions still match, so the caller checks them.
+	SurfaceInputs *find_surface(uint64_t p_key);
+	void store_surface(uint64_t p_key, const SurfaceInputs &p_inputs);
+	// Drops the entries nobody drew for p_retention frames.
+	void prune_surfaces(uint32_t p_current_frame, uint32_t p_retention);
+	void clear_surfaces();
 
 	RID get_page_vertex_array(uint32_t p_page) const;
 	RID get_page_index_array(uint32_t p_page) const;

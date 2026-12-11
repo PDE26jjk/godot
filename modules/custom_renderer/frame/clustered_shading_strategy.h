@@ -280,21 +280,6 @@ class ClusteredShadingStrategy : public CustomShadingStrategy {
 		bool deferred_compatible = true;
 	};
 
-	struct CachedSurfaceInputs {
-		RID mesh;
-		RID material;
-		RID vertex_array;
-		RID index_array;
-		RD::VertexFormatID vertex_format = RD::INVALID_FORMAT_ID;
-		GPUBatching::GeometryRange geometry_range;
-		uint64_t structure_revision = 0;
-		uint64_t surface_generation = 0;
-		uint32_t vertex_count = 0;
-		uint32_t geometry_page = UINT32_MAX;
-		uint32_t last_used_frame = 0;
-		bool pooled_geometry = false;
-	};
-
 	RID shader;
 	RID page_shader;
 	RID batch_shader;
@@ -359,7 +344,6 @@ class ClusteredShadingStrategy : public CustomShadingStrategy {
 	RID deferred_positional_shadow_texture;
 	uint32_t deferred_lighting_uniform_generation = UINT32_MAX;
 	HashMap<RID, MaterialResolution> material_resolutions;
-	HashMap<uint64_t, CachedSurfaceInputs> cached_surface_inputs;
 	CustomPipelineCache *pipeline_cache = nullptr;
 	BatchingGPUStorage *gpu_storage = nullptr;
 	BatchingGeometryPool *geometry_pool = nullptr;

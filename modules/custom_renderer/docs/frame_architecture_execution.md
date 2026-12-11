@@ -825,6 +825,50 @@ of the identity field. A file-writing run was made with
 The device half of this pass is recorded in 7.15: the executor is checked on a
 real device, so the paragraph below no longer describes what is missing.
 
+### 7.16 Task 3.1, the owners and their frame
+
+Two things make an owner an owner: it holds the state, and it has a frame of its
+own. The six objects already held most of it, so this pass gave them the same
+three calls and moved the one cache that was still in the strategy.
+
+| Owner | `frame_begin` | `frame_end` | Where it is called |
+| --- | --- | --- | --- |
+| `BatchingGeometryPool` | advances the pool frame and polls finished conversions | drops the ranges whose mesh moved on, publishes the releases | begin at the top of `prepare()`, end after the collection |
+| `BatchingMaterialPagePool` | clears the growth counter of the frame | idem | with the pool, around the material resolution |
+| `BatchingGPUStorage` | advances the frame slot and recycles the records of expired keys | uploads the dirty ranges and caches them for the slot | begin at the top of `prepare()`, end where the commands were written |
+| `GPUSceneStore` | opens the record frame | commits it | with the storage |
+| `ClusteredLightBuilder` | clears the cell count of the previous frame | nothing; the buffers outlive the frame and the next build overwrites the cells | begin at the top of `prepare()`, end at the end of `render()` |
+| `CustomPipelineCache` | nothing; it evicts at the end | evicts when the budget is over | begin at the top of `prepare()`, end at the end of `render()` |
+
+The end points differ on purpose: an owner closes when its data stops being used,
+not when the frame ends. The two that do nothing at one end say so in a comment,
+because a uniform interface is worth more than a method that invents work.
+
+`CachedSurfaceInputs` left the strategy: it is now
+`BatchingGeometryPool::SurfaceInputs`, reached through `find_surface()`,
+`store_surface()`, `prune_surfaces()` and `clear_surfaces()`. What the cache holds
+is a pool allocation — the arrays, the range inside a page, the format — so the
+pages and the cache are released together, and the strategy no longer frees one
+without the other. The caller still owns the validation of a hit: the revisions it
+checks are its own.
+
+Verified after the change: the three deterministic fixtures keep their exact
+hashes (`dbdf6bc4…`, `445a78a6…`, `0a219633…`), both self-tests pass, and the
+module builds with no warning.
+
+What remains of 3.1, and why it is not in this pass:
+
+- `material_resolutions` (the material to page placement map) belongs to the page
+  pool the same way the surface cache belonged to the geometry pool. It is the
+  next move.
+- The `scene_*` bookkeeping — materials, entries, counters, the working set — is
+  the scene store's. Moving it touches every site of the scene path, so it goes
+  with the surface routing feature of 6.2, which is where that code leaves the
+  strategy anyway.
+- The descriptor sets, the shaders and the deferred targets are shading state, not
+  owner state: 5.3 gives each feature its own set, and the strategy keeps them
+  until then. The features receive the owners through their constructors in 5.1.
+
 ### 7.15 Tasks 2.5, 2.6 and 2.8 at runtime, and task 3.2
 
 The executor had two branches that only a device could show as wrong, and the

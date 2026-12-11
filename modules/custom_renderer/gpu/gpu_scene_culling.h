@@ -141,11 +141,11 @@ public:
 	~GPUSceneStore();
 
 	bool set_capacity(uint32_t p_capacity);
-	bool begin_frame();
+	bool frame_begin();
 	bool allocate_records(uint32_t p_count, uint32_t &r_first_record);
 	void write_record(uint32_t p_index, const GPUScene::SceneRecord &p_record);
 	void free_records(uint32_t p_first_record, uint32_t p_count);
-	bool commit();
+	bool frame_end();
 	void release();
 
 	RID get_record_buffer() const;
@@ -229,7 +229,7 @@ public:
 	void add_group_records(uint32_t p_group, uint32_t p_count);
 	void remove_group_records(uint32_t p_group, uint32_t p_count);
 	void clear_group_records();
-	bool begin_frame();
+	bool frame_begin();
 	bool build_group_table();
 	bool cull(RID p_record_buffer, const Vector<GPUScene::VisibleInstance> &p_entries);
 	void release();

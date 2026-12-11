@@ -62,6 +62,9 @@ public:
 		uint32_t texture_count = 0;
 		uint32_t rejected_textures = 0;
 		uint32_t page_growths = 0;
+		// Pages created since the frame opened, which is what a budget check needs
+		// to read without comparing two totals.
+		uint32_t frame_page_growths = 0;
 		uint64_t source_bytes = 0;
 		uint64_t page_bytes = 0;
 		uint64_t duplicate_bytes = 0;
@@ -162,6 +165,8 @@ public:
 	Stats get_stats() const;
 	String get_rejection_summary() const;
 	Dictionary get_diagnostics() const;
+	void frame_begin();
+	void frame_end();
 	void release();
 
 	static bool run_self_test(String &r_error);

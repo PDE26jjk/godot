@@ -108,7 +108,7 @@ void BatchingGPUStorage::_ensure_resources() {
 	}
 }
 
-void BatchingGPUStorage::begin_frame() {
+void BatchingGPUStorage::frame_begin() {
 	_ensure_resources();
 	current_slot = frame_serial % slots.size();
 	frame_serial++;
@@ -363,7 +363,7 @@ void BatchingGPUStorage::_upload_command_range(uint32_t p_start, uint32_t p_coun
 			frame_commands.ptr() + p_start);
 }
 
-void BatchingGPUStorage::commit() {
+void BatchingGPUStorage::frame_end() {
 	_ensure_resources();
 	FrameSlot &slot = slots.write[current_slot];
 
@@ -531,14 +531,14 @@ bool BatchingGPUStorage::run_self_test(String &r_error) {
 	MaterialKey material_key;
 
 	auto step = [&](uint32_t p_expected_instance_updates, uint32_t p_expected_material_updates) {
-		storage.begin_frame();
+		storage.frame_begin();
 		const uint32_t instance_index = storage.write_instance(instance_key, instance_record);
 		const uint32_t material_index = storage.write_material(material_key, material_record);
 		if (!storage.validate_indices(instance_index, material_index)) {
 			r_error = "Self-test generated invalid record indices.";
 			return false;
 		}
-		storage.commit();
+		storage.frame_end();
 		const Snapshot snapshot = storage.get_snapshot();
 		if (snapshot.instance_records_updated != p_expected_instance_updates ||
 				snapshot.material_records_updated != p_expected_material_updates) {
@@ -565,7 +565,7 @@ bool BatchingGPUStorage::run_self_test(String &r_error) {
 		return false;
 	}
 
-	storage.begin_frame();
+	storage.frame_begin();
 	const uint32_t instance_index = storage.write_instance(instance_key, instance_record);
 	const uint32_t material_index = storage.write_material(material_key, material_record);
 	if (storage.validate_indices(INVALID_RECORD_INDEX, material_index) ||
@@ -586,7 +586,7 @@ bool BatchingGPUStorage::run_self_test(String &r_error) {
 
 	BatchingGPUStorage overflow_storage;
 	overflow_storage.material_record_limit = 1;
-	overflow_storage.begin_frame();
+	overflow_storage.frame_begin();
 	MaterialKey first_material;
 	first_material.material = RID::from_uint64(1);
 	MaterialKey second_material;
@@ -602,9 +602,9 @@ bool BatchingGPUStorage::run_self_test(String &r_error) {
 		overflow_storage.release();
 		return false;
 	}
-	overflow_storage.begin_frame();
-	overflow_storage.begin_frame();
-	overflow_storage.begin_frame();
+	overflow_storage.frame_begin();
+	overflow_storage.frame_begin();
+	overflow_storage.frame_begin();
 	const uint32_t recycled_material_index = overflow_storage.write_material(second_material, material_record);
 	const Snapshot recycled_snapshot = overflow_storage.get_snapshot();
 	if (recycled_material_index != first_material_index ||
@@ -693,7 +693,7 @@ bool GPUSceneStore::_ensure_resources() {
 	return true;
 }
 
-bool GPUSceneStore::begin_frame() {
+bool GPUSceneStore::frame_begin() {
 	if (!_ensure_resources()) {
 		return false;
 	}
@@ -840,7 +840,7 @@ void GPUSceneStore::_upload_dirty_ranges() {
 	flush_range();
 }
 
-bool GPUSceneStore::commit() {
+bool GPUSceneStore::frame_end() {
 	if (!resources_ok) {
 		return false;
 	}
@@ -920,7 +920,7 @@ bool GPUSceneStore::run_self_test(String &r_error) {
 		r_error = "Scene store rejected its initial capacity.";
 		return false;
 	}
-	if (!store.begin_frame()) {
+	if (!store.frame_begin()) {
 		r_error = "Scene store did not create its frame slots.";
 		return false;
 	}
@@ -942,7 +942,7 @@ bool GPUSceneStore::run_self_test(String &r_error) {
 	record.cull_class = GPUScene::CULL_CLASS_BACK;
 	store.write_record(0, record);
 	store.write_record(1, record);
-	if (!store.commit()) {
+	if (!store.frame_end()) {
 		r_error = "Initial scene record upload failed.";
 		store.release();
 		return false;
@@ -963,12 +963,12 @@ bool GPUSceneStore::run_self_test(String &r_error) {
 		return false;
 	}
 	for (uint32_t slot = 1; slot < slot_count; slot++) {
-		if (!store.begin_frame()) {
+		if (!store.frame_begin()) {
 			r_error = "Scene store could not begin a frame for the next slot.";
 			store.release();
 			return false;
 		}
-		store.commit();
+		store.frame_end();
 		if (store.get_snapshot().updated_records != 2) {
 			r_error = "A scene record written before a slot was current did not reach it.";
 			store.release();
@@ -979,12 +979,12 @@ bool GPUSceneStore::run_self_test(String &r_error) {
 	// A record written while another slot is current must reach every slot.
 	record.index_count = 4;
 	store.write_record(1, record);
-	if (!store.begin_frame()) {
+	if (!store.frame_begin()) {
 		r_error = "Scene store could not begin a frame after the record change.";
 		store.release();
 		return false;
 	}
-	store.commit();
+	store.frame_end();
 	if (store.get_snapshot().updated_records != 1) {
 		r_error = vformat("A changed scene record was not uploaded exactly once (%d, slot %d).",
 				int(store.get_snapshot().updated_records),
@@ -993,12 +993,12 @@ bool GPUSceneStore::run_self_test(String &r_error) {
 		return false;
 	}
 	for (uint32_t slot = 1; slot < slot_count; slot++) {
-		if (!store.begin_frame()) {
+		if (!store.frame_begin()) {
 			r_error = "Scene store could not begin a frame for the next slot.";
 			store.release();
 			return false;
 		}
-		store.commit();
+		store.frame_end();
 		if (store.get_snapshot().updated_records != 1) {
 			r_error = "A scene record write was not retained for every slot.";
 			store.release();
@@ -1246,7 +1246,7 @@ RID GPUSceneCulling::_get_uniform_set(RID p_record_buffer) {
 	return slot.uniform_set;
 }
 
-bool GPUSceneCulling::begin_frame() {
+bool GPUSceneCulling::frame_begin() {
 	if (!_initialize()) {
 		return false;
 	}
@@ -1435,7 +1435,7 @@ GPUSceneCulling::Snapshot GPUSceneCulling::get_snapshot() const {
 
 bool GPUSceneCulling::run_self_test(String &r_error) {
 	GPUSceneStore store;
-	if (!store.set_capacity(8) || !store.begin_frame()) {
+	if (!store.set_capacity(8) || !store.frame_begin()) {
 		r_error = "Scene store was not available for the culling self-test.";
 		return false;
 	}
@@ -1465,7 +1465,7 @@ bool GPUSceneCulling::run_self_test(String &r_error) {
 	for (uint32_t index = 0; index < 3; index++) {
 		store.write_record(index, records[index]);
 	}
-	if (!store.commit()) {
+	if (!store.frame_end()) {
 		r_error = "Scene record upload failed for the culling self-test.";
 		store.release();
 		return false;
@@ -1488,7 +1488,7 @@ bool GPUSceneCulling::run_self_test(String &r_error) {
 		store.release();
 		return false;
 	}
-	if (!culling.begin_frame()) {
+	if (!culling.frame_begin()) {
 		r_error = "Scene culling did not create its buffers.";
 		culling.release();
 		store.release();

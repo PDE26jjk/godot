@@ -96,7 +96,8 @@ public:
 	~CustomPipelineCache();
 
 	RID get_pipeline(const Identity &p_identity, RSE::PipelineSource p_source);
-	void end_frame();
+	void frame_begin();
+	void frame_end();
 	void release();
 
 	uint32_t get_size() const;

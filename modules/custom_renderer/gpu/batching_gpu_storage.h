@@ -159,7 +159,7 @@ public:
 	BatchingGPUStorage();
 	~BatchingGPUStorage();
 
-	void begin_frame();
+	void frame_begin();
 	uint32_t write_instance(const InstanceKey &p_key, const GPUBatching::InstanceRecord &p_record);
 	uint32_t write_material(const MaterialKey &p_key, const GPUBatching::MaterialRecord &p_record);
 	// Writes a record whose key is already present in the frame slot. It is used
@@ -169,7 +169,7 @@ public:
 	uint32_t write_indirect_command(const GPUBatching::IndirectIndexedCommand &p_command);
 	bool validate_indices(uint32_t p_instance_index, uint32_t p_material_index) const;
 	bool validate_command_range(uint32_t p_offset, uint32_t p_count, uint32_t p_stride);
-	void commit();
+	void frame_end();
 	void record_invalid_indices(uint32_t p_instance_index, uint32_t p_material_index);
 	void release();
 

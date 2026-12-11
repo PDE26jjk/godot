@@ -1,0 +1,21 @@
+<Project>
+  <!--
+    The engine builds through SCons, so its real include roots live in
+    build.ninja: "/I." for the tree and "/Imodules/custom_renderer" for the module,
+    because modules/custom_renderer/SCsub prepends that path. The generated
+    godot.vcxproj is a Makefile project whose props carry only compiler switches,
+    so an editor that reads the project model alone has no include path at all and
+    cannot resolve the module's own includes ("gpu/...", "frame/...", even
+    "core/..." which exists only inside the module).
+
+    This file is imported by MSBuild before the project, and scons vsproj never
+    rewrites it, so the paths survive a regeneration of the solution. It only
+    affects the editor: the build runs the batch file, and AdditionalInclude-
+    Directories is not part of it.
+  -->
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <AdditionalIncludeDirectories>$(MSBuildThisFileDirectory);$(MSBuildThisFileDirectory)modules\custom_renderer;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+  </ItemDefinitionGroup>
+</Project>
