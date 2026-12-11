@@ -124,6 +124,72 @@ enum TextureSizeMode {
 
 // The sizes one call renders into. A feature that derives a size reads them from
 // here instead of the render buffers, so a sub-view can size its own targets.
+// What every pass of a frame has to agree on and no feature may set: the renderer
+// fixes them at startup, a pass reads them from the context, and a pass that says it
+// assumes something else is reported by the validation mode.
+struct FrameConventions {
+	// Reversed Z: the renderer clears depth to zero, so a nearer sample compares
+	// greater and a depth test is "greater".
+	bool reversed_depth = true;
+	float depth_clear = 0.0f;
+
+	// Luminance is in nits and exposure in EV100.
+	float exposure_min_ev = -10.0f;
+	float exposure_max_ev = 20.0f;
+
+	// The largest finite half. A value that accumulates in a half precision target
+	// stays below it, or the sum becomes an infinity that no later pass can undo.
+	float half_max = 65504.0f;
+
+	// The tile of the tile and binning passes.
+	uint32_t tile_size = 32;
+
+	// How a pass that produces a half resolution input samples it: four taps on a
+	// rotated grid, in pixels of the full resolution.
+	enum HalfResPattern {
+		HALF_RES_ROTATED_GRID_4,
+	};
+	HalfResPattern half_res_pattern = HALF_RES_ROTATED_GRID_4;
+
+	// Fixed at startup: one instance for the life of the renderer.
+	static const FrameConventions &get() {
+		static const FrameConventions conventions;
+		return conventions;
+	}
+
+	float clamp_for_half_accumulation(float p_value) const {
+		return CLAMP(p_value, -half_max, half_max);
+	}
+
+	// One of the four taps of the rotated grid, as an offset in pixels of the full
+	// resolution, so the caller adds it to a full resolution pixel coordinate.
+	Vector2 half_res_offset(uint32_t p_index) const {
+		static const real_t offsets[4][2] = {
+			{ -0.375f, -0.125f },
+			{ 0.125f, -0.375f },
+			{ 0.375f, 0.125f },
+			{ -0.125f, 0.375f },
+		};
+		const uint32_t index = p_index % 4;
+		return Vector2(offsets[index][0], offsets[index][1]);
+	}
+
+	FrameConventions() = default;
+
+	bool operator==(const FrameConventions &p_other) const {
+		return reversed_depth == p_other.reversed_depth &&
+				depth_clear == p_other.depth_clear &&
+				exposure_min_ev == p_other.exposure_min_ev &&
+				exposure_max_ev == p_other.exposure_max_ev &&
+				half_max == p_other.half_max &&
+				tile_size == p_other.tile_size &&
+				half_res_pattern == p_other.half_res_pattern;
+	}
+
+	// Which fields differ, for the report. Empty when nothing does.
+	Vector<String> describe_differences(const FrameConventions &p_other) const;
+};
+
 struct FrameSize {
 	Vector2i internal_size;
 	Vector2i target_size;

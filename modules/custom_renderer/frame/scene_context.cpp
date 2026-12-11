@@ -32,6 +32,7 @@
 #include "frame/scene_context.h"
 
 #include "frame/history_resource.h"
+#include "gpu/clustered_deferred_contracts.h"
 
 #include "servers/rendering/renderer_rd/storage_rd/render_data_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/render_scene_buffers_rd.h"
@@ -138,6 +139,29 @@ void SceneContext::apply_frame_wide_inputs() {
 			frame_size.internal_size);
 }
 
+Vector<String> FrameConventions::describe_differences(const FrameConventions &p_other) const {
+	Vector<String> differences;
+	if (reversed_depth != p_other.reversed_depth) {
+		differences.push_back("depth convention");
+	}
+	if (depth_clear != p_other.depth_clear) {
+		differences.push_back("depth clear");
+	}
+	if (exposure_min_ev != p_other.exposure_min_ev || exposure_max_ev != p_other.exposure_max_ev) {
+		differences.push_back("exposure range");
+	}
+	if (half_max != p_other.half_max) {
+		differences.push_back("half accumulation clamp");
+	}
+	if (tile_size != p_other.tile_size) {
+		differences.push_back("tile size");
+	}
+	if (half_res_pattern != p_other.half_res_pattern) {
+		differences.push_back("half resolution sampling");
+	}
+	return differences;
+}
+
 namespace {
 
 bool check(bool p_condition, const char *p_message, String &r_error) {
@@ -230,6 +254,64 @@ bool SceneContext::run_self_test(String &r_error) {
 		return false;
 	}
 	graph.end_frame();
+
+	// The conventions are one object fixed at startup, and a value that accumulates
+	// in half precision stays inside the range they name.
+	const FrameConventions &conventions = FrameConventions::get();
+	if (!check(&conventions == &FrameConventions::get(),
+				"the conventions are not one fixed object", r_error) ||
+			!check(Math::is_equal_approx(conventions.clamp_for_half_accumulation(70000.0f),
+							conventions.half_max),
+					"an accumulated value was not clamped to the half range", r_error) ||
+			!check(Math::is_equal_approx(conventions.clamp_for_half_accumulation(-70000.0f),
+							-conventions.half_max),
+					"a negative accumulated value was not clamped", r_error) ||
+			!check(conventions.tile_size == ClusteredDeferred::TILE_SIZE,
+					"the tile convention disagrees with the tile the passes use", r_error)) {
+		return false;
+	}
+
+	// A pass that assumes another convention is reported, and the report names the
+	// pass and the field; a pass that assumes the frame's is not.
+	FrameGraph assumed_graph;
+	assumed_graph.set_validation_enabled(true);
+	assumed_graph.begin_frame(frame);
+	const ResourceHandle assumed_target = assumed_graph.create_texture("target", TextureDesc());
+	const ResourceHandle assumed_scene = assumed_graph.external_texture("scene", RID());
+	FrameGraph::PassBuilder agreeing =
+			assumed_graph.add_pass("Agreeing", PASS_COMPUTE, ANCHOR_OPAQUE);
+	agreeing.write(assumed_target);
+	agreeing.keep();
+	agreeing.assume_conventions(conventions);
+	FrameConventions other = conventions;
+	other.reversed_depth = false;
+	FrameGraph::PassBuilder wrong =
+			assumed_graph.add_pass("Wrong", PASS_COMPUTE, ANCHOR_POST_OPAQUE);
+	wrong.write(assumed_scene);
+	wrong.assume_conventions(other);
+
+	String assumed_error;
+	if (!assumed_graph.compile(assumed_error)) {
+		r_error = assumed_error;
+		return false;
+	}
+	int mismatches = 0;
+	for (const FrameGraph::ValidationReport &report : assumed_graph.get_reports()) {
+		if (report.kind != FrameGraph::ValidationReport::CONVENTION_MISMATCH) {
+			continue;
+		}
+		mismatches++;
+		if (!report.message.contains("Wrong") ||
+				!report.message.contains("depth convention")) {
+			r_error = "the convention report does not name the pass and the field";
+			return false;
+		}
+	}
+	if (!check(mismatches == 1, "the pass that assumes another convention was not reported once",
+				r_error)) {
+		return false;
+	}
+	assumed_graph.end_frame();
 	return true;
 }
 

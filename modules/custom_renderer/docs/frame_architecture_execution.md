@@ -825,6 +825,37 @@ of the identity field. A file-writing run was made with
 The device half of this pass is recorded in 7.15: the executor is checked on a
 real device, so the paragraph below no longer describes what is missing.
 
+### 7.20 Task 4.4, the frame conventions
+
+`FrameConventions` states the six things every pass of a frame has to agree on and no
+feature may set: reversed Z with a depth clear of zero, luminance in nits with an
+exposure range of −10 to 20 EV100, the largest finite half as the clamp of a value
+that accumulates, the tile of the tile and binning passes, and the rotated grid of
+four taps a pass that produces a half resolution input samples with.
+
+`FrameConventions::get()` is one object for the life of the renderer, so "fixed at
+startup" is a property of the type rather than a promise: there is no setter and no
+copy that anyone can hand to a pass. `SceneContext::get_conventions()` hands that
+same object out, and `clamp_for_half_accumulation()` and `half_res_offset()` are the
+two operations a pass needs from it.
+
+The tile is not a second copy of the number: the self-test holds the convention
+against `ClusteredDeferred::TILE_SIZE`, so a change in one without the other fails the
+check instead of drifting.
+
+A pass that was written against something else says so with
+`PassBuilder::assume_conventions()`. The scan reports `CONVENTION_MISMATCH` when the
+assumption differs from the frame's and names the pass and the fields
+(`depth convention`, `depth clear`, `exposure range`, `half accumulation clamp`,
+`tile size`, `half resolution sampling`). A pass that reads the conventions from the
+context declares nothing and is never reported, which is the normal case.
+
+Verified in `[SceneContext]`: the conventions are one object, a value of either sign
+is clamped to the half range, the tile agrees with the passes' own constant, a pass
+that assumes the frame's conventions is silent, and a pass that flips the depth
+convention is reported exactly once with the pass name and the field. The transparent
+fixture keeps its hash (`0a219633`) and the module builds with no warning.
+
 ### 7.19 Task 4.3, the frame-wide inputs
 
 The context now carries what the whole frame shares and what it needs from the frame

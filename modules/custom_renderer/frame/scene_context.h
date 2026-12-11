@@ -126,6 +126,10 @@ public:
 	const Projection &get_view_projection() const { return jittered_projection; }
 	bool is_camera_orthogonal() const { return camera_orthogonal; }
 
+	// The conventions every pass of the frame has to agree on. Fixed at startup, so
+	// this is the same object for every call.
+	const FrameConventions &get_conventions() const { return FrameConventions::get(); }
+
 	// A feature sets these while the scene is updated; the adapter applies them once.
 	void set_jitter(const Vector2 &p_jitter);
 	void set_exposure_normalization(float p_exposure);

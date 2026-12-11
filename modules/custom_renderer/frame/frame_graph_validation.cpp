@@ -76,6 +76,16 @@ bool FrameGraph::_validate_static() {
 					ResourceHandle(), PassHandle(),
 					vformat("%s is in the schedule but attaches no record callback", pass.name));
 		}
+		// A pass written against another convention writes values the passes that assume
+		// the frame's cannot read, so the mismatch is reported rather than rendered.
+		if (pass.assumes_conventions && !(pass.assumed_conventions == FrameConventions::get())) {
+			const Vector<String> differences =
+					FrameConventions::get().describe_differences(pass.assumed_conventions);
+			_report(ValidationReport::CONVENTION_MISMATCH, pass_order[order],
+					ResourceHandle(), PassHandle(),
+					vformat("%s assumes other frame conventions: %s", pass.name,
+							differences.is_empty() ? String("-") : String(", ").join(differences)));
+		}
 		// A traced pass with no structure has nothing to trace.
 		if (pass.kind == PASS_RAYTRACE && !pass.trace_structure.is_valid() &&
 				is_pass_live(pass_order[order])) {

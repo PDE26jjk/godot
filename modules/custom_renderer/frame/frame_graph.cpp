@@ -381,6 +381,14 @@ void FrameGraph::PassBuilder::read_snapshot(ResourceHandle p_resource) {
 	record->snapshots.push_back(p_resource);
 }
 
+void FrameGraph::PassBuilder::assume_conventions(const FrameConventions &p_conventions) {
+	ERR_FAIL_COND_MSG(!graph, "assume_conventions: the builder is not attached to a graph.");
+	PassRecord *record = graph->_get_pass(get_handle(), "assume_conventions");
+	ERR_FAIL_NULL(record);
+	record->assumes_conventions = true;
+	record->assumed_conventions = p_conventions;
+}
+
 void FrameGraph::PassBuilder::trace(ResourceHandle p_structure, uint32_t p_instance_mask,
 		uint32_t p_ray_flags) {
 	ERR_FAIL_COND_MSG(!graph, "trace: the builder is not attached to a graph.");

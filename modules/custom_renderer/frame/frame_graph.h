@@ -183,6 +183,11 @@ public:
 		ResourceHandle copy_source;
 		ResourceHandle copy_target;
 
+		// The conventions a pass says it assumes. Empty means it assumes whatever the
+		// frame uses, which is what every pass that reads them from the context does.
+		bool assumes_conventions = false;
+		FrameConventions assumed_conventions;
+
 		// A traced pass names the structure it traces, which instances it may hit and
 		// how it traverses them. The structure is a read like any other, so the pass
 		// that built it is kept by it when that producer is inside the graph.
@@ -213,6 +218,10 @@ public:
 		// later pass overwrites it. The compilation inserts the copy; when no later
 		// pass writes the resource, the read is an ordinary one.
 		void read_snapshot(ResourceHandle p_resource);
+		// States the conventions this pass assumes. A pass that reads them from the
+		// context needs no call; one written against another convention says so and is
+		// reported instead of rendering something nobody can interpret.
+		void assume_conventions(const FrameConventions &p_conventions);
 		// A traced pass declares the structure it traces, the instance mask it may hit
 		// and how it traverses. The structure is recorded as a read as well.
 		void trace(ResourceHandle p_structure, uint32_t p_instance_mask = 0xFF,
@@ -317,6 +326,9 @@ public:
 			// A pass that survived the removal and has nothing to record, so it would
 			// run and do nothing.
 			PASS_WITHOUT_RECORD,
+			// A pass that assumes conventions the frame does not use, so what it writes
+			// cannot be read by the passes that assume the frame's.
+			CONVENTION_MISMATCH,
 			// A traced pass that names no structure, so it has nothing to trace.
 			TRACE_WITHOUT_STRUCTURE,
 			// A history read at record time that names another frame than the one the
