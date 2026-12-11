@@ -62,8 +62,8 @@ public:
 	// is a set, not a list of requests.
 	void enqueue(uint64_t p_key, uint32_t p_cost = 1);
 	// Runs the update of this engine frame unless the frame already had one, and hands
-	// out the items that fit p_budget. Returns false when the frame already updated;
-	// r_items is empty then.
+	// out the items that fit p_budget, leaving larger items in the queue. Returns
+	// false when the frame already updated; r_items is empty then.
 	bool update(uint64_t p_engine_frame, uint32_t p_budget, Vector<Item> &r_items);
 
 	// Whether the result of a key exists, that is, whether the item was ever handed
@@ -84,9 +84,7 @@ private:
 	bool updated_once = false;
 };
 
-// Exercises the two rules and the budget: a queued set, a frame that updates once, a
-// remainder that survives to the next frame, and an item too expensive for a budget
-// that still runs rather than starving the queue.
+// Exercises the queued set, one update per engine frame, and the strict budget.
 bool run_cross_frame_cache_self_test(String &r_error);
 
 #endif // RENDER_FEATURE_H

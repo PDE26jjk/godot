@@ -57,23 +57,20 @@ bool CrossFrameCache::update(uint64_t p_engine_frame, uint32_t p_budget,
 		return true;
 	}
 
-	uint32_t used = 0;
-	uint32_t taken = 0;
-	while (taken < queue.size()) {
-		const Item &item = queue[taken];
-		// An item that costs more than the whole budget runs alone. Waiting for a
-		// budget it can never fit would stall the queue for good.
-		if (used > 0 && used + item.cost > p_budget) {
-			break;
+	uint32_t remaining = p_budget;
+	int retained = 0;
+	for (const Item item : queue) {
+		if (item.cost > remaining) {
+			queue.write[retained++] = item;
+			continue;
 		}
-		used += item.cost;
+		remaining -= item.cost;
 		r_items.push_back(item);
 		queued.erase(item.key);
 		ready.insert(item.key);
-		taken++;
 	}
-	if (taken > 0) {
-		queue = queue.slice(taken);
+	if (retained < queue.size()) {
+		queue.resize(retained);
 	}
 	return true;
 }
@@ -155,13 +152,21 @@ bool run_cross_frame_cache_self_test(String &r_error) {
 		return false;
 	}
 
-	// An item that costs more than the budget runs alone instead of starving.
+	// An oversized item stays queued and smaller items can still use the budget.
 	cache.clear();
-	cache.enqueue(7, 100);
+	cache.enqueue(7, UINT32_MAX);
+	cache.enqueue(8, 4);
+	cache.enqueue(9, 1);
 	Vector<CrossFrameCache::Item> expensive;
 	if (!check(cache.update(13, 4, expensive), "the expensive frame did not update", r_error) ||
-			!check(expensive.size() == 1, "an expensive item starved the queue", r_error) ||
-			!check(cache.has_result(7), "an expensive item left no result", r_error)) {
+			!check(expensive.size() == 1 && expensive[0].key == 8 && cache.has_result(8),
+					"an expensive item prevented affordable work", r_error) ||
+			!check(cache.get_queue_size() == 2 && !cache.has_result(7) && !cache.has_result(9),
+					"the update exceeded the budget or dropped deferred work", r_error) ||
+			!check(cache.update(14, UINT32_MAX, expensive) && expensive.size() == 1 &&
+							expensive[0].key == 7 && cache.has_result(7) &&
+							cache.get_queue_size() == 1,
+					"an item did not run once its full budget was available", r_error)) {
 		return false;
 	}
 	return true;
