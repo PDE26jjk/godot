@@ -690,6 +690,17 @@ ResourceHandle FrameGraph::create_list(const String &p_name, const ListDesc &p_d
 	return handle;
 }
 
+ResourceHandle FrameGraph::external_list(const String &p_name, const ListDesc &p_desc, const void *p_data) {
+	ERR_FAIL_COND_V(p_desc.capacity > 0 && !p_data, {});
+	const ResourceHandle handle = _add_resource(p_name, RESOURCE_LIST);
+	ResourceRecord &record = resources.write[handle.index];
+	record.list = p_desc;
+	record.external_list_data = p_data;
+	record.lifetime = LIFETIME_EXTERNAL;
+	_refresh_statistics();
+	return handle;
+}
+
 ResourceHandle FrameGraph::external_texture(const String &p_name, RID p_texture) {
 	ResourceHandle handle = _add_resource(p_name, RESOURCE_TEXTURE);
 	ResourceRecord &record = resources.write[handle.index];

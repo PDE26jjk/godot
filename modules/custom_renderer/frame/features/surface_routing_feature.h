@@ -32,7 +32,30 @@
 #ifndef SURFACE_ROUTING_FEATURE_H
 #define SURFACE_ROUTING_FEATURE_H
 
-// Filled by task 6.2 of the frame architecture change. The
-// interface it declares is agreed in docs/frame_architecture_execution.md.
+#include "frame/render_feature.h"
+
+class ClusteredShadingStrategy;
+class RenderDataRD;
+
+class SurfaceRoutingFeature : public RenderFeature {
+public:
+	struct Lists {
+		ResourceHandle draws;
+		ResourceHandle batches;
+		ResourceHandle scene_instances;
+	};
+
+private:
+	ClusteredShadingStrategy &strategy;
+	Lists lists;
+
+public:
+	explicit SurfaceRoutingFeature(ClusteredShadingStrategy &p_strategy) : strategy(p_strategy) {}
+
+	StringName get_name() const override { return "surface_routing"; }
+	void collect(RenderDataRD *p_render_data, RID p_framebuffer);
+	void add_passes(FrameGraph &p_graph, SceneContext &p_scene) override;
+	const Lists &get_lists() const { return lists; }
+};
 
 #endif // SURFACE_ROUTING_FEATURE_H

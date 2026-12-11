@@ -62,6 +62,7 @@ public:
 		// gets its RID when it is resolved, and a history gets the buffer of the
 		// frame the reader named.
 		RID external_rid;
+		const void *external_list_data = nullptr;
 		RID resolved_rid;
 		uint32_t generation = 0;
 
@@ -144,6 +145,19 @@ public:
 		RID work_list(ResourceHandle p_handle);
 		RID acceleration_structure(ResourceHandle p_handle);
 		void *list(ResourceHandle p_handle);
+		template <typename T>
+		Span<T> read_list(ResourceHandle p_handle) {
+			ERR_FAIL_NULL_V(graph, {});
+			const ResourceRecord *record = graph->get_resource(p_handle);
+			ERR_FAIL_COND_V(!record || record->kind != RESOURCE_LIST ||
+							record->list.element_size != sizeof(T), {});
+			if (!graph->_check_declared_access(pass, p_handle, "list")) {
+				return {};
+			}
+			const void *data = record->lifetime == LIFETIME_EXTERNAL ?
+					record->external_list_data : graph->get_list_data(p_handle);
+			return Span<T>(static_cast<const T *>(data), record->list.capacity);
+		}
 		uint32_t generation(ResourceHandle p_handle) const;
 	};
 
@@ -385,6 +399,7 @@ public:
 	ResourceHandle create_texture(const String &p_name, const TextureDesc &p_desc);
 	ResourceHandle create_buffer(const String &p_name, const BufferDesc &p_desc);
 	ResourceHandle create_list(const String &p_name, const ListDesc &p_desc);
+	ResourceHandle external_list(const String &p_name, const ListDesc &p_desc, const void *p_data);
 	// A work list: the storage of the items and the layout of the indirect records
 	// that read it. The counter is an ordinary buffer that the producer writes.
 	ResourceHandle create_work_list(const String &p_name, const WorkListDesc &p_desc);

@@ -35,9 +35,10 @@
 #include "servers/rendering/renderer_rd/storage_rd/render_scene_buffers_rd.h"
 
 bool ClusteredShadingStrategy::prepare(Frame &p_frame) {
-	if (!_prepare_scene(p_frame.render_data, p_frame.framebuffer)) {
+	if (!_begin_scene(p_frame.render_data)) {
 		return false;
 	}
+	surface_routing.collect(p_frame.render_data, p_frame.framebuffer);
 	p_frame.begin(gpu_storage->get_current_slot());
 	render_features.build(p_frame.context);
 
@@ -48,11 +49,15 @@ bool ClusteredShadingStrategy::prepare(Frame &p_frame) {
 	const ResourceHandle target = p_frame.graph.external_texture("Scene Color", color);
 	p_frame.graph.export_resource(target);
 	auto pass = p_frame.graph.add_pass("Clustered Scene", PASS_UNSAFE, ANCHOR_OPAQUE);
+	const auto &lists = surface_routing.get_lists();
+	pass.read(lists.draws);
+	pass.read(lists.batches);
+	pass.read(lists.scene_instances);
 	pass.write(target);
-	pass.record([](FrameGraph::PassContext &, void *p_data) {
+	pass.record([](FrameGraph::PassContext &p_pass, void *p_data) {
 		Frame &frame = *static_cast<Frame *>(p_data);
 		auto *strategy = static_cast<ClusteredShadingStrategy *>(frame.strategy);
-		strategy->_record_scene(frame.render_data, frame.framebuffer, frame.clear_color);
+		strategy->_record_scene(p_pass, frame.render_data, frame.framebuffer, frame.clear_color);
 	}, &p_frame);
 	String error;
 	ERR_FAIL_COND_V_MSG(!p_frame.graph.compile(error), false, error);

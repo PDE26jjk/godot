@@ -231,7 +231,7 @@ public:
 	void clear_group_records();
 	bool frame_begin();
 	bool build_group_table();
-	bool cull(RID p_record_buffer, const Vector<GPUScene::VisibleInstance> &p_entries);
+	bool cull(RID p_record_buffer, Span<GPUScene::VisibleInstance> p_entries);
 	void release();
 
 	RID get_entry_buffer() const;

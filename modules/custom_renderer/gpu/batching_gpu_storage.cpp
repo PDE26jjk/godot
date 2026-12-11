@@ -1293,7 +1293,7 @@ bool GPUSceneCulling::build_group_table() {
 
 bool GPUSceneCulling::cull(
 		RID p_record_buffer,
-		const Vector<GPUScene::VisibleInstance> &p_entries) {
+		Span<GPUScene::VisibleInstance> p_entries) {
 	if (!initialized || !table_built || p_record_buffer.is_null()) {
 		return false;
 	}

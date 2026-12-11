@@ -40,6 +40,7 @@
 #include "core/custom_shading_strategy.h"
 #include "core/forward_material_compatibility.h"
 #include "frame/render_feature.h"
+#include "frame/features/surface_routing_feature.h"
 #include "gpu/gpu_scene_culling.h"
 
 class CustomGeometryInstance;
@@ -49,13 +50,16 @@ class SceneCountReceiver;
 class ClusteredShadingStrategy : public CustomShadingStrategy {
 	friend class ClusterStatisticsReceiver;
 	friend class SceneCountReceiver;
+	friend class SurfaceRoutingFeature;
 
 	static constexpr uint32_t SAMPLER_CLASS_COUNT = 12;
 
 	ForwardSceneMaterialPass *forward_material_compatibility_pass = nullptr;
 	RenderFeatureRegistry render_features;
-	bool _prepare_scene(RenderDataRD *p_render_data, RID p_framebuffer);
-	void _record_scene(RenderDataRD *p_render_data, RID p_framebuffer, const Color &p_clear_color);
+	SurfaceRoutingFeature surface_routing{ *this };
+	bool _begin_scene(RenderDataRD *p_render_data);
+	void _record_scene(FrameGraph::PassContext &p_pass, RenderDataRD *p_render_data, RID p_framebuffer,
+			const Color &p_clear_color);
 	LocalVector<ForwardSceneMaterialPass::DrawItem> forward_material_items;
 
 	enum ShaderMode {
