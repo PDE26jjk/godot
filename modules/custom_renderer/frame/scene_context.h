@@ -99,6 +99,12 @@ public:
 	void begin(RenderDataRD *p_render_data, uint32_t p_frame_slot,
 			HistoryResource *p_viewport_history, PreviousFrameState *p_previous,
 			double p_time);
+	// The same opening from the values themselves. begin() reads them from the engine
+	// and calls this; a test calls it directly, because the jitter rule is about these
+	// values and not about the engine.
+	void begin_inputs(const FrameSize &p_size, RD::DataFormat p_target_format,
+			const Transform3D &p_camera_transform, const Projection &p_camera_projection,
+			bool p_camera_orthogonal, uint32_t p_frame_slot);
 	// Closes the graph. Safe to leave to the destructor, which every return path does.
 	void end();
 
@@ -124,6 +130,10 @@ public:
 	const Projection &get_camera_projection() const { return camera_projection; }
 	// The projection the passes of this frame read.
 	const Projection &get_view_projection() const { return jittered_projection; }
+	// The transform the engine built its light and decal buffers from, before this
+	// call opened. The jitter never touches it, so a jittered frame keeps the buffers
+	// of the unjittered camera instead of rebuilding them.
+	const Transform3D &get_light_buffer_transform() const { return camera_transform; }
 	bool is_camera_orthogonal() const { return camera_orthogonal; }
 
 	// The conventions every pass of the frame has to agree on. Fixed at startup, so

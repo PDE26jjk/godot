@@ -825,6 +825,31 @@ of the identity field. A file-writing run was made with
 The device half of this pass is recorded in 7.15: the executor is checked on a
 real device, so the paragraph below no longer describes what is missing.
 
+### 7.21 Task 4.5, the jitter goes into the projection only
+
+The rule is one line of arithmetic and one line of ownership. The arithmetic lives in
+`apply_subpixel_jitter()` and touches the last column of the projection, which the
+self-test asserts on both sides: the last column moves, the first, second and fourth
+do not. The ownership is the context keeping the transform exactly as the engine
+handed it, exposed as `get_light_buffer_transform()` — the same value
+`update_light_buffers()` and `update_decal_buffer()` received in
+`core/custom_scene_renderer.cpp` before `prepare()` ran.
+
+To check that without a `RenderDataRD`, `begin()` was split: it reads the engine's
+values and calls `begin_inputs()`, which is what a test calls directly. So the
+self-test opens a call with a real transform and projection, sets a jitter the way a
+feature will, applies it, and holds three things: the camera transform is unchanged
+value for value, the light buffer transform is that same transform, and only the last
+column of the view projection moved.
+
+A jittered frame therefore keeps the light and decal buffers of the unjittered
+camera: nothing in the context writes the transform, and the passes read
+`get_view_projection()` while the buffers were built from `get_light_buffer_transform()`.
+
+The three fixtures keep their hashes (`dbdf6bc4`, `445a78a6`, `0a219633`) — the
+renderer goes through `begin_inputs()` now and the values it passes are the ones it
+read from `scene_data`, so the frame is the same frame.
+
 ### 7.20 Task 4.4, the frame conventions
 
 `FrameConventions` states the six things every pass of a frame has to agree on and no

@@ -63,6 +63,26 @@ void SceneContext::begin(RenderDataRD *p_render_data, uint32_t p_frame_slot,
 
 	render_data = p_render_data;
 	scene_data = p_render_data->scene_data;
+	FrameSize engine_size;
+	RD::DataFormat engine_format = RD::DATA_FORMAT_MAX;
+	Transform3D engine_transform;
+	Projection engine_projection;
+	bool engine_orthogonal = false;
+	Ref<RenderSceneBuffersRD> buffers = p_render_data->render_buffers;
+	if (buffers.is_valid()) {
+		engine_size.internal_size = buffers->get_internal_size();
+		engine_size.target_size = buffers->get_target_size();
+		engine_size.view_count = buffers->get_view_count();
+		engine_format = buffers->get_base_data_format();
+	}
+	if (p_render_data->scene_data) {
+		engine_transform = p_render_data->scene_data->cam_transform;
+		engine_projection = p_render_data->scene_data->cam_projection;
+		engine_orthogonal = p_render_data->scene_data->cam_orthogonal;
+	}
+	begin_inputs(engine_size, engine_format, engine_transform, engine_projection,
+			engine_orthogonal, p_frame_slot);
+
 	viewport_history = p_viewport_history;
 	// The state of this call is written back to the same place, so the next call of
 	// this viewport reads what this one saw.
@@ -71,21 +91,22 @@ void SceneContext::begin(RenderDataRD *p_render_data, uint32_t p_frame_slot,
 	time = p_time;
 	frame_slot = p_frame_slot;
 
-	// The sizes are resolved once: a call cannot change them, and every target the
-	// call creates is measured against them.
-	Ref<RenderSceneBuffersRD> buffers = p_render_data->render_buffers;
-	if (buffers.is_valid()) {
-		frame_size.internal_size = buffers->get_internal_size();
-		frame_size.target_size = buffers->get_target_size();
-		frame_size.view_count = buffers->get_view_count();
-		target_format = buffers->get_base_data_format();
-	}
+}
 
-	if (scene_data) {
-		camera_transform = scene_data->cam_transform;
-		camera_projection = scene_data->cam_projection;
-		camera_orthogonal = scene_data->cam_orthogonal;
-	}
+void SceneContext::begin_inputs(const FrameSize &p_size, RD::DataFormat p_target_format,
+		const Transform3D &p_camera_transform, const Projection &p_camera_projection,
+		bool p_camera_orthogonal, uint32_t p_frame_slot) {
+	ERR_FAIL_COND_MSG(open, "begin_inputs: the context of this call is already open.");
+
+	frame_size = p_size;
+	target_format = p_target_format;
+	// The transform is kept exactly as the engine gave it: the light and decal buffers
+	// were built from it before this call, and the jitter only ever reaches the
+	// projection.
+	camera_transform = p_camera_transform;
+	camera_projection = p_camera_projection;
+	camera_orthogonal = p_camera_orthogonal;
+	frame_slot = p_frame_slot;
 
 	graph.begin_frame(frame_size);
 	jittered_projection = camera_projection;
@@ -312,6 +333,32 @@ bool SceneContext::run_self_test(String &r_error) {
 		return false;
 	}
 	assumed_graph.end_frame();
+
+	// The jitter reaches the projection and nothing else. The transform the engine
+	// built its light and decal buffers from is the one the call opened with, value
+	// for value, so a jittered frame keeps those buffers instead of rebuilding them.
+	{
+		SceneContext jittered_context;
+		const Transform3D camera(Basis::from_euler(Vector3(0.2, 0.4, 0.1)), Vector3(4.0, 5.0, 6.0));
+		jittered_context.begin_inputs(frame, RD::DATA_FORMAT_R8G8B8A8_UNORM, camera, base,
+				false, 3);
+		jittered_context.set_jitter(Vector2(0.25, -0.5));
+		jittered_context.apply_frame_wide_inputs();
+		const Projection &view = jittered_context.get_view_projection();
+		if (!check(jittered_context.get_camera_transform() == camera,
+					"the jitter moved the camera transform", r_error) ||
+				!check(jittered_context.get_light_buffer_transform() == camera,
+						"the light buffer transform is not the unjittered one", r_error) ||
+				!check(!Math::is_equal_approx(view.columns[2].x, base.columns[2].x),
+						"a jittered frame kept the unjittered projection", r_error) ||
+				!check(Math::is_equal_approx(view.columns[0].x, base.columns[0].x) &&
+								Math::is_equal_approx(view.columns[1].y, base.columns[1].y) &&
+								Math::is_equal_approx(view.columns[3].w, base.columns[3].w),
+						"the jitter moved more than the last column of the projection", r_error)) {
+			return false;
+		}
+		jittered_context.end();
+	}
 	return true;
 }
 
