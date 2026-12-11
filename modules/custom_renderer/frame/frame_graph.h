@@ -266,8 +266,8 @@ public:
 	// passes out of the dump files, because the call it belongs to writes the dump.
 	void set_dump_suppressed(bool p_suppressed) { dump_suppressed = p_suppressed; }
 	// The number this call is dumped under.
-	uint64_t get_frame_number() const { return frame_number != 0 ? frame_number : stand_in_number; }
-	// Rotates the history buffers and releases the transients of the call.
+	uint64_t get_frame_number() const { return frame_number != UINT64_MAX ? frame_number : stand_in_number; }
+	// Writes the dump and releases the transients of the call.
 	void end_frame();
 	// Drops every record without rotating a history, for a call that failed. The
 	// pooled resources survive it: only release() frees them.
@@ -451,7 +451,7 @@ private:
 	// The number of the call when the adapter names no frame: one counter for the
 	// process, because two graphs of one frame would otherwise both be call one.
 	uint64_t stand_in_number = 0;
-	uint64_t frame_number = 0;
+	uint64_t frame_number = UINT64_MAX;
 	bool dump_suppressed = false;
 
 	// Gives a resource the name a capture shows, so a dump and a RenderDoc capture

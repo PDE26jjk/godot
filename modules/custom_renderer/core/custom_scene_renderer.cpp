@@ -462,6 +462,7 @@ void CustomSceneRenderer::RenderBufferDataCustom::configure(RenderSceneBuffersRD
 
 void CustomSceneRenderer::RenderBufferDataCustom::free_data() {
 	viewport_history.release();
+	frame_history = ViewportFrameHistory();
 	history_size = Size2i();
 	render_buffers = nullptr;
 }
@@ -669,7 +670,7 @@ void CustomSceneRenderer::_render_scene(RenderDataRD *p_render_data, const Color
 	SceneContext scene_context;
 	const double now = double(OS::get_singleton()->get_ticks_usec()) * 1e-6;
 	scene_context.begin(p_render_data, shading_strategy->get_prepared_frame_slot(),
-			&rb_data->get_viewport_history(), &rb_data->get_previous_frame(), now,
+			&rb_data->get_viewport_history(), &rb_data->get_frame_history(), now,
 			Engine::get_singleton()->get_frames_drawn(), rb_data->get_graph());
 	scene_context.apply_frame_wide_inputs();
 	if (OS::get_singleton()->get_environment("CUSTOM_RENDERER_SCENE_CONTEXT_LOG") == "1") {
@@ -752,7 +753,7 @@ void CustomSceneRenderer::_render_scene(RenderDataRD *p_render_data, const Color
 	_render_buffers_post_process_and_tonemap(p_render_data, use_msaa);
 	CUSTOM_RENDERER_PROFILE_STAGE("Composite + Tonemap");
 	CUSTOM_RENDERER_PROFILE_STAGE("Scene Complete");
-	rb_data->get_viewport_history().rotate();
+	scene_context.complete();
 }
 
 void CustomSceneRenderer::_render_material(const Transform3D &p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, const PagedArray<RenderGeometryInstance *> &p_instances, RID p_framebuffer, const Rect2i &p_region, float p_exposure_normalization) {

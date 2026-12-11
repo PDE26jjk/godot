@@ -50,15 +50,17 @@ struct PreviousFrameState {
 	Projection jittered_projection;
 	double time = 0.0;
 	bool valid = false;
+};
 
-	void store(const Transform3D &p_transform, const Projection &p_projection,
-			const Projection &p_jittered, double p_time) {
-		camera_transform = p_transform;
-		camera_projection = p_projection;
-		jittered_projection = p_jittered;
-		time = p_time;
-		valid = true;
-	}
+// Calls in the same engine frame all read the preceding successful frame.
+class ViewportFrameHistory {
+	PreviousFrameState previous;
+	PreviousFrameState latest;
+	uint64_t latest_frame = 0;
+
+public:
+	const PreviousFrameState &get_previous(uint64_t p_frame) const;
+	void commit(uint64_t p_frame, const PreviousFrameState &p_state);
 };
 
 // The inputs the whole frame shares. A feature sets them while the scene is updated
@@ -101,7 +103,7 @@ public:
 	// resolves the sizes. The engine's data and the history are only borrowed.
 	// p_graph is the viewport's graph: this call closes it but does not own it.
 	void begin(RenderDataRD *p_render_data, uint32_t p_frame_slot,
-			HistoryResource *p_viewport_history, PreviousFrameState *p_previous,
+			HistoryResource *p_viewport_history, ViewportFrameHistory *p_frame_history,
 			double p_time, uint64_t p_frame_number, FrameGraph &p_graph);
 	// The same opening from the values themselves. begin() reads them from the engine
 	// and calls this; a test calls it directly, because the jitter rule is about these
@@ -109,7 +111,9 @@ public:
 	void begin_inputs(FrameGraph &p_graph, const FrameSize &p_size,
 			RD::DataFormat p_target_format, const Transform3D &p_camera_transform,
 			const Projection &p_camera_projection, bool p_camera_orthogonal,
-			uint32_t p_frame_slot, uint64_t p_frame_number = 0);
+			uint32_t p_frame_slot, uint64_t p_frame_number = UINT64_MAX);
+	// Publishes history after the caller has rendered successfully.
+	void complete();
 	// Closes the graph. Safe to leave to the destructor, which every return path does.
 	void end();
 
@@ -212,9 +216,7 @@ private:
 	RD::DataFormat target_format = RD::DATA_FORMAT_MAX;
 	Transform3D camera_transform;
 	Projection camera_projection;
-	// The state of the call after this one is written back here by end(), which is
-	// what makes the matrices of the next call point at this one.
-	PreviousFrameState *next_previous = nullptr;
+	ViewportFrameHistory *frame_history = nullptr;
 	PreviousFrameState previous;
 	FrameWideInputs inputs;
 	Projection jittered_projection;
@@ -222,9 +224,7 @@ private:
 	uint32_t frame_slot = 0;
 	bool camera_orthogonal = false;
 	bool inputs_applied = false;
-	// A sub-view is a context that is not a call of the engine: it never writes the
-	// matrices of the viewport's next frame.
-	bool sub_view = false;
+	bool completed = false;
 	bool open = false;
 
 	// A sub-view this call owns: its context, its name, and the graph it compiled. The
@@ -235,6 +235,7 @@ private:
 		// while the call that asked for it lives.
 		FrameGraph *graph = nullptr;
 		String name;
+		bool executed = false;
 	};
 	static void _run_sub_view(FrameGraph::PassContext &p_pass_context, void *p_userdata);
 	Vector<SubView *> sub_views;

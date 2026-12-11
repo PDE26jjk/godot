@@ -42,6 +42,18 @@ SceneContext::~SceneContext() {
 	end();
 }
 
+const PreviousFrameState &ViewportFrameHistory::get_previous(uint64_t p_frame) const {
+	return p_frame > latest_frame ? latest : previous;
+}
+
+void ViewportFrameHistory::commit(uint64_t p_frame, const PreviousFrameState &p_state) {
+	if (p_frame != latest_frame) {
+		previous = latest;
+		latest_frame = p_frame;
+	}
+	latest = p_state;
+}
+
 Projection apply_subpixel_jitter(const Projection &p_projection, const Vector2 &p_jitter,
 		const Vector2i &p_size, bool p_orthogonal) {
 	if (p_jitter.is_zero_approx() || p_size.x == 0 || p_size.y == 0) {
@@ -65,7 +77,7 @@ Projection apply_subpixel_jitter(const Projection &p_projection, const Vector2 &
 }
 
 void SceneContext::begin(RenderDataRD *p_render_data, uint32_t p_frame_slot,
-		HistoryResource *p_viewport_history, PreviousFrameState *p_previous,
+		HistoryResource *p_viewport_history, ViewportFrameHistory *p_frame_history,
 		double p_time, uint64_t p_frame_number, FrameGraph &p_graph) {
 	ERR_FAIL_NULL(p_render_data);
 	ERR_FAIL_COND_MSG(open, "begin: the context of this call is already open.");
@@ -93,13 +105,11 @@ void SceneContext::begin(RenderDataRD *p_render_data, uint32_t p_frame_slot,
 			engine_projection, engine_orthogonal, p_frame_slot, p_frame_number);
 
 	viewport_history = p_viewport_history;
-	// The state of this call is written back to the same place, so the next call of
-	// this viewport reads what this one saw.
-	next_previous = p_previous;
-	previous = p_previous ? *p_previous : PreviousFrameState();
+	frame_history = p_frame_history;
+	if (frame_history) {
+		previous = frame_history->get_previous(p_frame_number);
+	}
 	time = p_time;
-	frame_slot = p_frame_slot;
-
 }
 
 void SceneContext::begin_inputs(FrameGraph &p_graph, const FrameSize &p_size,
@@ -123,22 +133,39 @@ void SceneContext::begin_inputs(FrameGraph &p_graph, const FrameSize &p_size,
 	// call that asked for it instead of taking a number of its own.
 	graph->set_frame_number(p_frame_number);
 	graph->begin_frame(frame_size);
+	inputs = FrameWideInputs();
 	jittered_projection = camera_projection;
+	viewport_history = nullptr;
+	frame_history = nullptr;
+	previous = PreviousFrameState();
+	time = 0.0;
 	inputs_applied = false;
+	completed = false;
 	open = true;
+}
+
+void SceneContext::complete() {
+	if (!open || completed) {
+		return;
+	}
+	completed = true;
+	apply_frame_wide_inputs();
+	if (frame_history) {
+		frame_history->commit(get_frame_number(), { camera_transform, camera_projection, jittered_projection, time, true });
+	}
+	if (viewport_history) {
+		viewport_history->rotate();
+	}
+	for (SubView *owned : sub_views) {
+		if (owned->executed) {
+			owned->context->complete();
+		}
+	}
 }
 
 void SceneContext::end() {
 	if (!open) {
 		return;
-	}
-	// The inputs a feature set are applied even if nothing came to read them, so the
-	// matrices of this call are what the next call compares against.
-	apply_frame_wide_inputs();
-	// Only a call of the engine writes the state the next call compares against: a
-	// sub-view has its own history and no next frame.
-	if (next_previous && !sub_view) {
-		next_previous->store(camera_transform, camera_projection, jittered_projection, time);
 	}
 	for (SubView *owned : sub_views) {
 		if (owned->context) {
@@ -272,32 +299,61 @@ bool SceneContext::run_self_test(String &r_error) {
 		return false;
 	}
 
-	// What a call writes is what the next call reads, jittered and not.
-	PreviousFrameState slot;
-	if (!check(!slot.valid, "a fresh viewport reports a previous frame", r_error)) {
+	ViewportFrameHistory history;
+	FrameGraph history_graph;
+	history_graph.set_dump_suppressed(true);
+	SceneContext context;
+	RenderDataRD render_data;
+	RenderSceneDataRD camera;
+	render_data.scene_data = &camera;
+	camera.cam_projection = base;
+	camera.cam_transform = Transform3D(Basis(), Vector3(1.0, 2.0, 3.0));
+	context.begin(&render_data, 0, nullptr, &history, 12.5, 0, history_graph);
+	if (!check(!context.get_previous_frame().valid && context.get_frame_number() == 0,
+				"the first engine frame did not start without a previous frame", r_error)) {
 		return false;
 	}
-	const Transform3D transform(Basis(), Vector3(1.0, 2.0, 3.0));
-	slot.store(transform, base, jittered, 12.5);
-	const PreviousFrameState read = slot;
-	if (!check(read.valid && Math::is_equal_approx(read.time, 12.5),
-				"the previous frame lost its time", r_error) ||
-			!check(Math::is_equal_approx(read.jittered_projection.columns[2].x,
-							jittered.columns[2].x),
-					"the previous frame lost the jittered projection", r_error) ||
-			!check(read.camera_transform.origin.is_equal_approx(Vector3(1.0, 2.0, 3.0)),
-					"the previous frame lost the camera transform", r_error)) {
+	context.set_internal_size(size);
+	context.set_jitter(jitter);
+	context.complete();
+	context.end();
+
+	camera.cam_transform = Transform3D();
+	context.begin(&render_data, 1, nullptr, &history, 16.6, 1, history_graph);
+	const PreviousFrameState read = context.get_previous_frame();
+	if (!check(read.valid && Math::is_equal_approx(read.time, 12.5) &&
+							read.camera_projection == base &&
+							read.jittered_projection == jittered &&
+							read.camera_transform.origin == Vector3(1.0, 2.0, 3.0),
+				"the previous frame lost its camera state", r_error)) {
 		return false;
 	}
-	// The second call stores over the first, so a frame always points one back.
-	const Projection next = apply_subpixel_jitter(base, Vector2(0.5, 0.5), size, false);
-	slot.store(Transform3D(), base, next, 16.6);
-	if (!check(Math::is_equal_approx(slot.time, 16.6) &&
-						Math::is_equal_approx(slot.jittered_projection.columns[2].x,
-								next.columns[2].x),
-				"the second call did not replace the previous frame", r_error)) {
+	context.complete();
+	context.end();
+
+	context.begin(&render_data, 0, nullptr, &history, 16.7, 1, history_graph);
+	if (!check(context.get_previous_frame().time == read.time,
+				"a second call in one frame read the current camera state", r_error)) {
 		return false;
 	}
+	context.end();
+	context.begin(&render_data, 1, nullptr, &history, 17.0, 2, history_graph);
+	FrameGraph::PassBuilder first = history_graph.add_pass("first", PASS_COMPUTE, ANCHOR_OPAQUE);
+	FrameGraph::PassBuilder second = history_graph.add_pass("second", PASS_COMPUTE, ANCHOR_OPAQUE);
+	first.depends_on(second.get_handle());
+	second.depends_on(first.get_handle());
+	String compile_error;
+	if (!check(!history_graph.compile(compile_error), "the failed history frame compiled", r_error)) {
+		return false;
+	}
+	context.end();
+	context.begin(&render_data, 0, nullptr, &history, 18.0, 3, history_graph);
+	if (!check(context.get_previous_frame().time == 16.6 &&
+							context.get_previous_frame().jittered_projection == base,
+				"an aborted call published its camera state", r_error)) {
+		return false;
+	}
+	context.end();
 
 	// The internal size a frame is given is the one every transient resolves against.
 	FrameSize frame;
@@ -425,7 +481,6 @@ ResourceHandle SceneContext::render_sub_view(const SubViewDesc &p_desc,
 			p_desc.camera_transform, p_desc.camera_projection, p_desc.camera_orthogonal,
 			frame_slot, get_frame_number());
 	owned->context->viewport_history = p_desc.history;
-	owned->context->sub_view = true;
 	// The frame writes the dump of this call; a sub-view of it does not take the file
 	// name the frame would have got.
 	owned->context->get_graph().set_dump_suppressed(true);
@@ -462,10 +517,10 @@ void SceneContext::_run_sub_view(FrameGraph::PassContext &p_pass_context, void *
 	SubView *owned = static_cast<SubView *>(p_userdata);
 	ERR_FAIL_NULL(owned);
 	String error;
-	if (!owned->context->get_graph().execute(error)) {
+	owned->executed = owned->context->get_graph().execute(error);
+	if (!owned->executed) {
 		ERR_PRINT(vformat("render_sub_view: %s did not execute: %s", owned->name, error));
 	}
-	owned->context->end();
 }
 
 String SceneContext::describe() const {
