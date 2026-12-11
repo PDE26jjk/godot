@@ -31,6 +31,82 @@
 
 #include "frame/render_feature.h"
 
+#include "frame/scene_context.h"
+
+bool RenderFeatureRegistry::add(RenderFeature &p_feature, String &r_error) {
+	const StringName name = p_feature.get_name();
+	if (initialized || name.is_empty() || indices.has(name)) {
+		r_error = vformat("Cannot register render feature '%s': the registry is initialized or the name is empty or already registered.", name);
+		return false;
+	}
+	indices.insert(name, features.size());
+	features.push_back(&p_feature);
+	return true;
+}
+
+bool RenderFeatureRegistry::_visit(int p_index, Vector<uint8_t> &r_state,
+		Vector<int> &r_path, String &r_error) {
+	RenderFeature *feature = features[p_index];
+	enum VisitState : uint8_t { UNVISITED, VISITING, RESOLVED };
+	if (r_state[p_index] == RESOLVED) {
+		return true;
+	}
+	if (r_state[p_index] == VISITING) {
+		String cycle;
+		for (int i = r_path.find(p_index); i < r_path.size(); i++) {
+			cycle += String(features[r_path[i]]->get_name()) + " -> ";
+		}
+		r_error = "Render feature dependency cycle: " + cycle + String(feature->get_name());
+		return false;
+	}
+	r_state.write[p_index] = VISITING;
+	r_path.push_back(p_index);
+	for (const StringName &required : feature->get_requirements()) {
+		const int *index = indices.getptr(required);
+		if (!index) {
+			r_error = vformat("Render feature '%s' requires unregistered feature '%s'.", feature->get_name(), required);
+			return false;
+		}
+		if (!_visit(*index, r_state, r_path, r_error)) {
+			return false;
+		}
+	}
+	r_path.resize(r_path.size() - 1);
+	r_state.write[p_index] = RESOLVED;
+	ordered.push_back(feature);
+	return true;
+}
+
+bool RenderFeatureRegistry::initialize(String &r_error) {
+	r_error = String();
+	if (initialized) {
+		return true;
+	}
+	Vector<uint8_t> state;
+	state.resize(features.size());
+	state.fill(0);
+	Vector<int> path;
+	for (int i = 0; i < features.size(); i++) {
+		if (!_visit(i, state, path, r_error)) {
+			ordered.clear();
+			return false;
+		}
+	}
+	initialized = true;
+	return true;
+}
+
+void RenderFeatureRegistry::build(SceneContext &p_scene) const {
+	ERR_FAIL_COND(!initialized || !p_scene.has_graph());
+	for (RenderFeature *feature : ordered) {
+		feature->update_scene(p_scene);
+	}
+	p_scene.apply_frame_wide_inputs();
+	for (RenderFeature *feature : ordered) {
+		feature->add_passes(p_scene.get_graph(), p_scene);
+	}
+}
+
 void CrossFrameCache::enqueue(uint64_t p_key, uint32_t p_cost) {
 	if (queued.has(p_key)) {
 		return;
@@ -98,6 +174,79 @@ bool check(bool p_condition, const char *p_message, String &r_error) {
 }
 
 } // namespace
+
+bool RenderFeatureRegistry::run_self_test(String &r_error) {
+	class ProbeFeature : public RenderFeature {
+	public:
+		StringName name;
+		StringName requirement;
+		StageAnchor anchor;
+		Vector<String> &calls;
+
+		ProbeFeature(const char *p_name, const char *p_requirement, StageAnchor p_anchor,
+				Vector<String> &p_calls) :
+				name(p_name), requirement(p_requirement), anchor(p_anchor), calls(p_calls) {}
+
+		StringName get_name() const override { return name; }
+		Vector<StringName> get_requirements() const override {
+			return requirement.is_empty() ? Vector<StringName>() : Vector<StringName>{ requirement };
+		}
+		void update_scene(SceneContext &p_scene) override {
+			calls.push_back("update " + String(name));
+			if (anchor == ANCHOR_POST_OPAQUE) {
+				p_scene.set_internal_size(Vector2i(4, 3));
+			}
+		}
+		void add_passes(FrameGraph &p_graph, SceneContext &p_scene) override {
+			calls.push_back("add " + String(name));
+			p_graph.add_pass(name, PASS_UNSAFE, anchor).record([](FrameGraph::PassContext &, void *) {}, nullptr);
+		}
+	};
+
+	Vector<String> calls;
+	ProbeFeature color("color", "", ANCHOR_LIGHTING, calls);
+	ProbeFeature post("post", "color", ANCHOR_POST_OPAQUE, calls);
+	ProbeFeature sky("sky", "", ANCHOR_SKY, calls);
+	ProbeFeature cyclic("cyclic", "post", ANCHOR_OPAQUE, calls);
+	RenderFeatureRegistry registry;
+	String error;
+	if (!check(registry.add(sky, error) && registry.add(post, error) &&
+						!registry.initialize(error) && error.contains("post") && error.contains("color"),
+				"initialization did not name the missing feature and its dependent", r_error) ||
+			!check(registry.add(color, error) && registry.initialize(error),
+					"initialization did not recover after registering the requirement", r_error)) {
+		return false;
+	}
+
+	RenderFeatureRegistry cycle;
+	post.requirement = cyclic.name;
+	if (!check(cycle.add(post, error) && cycle.add(cyclic, error) &&
+						!cycle.initialize(error) && error.contains("post -> cyclic -> post"),
+				"initialization did not report the feature cycle", r_error)) {
+		return false;
+	}
+
+	FrameSize size;
+	size.internal_size = size.target_size = Vector2i(8, 6);
+	FrameGraph graph;
+	graph.set_dump_suppressed(true);
+	SceneContext context;
+	context.begin_inputs(graph, size, RD::DATA_FORMAT_R8G8B8A8_UNORM,
+			Transform3D(), Projection(), false, 0);
+	registry.build(context);
+	const Vector<String> expected{ "update sky", "update color", "update post", "add sky", "add color", "add post" };
+	if (!check(calls == expected && graph.get_frame_size().internal_size == Vector2i(4, 3),
+				"features did not update before declaration in dependency order", r_error) ||
+			!check(graph.compile(error) && graph.get_schedule().size() == 3,
+					"the feature graph did not compile", r_error)) {
+		return false;
+	}
+	const Vector<FrameGraph::ScheduleEntry> &schedule = graph.get_schedule();
+	return check(graph.get_pass(schedule[0].pass)->anchor == ANCHOR_LIGHTING &&
+						 graph.get_pass(schedule[1].pass)->anchor == ANCHOR_POST_OPAQUE &&
+						 graph.get_pass(schedule[2].pass)->anchor == ANCHOR_SKY,
+			"POST_OPAQUE did not run between opaque lighting and sky", r_error);
+}
 
 bool run_cross_frame_cache_self_test(String &r_error) {
 	CrossFrameCache cache;

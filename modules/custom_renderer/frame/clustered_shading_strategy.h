@@ -39,6 +39,7 @@
 #include "core/custom_pipeline_cache.h"
 #include "core/custom_shading_strategy.h"
 #include "core/forward_material_compatibility.h"
+#include "frame/render_feature.h"
 #include "gpu/gpu_scene_culling.h"
 
 class CustomGeometryInstance;
@@ -52,6 +53,7 @@ class ClusteredShadingStrategy : public CustomShadingStrategy {
 	static constexpr uint32_t SAMPLER_CLASS_COUNT = 12;
 
 	ForwardSceneMaterialPass *forward_material_compatibility_pass = nullptr;
+	RenderFeatureRegistry render_features;
 	LocalVector<ForwardSceneMaterialPass::DrawItem> forward_material_items;
 
 	enum ShaderMode {

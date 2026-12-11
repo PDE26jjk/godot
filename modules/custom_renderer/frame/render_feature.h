@@ -32,9 +32,42 @@
 #ifndef RENDER_FEATURE_H
 #define RENDER_FEATURE_H
 
-#include "core/string/ustring.h"
+#include "core/string/string_name.h"
+#include "core/templates/hash_map.h"
 #include "core/templates/hash_set.h"
 #include "core/templates/vector.h"
+
+class FrameGraph;
+class SceneContext;
+class ShadingBindings;
+
+class RenderFeature {
+public:
+	virtual ~RenderFeature() = default;
+
+	virtual StringName get_name() const = 0;
+	virtual Vector<StringName> get_requirements() const { return {}; }
+	virtual void declare_bindings(ShadingBindings &p_bindings) {}
+	virtual void update_scene(SceneContext &p_scene) {}
+	virtual void add_passes(FrameGraph &p_graph, SceneContext &p_scene) {}
+};
+
+// The renderer owns its features and keeps them alive while they are registered.
+class RenderFeatureRegistry {
+	Vector<RenderFeature *> features;
+	HashMap<StringName, int> indices;
+	Vector<RenderFeature *> ordered;
+	bool initialized = false;
+
+	bool _visit(int p_index, Vector<uint8_t> &r_state, Vector<int> &r_path, String &r_error);
+
+public:
+	bool add(RenderFeature &p_feature, String &r_error);
+	bool initialize(String &r_error);
+	void build(SceneContext &p_scene) const;
+
+	static bool run_self_test(String &r_error);
+};
 
 // A cache a feature keeps across frames: never complete in one frame, so its owner
 // queues work and this object runs as much of it as a budget allows.

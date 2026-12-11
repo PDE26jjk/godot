@@ -89,6 +89,16 @@ void initialize_custom_renderer_module(ModuleInitializationLevel p_level) {
 				ERR_PRINT(vformat("[CrossFrameCache] self-test failed: %s", cache_error));
 #endif
 			}
+			String feature_error;
+			if (RenderFeatureRegistry::run_self_test(feature_error)) {
+				print_line("[RenderFeature] self-test passed");
+			} else {
+#ifdef DEV_ENABLED
+				CRASH_NOW_MSG(vformat("[RenderFeature] self-test failed: %s", feature_error));
+#else
+				ERR_PRINT(vformat("[RenderFeature] self-test failed: %s", feature_error));
+#endif
+			}
 		}
 		return;
 	}

@@ -126,6 +126,8 @@ void ClusteredShadingStrategy::_initialize() {
 	if (initialized) {
 		return;
 	}
+	String feature_error;
+	ERR_FAIL_COND_MSG(!render_features.initialize(feature_error), feature_error);
 	if (!cluster_statistics_receiver.is_valid()) {
 		cluster_statistics_receiver.instantiate();
 		cluster_statistics_receiver->set_owner(this);
