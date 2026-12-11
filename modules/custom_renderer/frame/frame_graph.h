@@ -126,6 +126,7 @@ public:
 		PassKind kind = PASS_RASTER;
 		StageAnchor anchor = ANCHOR_UPDATE;
 		FrameSize frame;
+		String error;
 
 		// The list the pass records into. A raster pass gets a draw list, a compute
 		// pass a compute list, a raytrace pass a raytracing list, and an unsafe pass
@@ -168,6 +169,9 @@ public:
 	// One pass of the frame: where it sits, what it declared, and what it records.
 	struct PassRecord {
 		String name;
+		String feature;
+		String reason;
+		Vector<String> side_effects;
 		PassKind kind = PASS_RASTER;
 		StageAnchor anchor = ANCHOR_UPDATE;
 		uint32_t insertion_index = 0;
@@ -191,6 +195,8 @@ public:
 		bool has_render_target = false;
 		RD::DrawFlags draw_flags = RD::DRAW_DEFAULT_ALL;
 		Vector<Color> clear_colors;
+		float clear_depth = 1.0f;
+		uint32_t clear_stencil = 0;
 
 		// The snapshot requests of this pass, consumed by the compilation that turns
 		// them into a copy pass and an ordinary read of the copy.
@@ -253,15 +259,18 @@ public:
 		// A pass that states none uses the target the call set.
 		void render_target(RID p_framebuffer,
 				RD::DrawFlags p_flags = RD::DRAW_DEFAULT_ALL,
-				const Vector<Color> &p_clear_colors = Vector<Color>());
+				const Vector<Color> &p_clear_colors = Vector<Color>(),
+				float p_clear_depth = 1.0f, uint32_t p_clear_stencil = 0);
 		void render_target(const Vector<ResourceHandle> &p_attachments, RD::DrawFlags p_flags,
-				const Vector<Color> &p_clear_colors);
+				const Vector<Color> &p_clear_colors, float p_clear_depth = 1.0f, uint32_t p_clear_stencil = 0);
 		// An indirect draw or dispatch reads its work list and the counter that says how
 		// many items it holds. Naming the counter is what keeps its producer: the read is
 		// an ordinary read of that buffer, so the removal rule needs no special case.
 		void indirect_draw(ResourceHandle p_list, ResourceHandle p_counter);
 		void indirect_dispatch(ResourceHandle p_list, ResourceHandle p_counter);
 		void depends_on(PassHandle p_pass);
+		void describe(const String &p_feature, const String &p_reason,
+				const Vector<String> &p_side_effects = {});
 		void record(PassRecordFunction p_callback, void *p_userdata = nullptr);
 		// A statement about this pass, not about a resource: it runs even when
 		// nothing reads what it writes. The dump marks it.
@@ -320,6 +329,7 @@ public:
 	struct ScheduleEntry {
 		PassHandle pass;
 		uint32_t order = 0;
+		bool executed = false;
 	};
 
 	// A pass that the compilation dropped because nothing reads what it writes.

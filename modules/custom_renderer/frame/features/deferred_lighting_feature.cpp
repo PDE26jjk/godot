@@ -29,10 +29,86 @@
 /**************************************************************************/
 
 
-// Filled by task 6.3 of the frame architecture change.
-// See docs/frame_architecture_execution.md for the agreement it follows.
+#include "frame/features/deferred_lighting_feature.h"
 
-namespace {
-// Keeps the module archive free of LNK4221 while this file is empty.
-constexpr int kUnimplementedTranslationUnit = 0;
-} // namespace
+#include "core/os/os.h"
+#include "frame/clustered_shading_strategy.h"
+#include "frame/clustered_shading_strategy_internal.h"
+#include "frame/custom_renderer_profiling.h"
+#include "tools/direct_path_statistics.h"
+
+bool DeferredLightingFeature::prepare(RID p_framebuffer) {
+	if (!strategy.deferred_active || !strategy.deferred_framebuffer.is_valid() ||
+			!strategy.deferred_lighting_uniform_set.is_valid()) {
+		return false;
+	}
+	RenderingDevice *rd = RD::get_singleton();
+	const auto format = rd->framebuffer_get_format(p_framebuffer);
+	if (strategy.deferred_lighting_pipeline.is_valid() && strategy.deferred_lighting_framebuffer_format == format) {
+		return true;
+	}
+	if (strategy.deferred_lighting_pipeline.is_valid()) {
+		rd->free_rid(strategy.deferred_lighting_pipeline);
+	}
+	strategy.deferred_lighting_pipeline = rd->render_pipeline_create(
+			strategy.deferred_lighting_shader, format, RD::INVALID_FORMAT_ID,
+			RD::RENDER_PRIMITIVE_TRIANGLES, RD::PipelineRasterizationState(), RD::PipelineMultisampleState(),
+			RD::PipelineDepthStencilState(), RD::PipelineColorBlendState::create_disabled(1), 0);
+	strategy.deferred_lighting_framebuffer_format = format;
+	return strategy.deferred_lighting_pipeline.is_valid();
+}
+
+void DeferredLightingFeature::add_passes(FrameGraph &p_graph, SceneContext &p_scene) {
+	auto &state = strategy.frame_passes;
+	if (!strategy.deferred_active || state.gbuffer.is_empty()) {
+		p_graph.skip_pass("Record Deferred Lighting", ANCHOR_LIGHTING, "The G-buffer is inactive");
+		return;
+	}
+
+	auto &frame = *state.frame;
+	const RID color = frame.render_data->render_buffers->get_internal_texture();
+	const auto shadow_views = p_graph.external_buffer("Deferred Shadow Views", strategy.deferred_shadow_view_buffer);
+	const auto camera = p_graph.external_buffer("Lighting Camera", strategy.camera_uniform_buffer);
+	auto shadows = p_graph.add_pass("Upload Deferred Shadows", PASS_COPY, ANCHOR_PRE_OPAQUE);
+	shadows.describe(get_name(), "Refresh shadow view data after shadow-map rendering");
+	shadows.write(shadow_views);
+	shadows.write(camera);
+	shadows.record([](FrameGraph::PassContext &, void *p_data) {
+		auto &self = *static_cast<DeferredLightingFeature *>(p_data);
+		auto &frame = *self.strategy.frame_passes.frame;
+		self.strategy._collect_deferred_shadow_views(frame.render_data);
+		if (OS::get_singleton()->get_environment("CUSTOM_RENDERER_DEFERRED_LIFECYCLE_DIAGNOSTICS") == "1") {
+			print_line(vformat("[ClusteredDeferred] shadow records=%d", self.strategy.deferred_shadow_record_count));
+		}
+		const Color &color = frame.clear_color;
+		const float data[4] = { color.r, color.g, color.b, color.a };
+		RD::get_singleton()->buffer_update(self.strategy.camera_uniform_buffer, offsetof(CameraData, clear_color),
+				sizeof(data), data);
+	}, this);
+
+	state.lit_color = p_graph.external_texture("Deferred Scene Color", color);
+	auto lighting = p_graph.add_pass("Record Deferred Lighting", PASS_RASTER, ANCHOR_LIGHTING);
+	lighting.describe(get_name(), "Composite the G-buffer using clustered lights and shadow views");
+	lighting.read(shadow_views);
+	lighting.read(camera);
+	for (ResourceHandle resource : state.gbuffer) {
+		lighting.read(resource);
+	}
+	for (ResourceHandle resource : state.clusters) {
+		lighting.read(resource);
+	}
+	lighting.write(state.lit_color);
+	lighting.render_target(frame.framebuffer, RD::DRAW_CLEAR_COLOR_0, { frame.clear_color });
+	lighting.record([](FrameGraph::PassContext &p_pass, void *p_data) {
+		auto &self = *static_cast<DeferredLightingFeature *>(p_data);
+		RenderingDevice *rd = RD::get_singleton();
+		RendererStatistics::get_singleton().set_draw_list_active(true);
+		rd->draw_list_bind_render_pipeline(p_pass.draw_list, self.strategy.deferred_lighting_pipeline);
+		rd->draw_list_bind_uniform_set(p_pass.draw_list, self.strategy.deferred_lighting_uniform_set, 0);
+		CUSTOM_RENDERER_PROFILE_STAGE("Deferred Shadow Sampling");
+		rd->draw_command_begin_label("CR: Deferred Shadow Sampling");
+		rd->draw_list_draw(p_pass.draw_list, false, 1, 3);
+		rd->draw_command_end_label();
+		RendererStatistics::get_singleton().set_draw_list_active(false);
+	}, this);
+}

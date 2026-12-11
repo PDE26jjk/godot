@@ -313,8 +313,24 @@ bool ClusteredLightBuilder::build(
 		bool p_orthogonal,
 		float p_z_near,
 		float p_z_far) {
+	if (!prepare(p_screen_size, p_light_count)) {
+		return false;
+	}
 	RenderingDevice *rd = RD::get_singleton();
-	ERR_FAIL_NULL_V(rd, false);
+	clear(p_light_count);
+	rd->draw_command_begin_label("CR: Cluster Build");
+	const RD::ComputeListID list = rd->compute_list_begin();
+	if (list == RD::INVALID_ID) {
+		rd->draw_command_end_label();
+		return false;
+	}
+	record(list, p_light_count);
+	rd->compute_list_end();
+	rd->draw_command_end_label();
+	return true;
+}
+
+bool ClusteredLightBuilder::prepare(const Vector2i &p_screen_size, uint32_t p_light_count) {
 	if (p_screen_size.x <= 0 || p_screen_size.y <= 0 ||
 			p_light_count > ClusteredDeferred::MAX_LIGHT_RECORDS) {
 		return false;
@@ -323,8 +339,11 @@ bool ClusteredLightBuilder::build(
 	if (!_ensure_resources()) {
 		return false;
 	}
-	const uint32_t tile_count_x = get_tile_count_x();
-	const uint32_t tile_count_y = get_tile_count_y();
+	return true;
+}
+
+void ClusteredLightBuilder::clear(uint32_t p_light_count) {
+	RenderingDevice *rd = RD::get_singleton();
 	rd->buffer_clear(counts_buffer, 0, cell_count * sizeof(uint32_t));
 	rd->buffer_clear(
 			runtime_state_buffer, 0, 4 * sizeof(uint32_t));
@@ -334,11 +353,14 @@ bool ClusteredLightBuilder::build(
 				0,
 				p_light_count * sizeof(uint32_t));
 	}
+}
 
-	rd->draw_command_begin_label("CR: Cluster Build");
-	const RD::ComputeListID compute_list = rd->compute_list_begin();
-	rd->compute_list_bind_compute_pipeline(compute_list, pipeline);
-	rd->compute_list_bind_uniform_set(compute_list, uniform_set, 0);
+void ClusteredLightBuilder::record(RD::ComputeListID p_list, uint32_t p_light_count) {
+	RenderingDevice *rd = RD::get_singleton();
+	const uint32_t tile_count_x = get_tile_count_x();
+	const uint32_t tile_count_y = get_tile_count_y();
+	rd->compute_list_bind_compute_pipeline(p_list, pipeline);
+	rd->compute_list_bind_uniform_set(p_list, uniform_set, 0);
 
 	PushConstant push;
 	push.active_light_count = p_light_count;
@@ -347,8 +369,8 @@ bool ClusteredLightBuilder::build(
 	push.tile_count_x = tile_count_x;
 	push.tile_count_y = tile_count_y;
 	push.depth_slices = ClusteredDeferred::DEPTH_SLICES;
-	push.screen_width = p_screen_size.x;
-	push.screen_height = p_screen_size.y;
+	push.screen_width = screen_size.x;
+	push.screen_height = screen_size.y;
 	push.total_cells = cell_count;
 	push.global_capacity = ClusteredDeferred::MAX_GLOBAL_LIGHT_INDICES;
 	push.local_capacity = ClusteredDeferred::MAX_LOCAL_LIGHT_INDICES;
@@ -360,14 +382,14 @@ bool ClusteredLightBuilder::build(
 
 	push.pass_mode = BUILDER_PASS_COUNT;
 	CUSTOM_RENDERER_PROFILE_STAGE("Cluster Count");
-	_dispatch(compute_list, push, dispatch_groups(p_light_count));
+	_dispatch(p_list, push, dispatch_groups(p_light_count));
 	push.pass_mode = BUILDER_PASS_COUNT_CELLS;
 	_dispatch(
-			compute_list,
+			p_list,
 			push,
 			dispatch_groups(p_light_count * LIGHT_PARALLEL_LANES));
 	push.pass_mode = BUILDER_PASS_COUNT_FINALIZE;
-	_dispatch(compute_list, push, dispatch_groups(p_light_count));
+	_dispatch(p_list, push, dispatch_groups(p_light_count));
 
 	for (uint32_t level = 0; level < uint32_t(level_input_counts.size());
 			level++) {
@@ -382,28 +404,25 @@ bool ClusteredLightBuilder::build(
 		push.sums_offset = level_sums_offsets[level];
 		push.group_count = dispatch_groups(level_input_counts[level]);
 		CUSTOM_RENDERER_PROFILE_STAGE("Cluster Prefix Sum");
-		_dispatch(compute_list, push, push.group_count);
+		_dispatch(p_list, push, push.group_count);
 	}
 
 	push.pass_mode = BUILDER_PASS_ADJUST;
 	push.output_offset = level_offsets[0];
 	CUSTOM_RENDERER_PROFILE_STAGE("Cluster Prefix Adjust");
-	_dispatch(compute_list, push, dispatch_groups(cell_count));
+	_dispatch(p_list, push, dispatch_groups(cell_count));
 
 	push.pass_mode = BUILDER_PASS_PREPARE;
 	CUSTOM_RENDERER_PROFILE_STAGE("Cluster Overflow Prepare");
-	_dispatch(compute_list, push, dispatch_groups(cell_count));
+	_dispatch(p_list, push, dispatch_groups(cell_count));
 
 	push.pass_mode = BUILDER_PASS_SCATTER;
 	push.output_offset = level_offsets[0];
 	CUSTOM_RENDERER_PROFILE_STAGE("Cluster Scatter");
 	_dispatch(
-			compute_list,
+			p_list,
 			push,
 			dispatch_groups(p_light_count * LIGHT_PARALLEL_LANES));
-	rd->compute_list_end();
-	rd->draw_command_end_label();
-	return true;
 }
 
 void ClusteredLightBuilder::frame_begin() {

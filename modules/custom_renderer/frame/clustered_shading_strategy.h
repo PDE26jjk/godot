@@ -41,6 +41,10 @@
 #include "core/forward_material_compatibility.h"
 #include "frame/render_feature.h"
 #include "frame/features/surface_routing_feature.h"
+#include "frame/features/deferred_lighting_feature.h"
+#include "frame/features/gpu_scene_command_feature.h"
+#include "frame/features/light_cluster_feature.h"
+#include "frame/features/opaque_gbuffer_feature.h"
 #include "gpu/gpu_scene_culling.h"
 
 class CustomGeometryInstance;
@@ -51,15 +55,39 @@ class ClusteredShadingStrategy : public CustomShadingStrategy {
 	friend class ClusterStatisticsReceiver;
 	friend class SceneCountReceiver;
 	friend class SurfaceRoutingFeature;
+	friend class DeferredLightingFeature;
+	friend class GPUSceneCommandFeature;
+	friend class LightClusterFeature;
+	friend class OpaqueGBufferFeature;
 
 	static constexpr uint32_t SAMPLER_CLASS_COUNT = 12;
 
 	ForwardSceneMaterialPass *forward_material_compatibility_pass = nullptr;
 	RenderFeatureRegistry render_features;
 	SurfaceRoutingFeature surface_routing{ *this };
+	LightClusterFeature light_clusters{ *this };
+	GPUSceneCommandFeature gpu_commands{ *this };
+	OpaqueGBufferFeature opaque_gbuffer{ *this };
+	DeferredLightingFeature deferred_lighting{ *this };
+	struct FramePasses {
+		Frame *frame = nullptr;
+		uint32_t deferred_draws = 0;
+		Vector<ResourceHandle> clusters;
+		Vector<ResourceHandle> gbuffer;
+		ResourceHandle depth;
+		ResourceHandle lit_color;
+		ResourceHandle scene_color;
+		ResourceHandle scene_records;
+		ResourceHandle scene_commands;
+		ResourceHandle scene_counts;
+		RID scene_surface_set;
+		RID scene_cull_set;
+		bool scene_draw_active = false;
+	} frame_passes;
 	bool _begin_scene(RenderDataRD *p_render_data);
-	void _record_scene(FrameGraph::PassContext &p_pass, RenderDataRD *p_render_data, RID p_framebuffer,
+	void _record_legacy_surfaces(FrameGraph::PassContext &p_pass, RenderDataRD *p_render_data, RID p_framebuffer,
 			const Color &p_clear_color);
+	void _read_scene_command_counts(Span<GPUScene::VisibleInstance> p_instances);
 	LocalVector<ForwardSceneMaterialPass::DrawItem> forward_material_items;
 
 	enum ShaderMode {

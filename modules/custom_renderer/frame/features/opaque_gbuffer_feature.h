@@ -34,10 +34,23 @@
 
 #include "core/custom_pipeline_cache.h"
 #include "frame/frame_graph.h"
+#include "frame/render_feature.h"
 #include "frame/surface_outputs.h"
 
-class OpaqueGBufferFeature {
+class ClusteredShadingStrategy;
+
+class OpaqueGBufferFeature : public RenderFeature {
+	ClusteredShadingStrategy &strategy;
+	void _record(FrameGraph::PassContext &p_pass);
+
 public:
+	explicit OpaqueGBufferFeature(ClusteredShadingStrategy &p_strategy) : strategy(p_strategy) {}
+	StringName get_name() const override { return "opaque_gbuffer"; }
+	Vector<StringName> get_requirements() const override {
+		return { StringName("surface_routing"), StringName("gpu_scene_command") };
+	}
+	bool has_work(uint32_t p_deferred_draws) const;
+	void add_passes(FrameGraph &p_graph, SceneContext &p_scene) override;
 	// One selection feeds both the shader and the framebuffer in the same order.
 	struct Variant {
 		Vector<SurfaceOutputs::Chunk> outputs;

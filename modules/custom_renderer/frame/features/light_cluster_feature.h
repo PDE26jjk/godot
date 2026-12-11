@@ -32,7 +32,18 @@
 #ifndef LIGHT_CLUSTER_FEATURE_H
 #define LIGHT_CLUSTER_FEATURE_H
 
-// Filled by task 6.3 of the frame architecture change. The
-// interface it declares is agreed in docs/frame_architecture_execution.md.
+#include "frame/render_feature.h"
+
+class ClusteredShadingStrategy;
+
+class LightClusterFeature : public RenderFeature {
+	ClusteredShadingStrategy &strategy;
+
+public:
+	explicit LightClusterFeature(ClusteredShadingStrategy &p_strategy) : strategy(p_strategy) {}
+	StringName get_name() const override { return "light_cluster"; }
+	Vector<StringName> get_requirements() const override { return { StringName("surface_routing") }; }
+	void add_passes(FrameGraph &p_graph, SceneContext &p_scene) override;
+};
 
 #endif // LIGHT_CLUSTER_FEATURE_H

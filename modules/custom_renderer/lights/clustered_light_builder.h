@@ -109,6 +109,9 @@ public:
 			bool p_orthogonal,
 			float p_z_near,
 			float p_z_far);
+	bool prepare(const Vector2i &p_screen_size, uint32_t p_light_count);
+	void clear(uint32_t p_light_count);
+	void record(RD::ComputeListID p_list, uint32_t p_light_count);
 	// The builder keeps its buffers across frames; the cell count belongs to the
 	// frame that built them, so it is cleared when the frame opens.
 	void frame_begin();

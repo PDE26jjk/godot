@@ -67,7 +67,8 @@ public:
 		p_frame.graph.export_resource(color);
 		auto clear = p_frame.graph.add_pass("Clear Scene", PASS_RASTER, ANCHOR_OPAQUE);
 		clear.write(color);
-		clear.render_target(p_frame.framebuffer, RD::DRAW_CLEAR_ALL, { p_frame.clear_color });
+		clear.render_target(p_frame.framebuffer, RD::DRAW_CLEAR_ALL, { p_frame.clear_color },
+				FrameConventions::get().depth_clear);
 		clear.record([](FrameGraph::PassContext &, void *) {}, nullptr);
 		String error;
 		ERR_FAIL_COND_V_MSG(!p_frame.graph.compile(error), false, error);

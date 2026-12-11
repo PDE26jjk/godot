@@ -31,6 +31,8 @@
 
 #include "frame/features/opaque_gbuffer_feature.h"
 
+#include "frame/clustered_shading_strategy.h"
+
 #include "frame/render_feature.h"
 #include "frame/scene_context.h"
 #include "gpu/clustered_deferred_contracts.h"
@@ -410,4 +412,115 @@ void main() {
 		return false;
 	}
 	return true;
+}
+
+bool OpaqueGBufferFeature::has_work(uint32_t p_deferred_draws) const {
+	return p_deferred_draws != 0 || !strategy.scene_entries.is_empty();
+}
+
+void OpaqueGBufferFeature::add_passes(FrameGraph &p_graph, SceneContext &p_scene) {
+	auto &frame = strategy.frame_passes;
+	if (!strategy.deferred_active || !has_work(frame.deferred_draws)) {
+		p_graph.skip_pass("Record Opaque Surface Pass", ANCHOR_OPAQUE, "No active deferred surfaces or GPU scene records");
+		return;
+	}
+	frame.gbuffer = {
+		p_graph.external_texture("G-buffer Position", strategy.deferred_position_texture),
+		p_graph.external_texture("G-buffer Normal Roughness", strategy.deferred_normal_roughness_texture),
+		p_graph.external_texture("G-buffer Albedo", strategy.deferred_albedo_texture),
+		p_graph.external_texture("G-buffer Material", strategy.deferred_material_texture),
+		p_graph.external_texture("G-buffer Emission", strategy.deferred_emission_texture),
+	};
+	frame.depth = p_graph.external_texture("Opaque Depth", strategy.deferred_depth_texture);
+	auto pass = p_graph.add_pass("Record Opaque Surface Pass", PASS_RASTER, ANCHOR_OPAQUE);
+	pass.describe(get_name(), vformat("%d deferred draw items, %d GPU scene instances",
+			frame.deferred_draws, strategy.scene_entries.size()));
+	pass.read(strategy.surface_routing.get_lists().draws);
+	if (frame.scene_commands.is_valid()) {
+		pass.read(frame.scene_records);
+		pass.indirect_draw(frame.scene_commands, frame.scene_counts);
+	}
+	for (ResourceHandle resource : frame.gbuffer) {
+		pass.write(resource);
+	}
+	pass.write(frame.depth);
+	const Color zero(0.0, 0.0, 0.0, 0.0);
+	pass.render_target(strategy.deferred_framebuffer, RD::DRAW_CLEAR_ALL,
+			{ zero, Color(0.5, 0.5, 1.0, 1.0), zero, zero, zero }, FrameConventions::get().depth_clear);
+	pass.record([](FrameGraph::PassContext &p_pass, void *p_data) {
+		static_cast<OpaqueGBufferFeature *>(p_data)->_record(p_pass);
+	}, this);
+}
+
+void OpaqueGBufferFeature::_record(FrameGraph::PassContext &p_pass) {
+	RenderingDevice *rd = RD::get_singleton();
+	const RD::DrawListID surface_draw_list = p_pass.draw_list;
+	const auto routed_draws = p_pass.read_list<ClusteredShadingStrategy::DrawItem>(strategy.surface_routing.get_lists().draws);
+	rd->draw_command_begin_label("CR: Deferred Surface");
+	RendererStatistics::get_singleton().set_draw_list_active(true);
+	if (strategy.frame_passes.scene_draw_active) {
+		const uint32_t scene_group_count = strategy.scene_culling->get_group_count();
+		for (uint32_t scene_group = 0; scene_group < scene_group_count;
+				scene_group++) {
+			const uint32_t scene_capacity =
+					strategy.scene_culling->get_group_capacity(scene_group);
+			if (scene_capacity == 0) {
+				continue;
+			}
+			const uint32_t scene_page =
+					scene_group / GPUScene::CULL_CLASS_COUNT;
+			const uint32_t scene_cull_class =
+					scene_group % GPUScene::CULL_CLASS_COUNT;
+			const RID scene_vertex_array =
+					strategy.geometry_pool->get_page_vertex_array(scene_page);
+			const RID scene_index_array =
+					strategy.geometry_pool->get_page_index_array(scene_page);
+			if (strategy.scene_group_pipelines[scene_cull_class].is_null() ||
+					scene_vertex_array.is_null() || scene_index_array.is_null()) {
+				continue;
+			}
+			rd->draw_list_bind_render_pipeline(surface_draw_list,
+					strategy.scene_group_pipelines[scene_cull_class]);
+			rd->draw_list_bind_uniform_set(surface_draw_list,
+					strategy.frame_passes.scene_surface_set, 0);
+			rd->draw_list_bind_vertex_array(surface_draw_list,
+					scene_vertex_array);
+			rd->draw_list_bind_index_array(surface_draw_list,
+					scene_index_array);
+			rd->draw_list_draw_indirect_count(surface_draw_list, true,
+					p_pass.buffer(strategy.frame_passes.scene_commands),
+					strategy.scene_culling->get_group_offset(scene_group) *
+							sizeof(GPUBatching::IndirectIndexedCommand),
+					p_pass.buffer(strategy.frame_passes.scene_counts),
+					scene_group * sizeof(uint32_t),
+					scene_capacity,
+					sizeof(GPUBatching::IndirectIndexedCommand));
+		}
+	}
+	for (const ClusteredShadingStrategy::DrawItem &item : routed_draws) {
+		if (!item.deferred_eligible || item.deferred_pipeline.is_null() ||
+				item.deferred_uniform_set.is_null()) {
+			continue;
+		}
+		RendererStatistics::get_singleton().record_pipeline_bind();
+		rd->draw_list_bind_render_pipeline(surface_draw_list, item.deferred_pipeline);
+		RendererStatistics::get_singleton().record_material_bind();
+		rd->draw_list_bind_uniform_set(surface_draw_list, item.deferred_uniform_set, 0);
+		RendererStatistics::get_singleton().record_vertex_array_bind();
+		rd->draw_list_bind_vertex_array(surface_draw_list, item.vertex_array);
+		if (item.index_array.is_valid()) {
+			rd->draw_list_bind_index_array(surface_draw_list, item.index_array);
+		}
+		const BatchDrawIndex draw_index = { item.instance_index };
+		rd->draw_list_set_push_constant(
+				surface_draw_list, &draw_index, sizeof(draw_index));
+		if (item.index_array.is_valid()) {
+			rd->draw_list_draw(surface_draw_list, true, 1, 0);
+		} else {
+			rd->draw_list_draw(
+					surface_draw_list, false, 1, item.vertex_count);
+		}
+	}
+	RendererStatistics::get_singleton().set_draw_list_active(false);
+	rd->draw_command_end_label();
 }

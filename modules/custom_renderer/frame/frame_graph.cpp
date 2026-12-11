@@ -204,7 +204,10 @@ bool FrameGraph::execute(String &r_error) {
 	// of the first pass is a boundary too, so the hook sees every anchor the schedule
 	// enters and nothing else.
 	StageAnchor current_anchor = ANCHOR_COUNT;
-	for (const ScheduleEntry &entry : schedule) {
+	for (ScheduleEntry &entry : schedule) {
+		entry.executed = false;
+	}
+	for (ScheduleEntry &entry : schedule) {
 		const PassRecord &pass = passes[entry.pass.index];
 		if (pass.anchor != current_anchor) {
 			current_anchor = pass.anchor;
@@ -242,7 +245,7 @@ bool FrameGraph::execute(String &r_error) {
 
 		switch (pass.kind) {
 			case PASS_RASTER: {
-				context.draw_list = rd->draw_list_begin(target, flags, clears);
+				context.draw_list = rd->draw_list_begin(target, flags, clears, pass.clear_depth, pass.clear_stencil);
 				if (context.draw_list == RD::INVALID_ID) {
 					r_error = vformat("execute: the raster pass %s cannot open its draw list.", pass.name);
 					return false;
@@ -252,6 +255,10 @@ bool FrameGraph::execute(String &r_error) {
 			} break;
 			case PASS_COMPUTE: {
 				context.compute_list = rd->compute_list_begin();
+				if (context.compute_list == RD::INVALID_ID) {
+					r_error = vformat("execute: the compute pass %s cannot open its list.", pass.name);
+					return false;
+				}
 				pass.record(context, pass.record_userdata);
 				rd->compute_list_end();
 			} break;
@@ -278,6 +285,11 @@ bool FrameGraph::execute(String &r_error) {
 			default:
 				break;
 		}
+		if (!context.error.is_empty()) {
+			r_error = vformat("execute: %s: %s", pass.name, context.error);
+			return false;
+		}
+		entry.executed = true;
 		statistics.executed_passes++;
 	}
 	return true;
@@ -531,8 +543,18 @@ void FrameGraph::PassBuilder::keep() {
 	record->kept = true;
 }
 
+void FrameGraph::PassBuilder::describe(const String &p_feature, const String &p_reason,
+		const Vector<String> &p_side_effects) {
+	ERR_FAIL_NULL(graph);
+	PassRecord *record = graph->_get_pass(get_handle(), "describe");
+	ERR_FAIL_NULL(record);
+	record->feature = p_feature;
+	record->reason = p_reason;
+	record->side_effects = p_side_effects;
+}
+
 void FrameGraph::PassBuilder::render_target(RID p_framebuffer, RD::DrawFlags p_flags,
-		const Vector<Color> &p_clear_colors) {
+		const Vector<Color> &p_clear_colors, float p_clear_depth, uint32_t p_clear_stencil) {
 	ERR_FAIL_COND_MSG(!graph, "render_target: the builder is not attached to a graph.");
 	PassRecord *record = graph->_get_pass(get_handle(), "render_target");
 	ERR_FAIL_NULL(record);
@@ -541,12 +563,14 @@ void FrameGraph::PassBuilder::render_target(RID p_framebuffer, RD::DrawFlags p_f
 	record->has_render_target = true;
 	record->draw_flags = p_flags;
 	record->clear_colors = p_clear_colors;
+	record->clear_depth = p_clear_depth;
+	record->clear_stencil = p_clear_stencil;
 }
 
 void FrameGraph::PassBuilder::render_target(const Vector<ResourceHandle> &p_attachments, RD::DrawFlags p_flags,
-		const Vector<Color> &p_clear_colors) {
+		const Vector<Color> &p_clear_colors, float p_clear_depth, uint32_t p_clear_stencil) {
 	ERR_FAIL_COND(p_attachments.is_empty());
-	render_target(RID(), p_flags, p_clear_colors);
+	render_target(RID(), p_flags, p_clear_colors, p_clear_depth, p_clear_stencil);
 	PassRecord *record = graph ? graph->_get_pass(get_handle(), "render_target") : nullptr;
 	ERR_FAIL_NULL(record);
 	record->attachments = p_attachments;

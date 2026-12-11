@@ -980,16 +980,10 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 	camera_data.cluster_depth[3] = strategy.pcss_enabled ? 1.0f : 0.0f;
 	rd->buffer_update(strategy.camera_uniform_buffer, 0, sizeof(CameraData), &camera_data);
 	if (strategy.deferred_active) {
-		CUSTOM_RENDERER_PROFILE_STAGE("Build Light Clusters");
+		CUSTOM_RENDERER_PROFILE_STAGE("Prepare Light Cluster Resources");
 		const bool clusters_built =
 				strategy.clustered_light_builder &&
-				strategy.clustered_light_builder->build(
-						strategy.deferred_size,
-						strategy.deferred_light_count,
-						view_projection,
-						orthogonal,
-						camera_data.cluster_depth[0],
-						camera_data.cluster_depth[1]);
+				strategy.clustered_light_builder->prepare(strategy.deferred_size, strategy.deferred_light_count);
 		if (!clusters_built ||
 				!strategy._create_deferred_lighting_uniform_set(p_render_data)) {
 			strategy.deferred_active = false;
@@ -1198,7 +1192,8 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 	// deferred targets": the scene records are drawn and composited inside the
 	// same branch. Turning it off here emptied every frame whose opaque geometry
 	// was all registered with the scene.
-	if (deferred_item_count == 0 && strategy.scene_entries.is_empty()) {
+	strategy.frame_passes.deferred_draws = deferred_item_count;
+	if (!strategy.opaque_gbuffer.has_work(deferred_item_count)) {
 		strategy.deferred_active = false;
 	}
 	if (deferred_pipeline_failures > 0 && !strategy.deferred_fallback_diagnostic_printed) {

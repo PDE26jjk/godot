@@ -35,32 +35,44 @@
 #include "servers/rendering/renderer_rd/storage_rd/render_scene_buffers_rd.h"
 
 bool ClusteredShadingStrategy::prepare(Frame &p_frame) {
+	frame_passes = FramePasses();
 	if (!_begin_scene(p_frame.render_data)) {
 		return false;
 	}
 	surface_routing.collect(p_frame.render_data, p_frame.framebuffer);
+	deferred_active = deferred_lighting.prepare(p_frame.framebuffer);
 	p_frame.begin(gpu_storage->get_current_slot());
+	frame_passes.frame = &p_frame;
 	render_features.build(p_frame.context);
 
-	// Individual features replace this pass as their rendering work is migrated.
+	// Forward and fallback recording still share the legacy draw paths.
 	const Ref<RenderSceneBuffersRD> &buffers = p_frame.render_data->render_buffers;
 	const bool use_msaa = buffers->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED;
 	const RID color = use_msaa ? buffers->get_color_msaa() : buffers->get_internal_texture();
 	const ResourceHandle target = p_frame.graph.external_texture("Scene Color", color);
+	frame_passes.scene_color = target;
 	p_frame.graph.export_resource(target);
-	auto pass = p_frame.graph.add_pass("Clustered Scene", PASS_UNSAFE, ANCHOR_OPAQUE);
+	auto pass = p_frame.graph.add_pass("Legacy Forward and Fallback", PASS_UNSAFE,
+			deferred_active ? ANCHOR_FORWARD : ANCHOR_OPAQUE);
+	pass.describe("clustered_adapter", "Record the remaining forward, fallback and compatibility surfaces");
 	const auto &lists = surface_routing.get_lists();
 	pass.read(lists.draws);
 	pass.read(lists.batches);
-	pass.read(lists.scene_instances);
+	if (frame_passes.lit_color.is_valid()) {
+		pass.read(frame_passes.lit_color);
+		pass.read(frame_passes.depth);
+	}
 	pass.write(target);
 	pass.record([](FrameGraph::PassContext &p_pass, void *p_data) {
 		Frame &frame = *static_cast<Frame *>(p_data);
 		auto *strategy = static_cast<ClusteredShadingStrategy *>(frame.strategy);
-		strategy->_record_scene(p_pass, frame.render_data, frame.framebuffer, frame.clear_color);
+		strategy->_record_legacy_surfaces(p_pass, frame.render_data, frame.framebuffer, frame.clear_color);
 	}, &p_frame);
 	String error;
-	ERR_FAIL_COND_V_MSG(!p_frame.graph.compile(error), false, error);
+	if (!p_frame.graph.compile(error)) {
+		frame_passes.frame = nullptr;
+		ERR_FAIL_V_MSG(false, error);
+	}
 	if (OS::get_singleton()->get_environment("CUSTOM_RENDERER_SCENE_CONTEXT_LOG") == "1") {
 		print_line(p_frame.context.describe());
 	}
@@ -69,6 +81,8 @@ bool ClusteredShadingStrategy::prepare(Frame &p_frame) {
 
 bool ClusteredShadingStrategy::render(Frame &p_frame) {
 	String error;
-	ERR_FAIL_COND_V_MSG(!p_frame.graph.execute(error), false, error);
+	const bool recorded = p_frame.graph.execute(error);
+	frame_passes.frame = nullptr;
+	ERR_FAIL_COND_V_MSG(!recorded, false, error);
 	return true;
 }

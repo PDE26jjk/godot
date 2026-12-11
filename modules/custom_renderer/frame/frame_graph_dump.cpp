@@ -325,6 +325,13 @@ String FrameGraph::get_dump_text() const {
 				// An unsafe pass records outside the graph, so the graph cannot see
 				// what it reads or writes.
 				pass.kind == PASS_UNSAFE ? " undeclared" : "", trace);
+		if (!pass.feature.is_empty()) {
+			out += vformat("  feature %s: %s (%s)\n", pass.feature, pass.reason,
+					entry.executed ? "executed" : "not executed");
+		}
+		for (const String &effect : pass.side_effects) {
+			out += "  side effect: " + effect + "\n";
+		}
 	}
 
 	for (const RemovedPass &removed : removed_passes) {
@@ -442,9 +449,14 @@ String FrameGraph::get_dump_json() const {
 					: -1;
 			deps += dependency_order >= 0 ? itos(dependency_order) : String("-1");
 		}
+		Vector<String> effects;
+		for (const String &effect : pass.side_effects) {
+			effects.push_back(json_string(effect));
+		}
 		out += vformat("\t{\"order\": %d, \"name\": %s, \"kind\": %s, \"anchor\": %s, "
 					   "\"reads\": %d, \"writes\": %d, \"deps\": [%s], \"kept\": %s, "
-					   "\"undeclared\": %s, \"trace\": %s}",
+					   "\"undeclared\": %s, \"trace\": %s, \"feature\": %s, \"reason\": %s, "
+					   "\"executed\": %s, \"side_effects\": [%s]}",
 				int(schedule[index].order), json_string(pass.name),
 				json_string(get_pass_kind_name(pass.kind)),
 				json_string(get_stage_anchor_name(pass.anchor)),
@@ -454,7 +466,9 @@ String FrameGraph::get_dump_json() const {
 				pass.kind == PASS_RAYTRACE
 						? vformat("{\"mask\": %d, \"flags\": %d}",
 								  int(pass.trace_instance_mask), int(pass.trace_flags))
-						: String("null"));
+						: String("null"),
+				json_string(pass.feature), json_string(pass.reason),
+				schedule[index].executed ? "true" : "false", String(", ").join(effects));
 		out += int(index) + 1 == schedule.size() ? "\n" : ",\n";
 	}
 	out += "],\n";

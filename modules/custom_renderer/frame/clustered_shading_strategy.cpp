@@ -103,6 +103,10 @@ public:
 ClusteredShadingStrategy::ClusteredShadingStrategy() {
 	String feature_error;
 	ERR_FAIL_COND_MSG(!render_features.add(surface_routing, feature_error), feature_error);
+	ERR_FAIL_COND_MSG(!render_features.add(light_clusters, feature_error), feature_error);
+	ERR_FAIL_COND_MSG(!render_features.add(gpu_commands, feature_error), feature_error);
+	ERR_FAIL_COND_MSG(!render_features.add(opaque_gbuffer, feature_error), feature_error);
+	ERR_FAIL_COND_MSG(!render_features.add(deferred_lighting, feature_error), feature_error);
 	batching_enabled = OS::get_singleton()->get_environment("CUSTOM_RENDERER_BATCHING") != "0";
 	deferred_enabled = OS::get_singleton()->get_environment("CUSTOM_RENDERER_DEFERRED") != "0";
 	force_single_indirect = OS::get_singleton()->get_environment("CUSTOM_RENDERER_FORCE_SINGLE_INDIRECT") == "1";
@@ -873,459 +877,275 @@ bool ClusteredShadingStrategy::_begin_scene(RenderDataRD *p_render_data) {
 	return true;
 }
 
-void ClusteredShadingStrategy::_record_scene(FrameGraph::PassContext &p_pass, RenderDataRD *p_render_data,
+void ClusteredShadingStrategy::_read_scene_command_counts(Span<GPUScene::VisibleInstance> p_instances) {
+	RenderingDevice *rd = RD::get_singleton();
+	const uint32_t scene_groups = scene_culling->get_group_count();
+	// Snapshot what the CPU expects for the frame whose counts
+	// this request returns, so the comparison is per frame.
+	scene_expected_counts.resize(scene_groups);
+	for (uint32_t group = 0; group < scene_groups; group++) {
+		scene_expected_counts.write[group] = 0;
+	}
+	if (scene_selftest_enabled) {
+		uint32_t stale_materials = 0;
+		for (const GPUScene::VisibleInstance &entry : p_instances) {
+			for (uint32_t offset = 0; offset < entry.record_count; offset++) {
+				const GPUScene::SceneRecord *record =
+						scene_store->get_record(entry.first_record + offset);
+				if (!record) {
+					continue;
+				}
+				const uint32_t group =
+						record->geometry_page * GPUScene::CULL_CLASS_COUNT +
+						record->cull_class;
+				if (group < scene_groups) {
+					scene_expected_counts.write[group] += 1;
+				}
+				// A record whose material index is no longer owned by
+				// the material set would sample the material of
+				// another surface.
+				if (!scene_material_keys_by_index.has(record->material_index)) {
+					stale_materials++;
+				}
+			}
+		}
+		if (stale_materials > 0) {
+			ERR_PRINT(vformat(
+					"[CustomRendererGPU Scene] self-test: %d records "
+					"hold a material index the set does not own",
+					int(stale_materials)));
+		}
+		if (scene_groups > 0 &&
+				OS::get_singleton()->get_environment(
+						"CUSTOM_RENDERER_GPU_SCENE_SELFTEST_CORRUPT") == "1") {
+			// Test hook: the expectation no longer matches what the
+			// pass writes, so the self-test has to report it.
+			scene_expected_counts.write[0] += 1;
+		}
+	}
+	scene_count_read_pending = true;
+	scene_count_request_frame = Engine::get_singleton()->get_frames_drawn();
+	const Error error = rd->buffer_get_data_async(
+			scene_culling->get_count_buffer(),
+			callable_mp(scene_count_receiver.ptr(),
+					&SceneCountReceiver::receive_counts),
+			0, scene_groups * sizeof(uint32_t));
+	if (error != OK) {
+		scene_count_read_pending = false;
+	}
+}
+
+void ClusteredShadingStrategy::_record_legacy_surfaces(FrameGraph::PassContext &p_pass, RenderDataRD *p_render_data,
 		RID p_framebuffer, const Color &p_clear_color) {
 	const auto &lists = surface_routing.get_lists();
 	const Span<DrawItem> routed_draws = p_pass.read_list<DrawItem>(lists.draws);
 	const Span<BatchGroup> routed_batches = p_pass.read_list<BatchGroup>(lists.batches);
-	const Span<GPUScene::VisibleInstance> routed_instances =
-			p_pass.read_list<GPUScene::VisibleInstance>(lists.scene_instances);
 	ERR_FAIL_NULL(p_render_data);
 	ERR_FAIL_COND(p_framebuffer.is_null());
 	RenderingDevice *rd = RD::get_singleton();
 	ERR_FAIL_NULL(rd);
-	if (deferred_active && deferred_framebuffer.is_valid() &&
-			deferred_lighting_uniform_set.is_valid()) {
-		CUSTOM_RENDERER_PROFILE_STAGE("Upload Deferred Shadows");
-		_collect_deferred_shadow_views(p_render_data);
-		if (OS::get_singleton()->get_environment(
-					"CUSTOM_RENDERER_DEFERRED_LIFECYCLE_DIAGNOSTICS") == "1") {
-			print_line(vformat(
-					"[ClusteredDeferred] shadow records=%d",
-					int(deferred_shadow_record_count)));
-		}
-		const uint64_t final_framebuffer_format = rd->framebuffer_get_format(p_framebuffer);
-		if (deferred_lighting_pipeline.is_null() ||
-				deferred_lighting_framebuffer_format != final_framebuffer_format) {
-			if (deferred_lighting_pipeline.is_valid()) {
-				rd->free_rid(deferred_lighting_pipeline);
-			}
-			deferred_lighting_pipeline = rd->render_pipeline_create(
-					deferred_lighting_shader,
-					RD::FramebufferFormatID(final_framebuffer_format),
-					RD::INVALID_FORMAT_ID,
-					RD::RENDER_PRIMITIVE_TRIANGLES,
-					RD::PipelineRasterizationState(),
-					RD::PipelineMultisampleState(),
-					RD::PipelineDepthStencilState(),
-					RD::PipelineColorBlendState::create_disabled(1),
-					0);
-			deferred_lighting_framebuffer_format = final_framebuffer_format;
-		}
-
-		if (deferred_lighting_pipeline.is_valid()) {
-			CUSTOM_RENDERER_PROFILE_STAGE("Record Opaque Surface Pass");
-			Vector<Color> surface_clear_colors;
-			surface_clear_colors.push_back(Color(0.0f, 0.0f, 0.0f, 0.0f));
-			surface_clear_colors.push_back(Color(0.5f, 0.5f, 1.0f, 1.0f));
-			surface_clear_colors.push_back(Color(0.0f, 0.0f, 0.0f, 0.0f));
-			surface_clear_colors.push_back(Color(0.0f, 0.0f, 0.0f, 0.0f));
-			surface_clear_colors.push_back(Color(0.0f, 0.0f, 0.0f, 0.0f));
-			// The command pass runs before the G-buffer pass. It clears the group
-			// counts in prepare(), so the dispatch only has to expand the entries.
-			const uint32_t scene_frame_slot = gpu_storage->get_current_slot();
-			const RID scene_uniform_set = scene_gpu_active
-					? _get_scene_uniform_set(scene_frame_slot)
-					: RID();
-			bool scene_draw_active = false;
-			if (scene_uniform_set.is_valid() && !routed_instances.is_empty()) {
-				const uint64_t scene_input_mask =
-						(1ULL << RSE::ARRAY_VERTEX) | (1ULL << RSE::ARRAY_NORMAL) |
-						(1ULL << RSE::ARRAY_TANGENT) | (1ULL << RSE::ARRAY_TEX_UV);
-				if (_ensure_scene_pipelines(
-							rd->framebuffer_get_format(deferred_framebuffer),
-							RD::VertexFormatID(geometry_pool->get_canonical_vertex_format()),
-							scene_input_mask)) {
-					CUSTOM_RENDERER_PROFILE_STAGE("Record Scene Commands");
-					rd->draw_command_begin_label("CR: Scene Commands");
-					if (scene_statistics_enabled) {
-						rd->capture_timestamp("CR: Scene Commands GPU Begin");
-					}
-					scene_draw_active = scene_culling->cull(
-							scene_store->get_record_buffer(), routed_instances);
-					if (scene_statistics_enabled) {
-						rd->capture_timestamp("CR: Scene Commands GPU End");
-					}
-					rd->draw_command_end_label();
-					if (scene_draw_active &&
-							(scene_statistics_enabled || scene_selftest_enabled) &&
-							!scene_count_read_pending && scene_count_receiver.is_valid()) {
-						const uint32_t scene_groups = scene_culling->get_group_count();
-						// Snapshot what the CPU expects for the frame whose counts
-						// this request returns, so the comparison is per frame.
-						scene_expected_counts.resize(scene_groups);
-						for (uint32_t group = 0; group < scene_groups; group++) {
-							scene_expected_counts.write[group] = 0;
-						}
-						if (scene_selftest_enabled) {
-							uint32_t stale_materials = 0;
-							for (const GPUScene::VisibleInstance &entry : routed_instances) {
-								for (uint32_t offset = 0; offset < entry.record_count; offset++) {
-									const GPUScene::SceneRecord *record =
-											scene_store->get_record(entry.first_record + offset);
-									if (!record) {
-										continue;
-									}
-									const uint32_t group =
-											record->geometry_page * GPUScene::CULL_CLASS_COUNT +
-											record->cull_class;
-									if (group < scene_groups) {
-										scene_expected_counts.write[group] += 1;
-									}
-									// A record whose material index is no longer owned by
-									// the material set would sample the material of
-									// another surface.
-									if (!scene_material_keys_by_index.has(record->material_index)) {
-										stale_materials++;
-									}
-								}
-							}
-							if (stale_materials > 0) {
-								ERR_PRINT(vformat(
-										"[CustomRendererGPU Scene] self-test: %d records "
-										"hold a material index the set does not own",
-										int(stale_materials)));
-							}
-							if (scene_groups > 0 &&
-									OS::get_singleton()->get_environment(
-											"CUSTOM_RENDERER_GPU_SCENE_SELFTEST_CORRUPT") == "1") {
-								// Test hook: the expectation no longer matches what the
-								// pass writes, so the self-test has to report it.
-								scene_expected_counts.write[0] += 1;
-							}
-						}
-						scene_count_read_pending = true;
-						scene_count_request_frame = Engine::get_singleton()->get_frames_drawn();
-						const Error error = rd->buffer_get_data_async(
-								scene_culling->get_count_buffer(),
-								callable_mp(scene_count_receiver.ptr(),
-										&SceneCountReceiver::receive_counts),
-								0, scene_groups * sizeof(uint32_t));
-						if (error != OK) {
-							scene_count_read_pending = false;
-						}
-					}
-				}
-			}
-			rd->draw_command_begin_label("CR: Deferred Surface");
-			const RD::DrawListID surface_draw_list = rd->draw_list_begin(
-					deferred_framebuffer,
-					RD::DRAW_CLEAR_ALL,
-					surface_clear_colors,
-					0.0f,
-					0);
-			if (surface_draw_list != RD::INVALID_ID) {
-				RendererStatistics::get_singleton().set_draw_list_active(true);
-				if (scene_draw_active) {
-					const uint32_t scene_group_count = scene_culling->get_group_count();
-					for (uint32_t scene_group = 0; scene_group < scene_group_count;
-							scene_group++) {
-						const uint32_t scene_capacity =
-								scene_culling->get_group_capacity(scene_group);
-						if (scene_capacity == 0) {
-							continue;
-						}
-						const uint32_t scene_page =
-								scene_group / GPUScene::CULL_CLASS_COUNT;
-						const uint32_t scene_cull_class =
-								scene_group % GPUScene::CULL_CLASS_COUNT;
-						const RID scene_vertex_array =
-								geometry_pool->get_page_vertex_array(scene_page);
-						const RID scene_index_array =
-								geometry_pool->get_page_index_array(scene_page);
-						if (scene_group_pipelines[scene_cull_class].is_null() ||
-								scene_vertex_array.is_null() || scene_index_array.is_null()) {
-							continue;
-						}
-						rd->draw_list_bind_render_pipeline(surface_draw_list,
-								scene_group_pipelines[scene_cull_class]);
-						rd->draw_list_bind_uniform_set(surface_draw_list,
-								scene_uniform_set, 0);
-						rd->draw_list_bind_vertex_array(surface_draw_list,
-								scene_vertex_array);
-						rd->draw_list_bind_index_array(surface_draw_list,
-								scene_index_array);
-						rd->draw_list_draw_indirect_count(surface_draw_list, true,
-								scene_culling->get_command_buffer(),
-								scene_culling->get_group_offset(scene_group) *
-										sizeof(GPUBatching::IndirectIndexedCommand),
-								scene_culling->get_count_buffer(),
-								scene_group * sizeof(uint32_t),
-								scene_capacity,
-								sizeof(GPUBatching::IndirectIndexedCommand));
-					}
-				}
-				for (const DrawItem &item : routed_draws) {
-					if (!item.deferred_eligible || item.deferred_pipeline.is_null() ||
-							item.deferred_uniform_set.is_null()) {
-						continue;
-					}
-					RendererStatistics::get_singleton().record_pipeline_bind();
-					rd->draw_list_bind_render_pipeline(surface_draw_list, item.deferred_pipeline);
-					RendererStatistics::get_singleton().record_material_bind();
-					rd->draw_list_bind_uniform_set(surface_draw_list, item.deferred_uniform_set, 0);
-					RendererStatistics::get_singleton().record_vertex_array_bind();
-					rd->draw_list_bind_vertex_array(surface_draw_list, item.vertex_array);
-					if (item.index_array.is_valid()) {
-						rd->draw_list_bind_index_array(surface_draw_list, item.index_array);
-					}
-					const BatchDrawIndex draw_index = { item.instance_index };
-					rd->draw_list_set_push_constant(
-							surface_draw_list, &draw_index, sizeof(draw_index));
-					if (item.index_array.is_valid()) {
-						rd->draw_list_draw(surface_draw_list, true, 1, 0);
-					} else {
-						rd->draw_list_draw(
-								surface_draw_list, false, 1, item.vertex_count);
-					}
-				}
-				rd->draw_list_end();
-				RendererStatistics::get_singleton().set_draw_list_active(false);
-			}
+	if (deferred_active) {
+		CUSTOM_RENDERER_PROFILE_STAGE("Record Transparent Lighting");
+		rd->draw_command_begin_label("CR: Forward Clustered PBR");
+		const RD::DrawListID fallback_draw_list =
+				rd->draw_list_begin(p_framebuffer);
+		if (fallback_draw_list == RD::INVALID_ID) {
+			ERR_PRINT("[ClusteredDeferred] unable to begin the forward fallback draw list");
 			rd->draw_command_end_label();
-
-			float clear_color_data[4] = {
-				p_clear_color.r,
-				p_clear_color.g,
-				p_clear_color.b,
-				p_clear_color.a,
-			};
-			rd->buffer_update(
-					camera_uniform_buffer,
-					offsetof(CameraData, clear_color),
-					sizeof(clear_color_data),
-					clear_color_data);
-
-			CUSTOM_RENDERER_PROFILE_STAGE("Record Deferred Lighting");
-			Vector<Color> final_clear_colors;
-			final_clear_colors.push_back(p_clear_color);
-			rd->draw_command_begin_label("CR: Deferred Lighting");
-			const RD::DrawListID final_draw_list = rd->draw_list_begin(
-					p_framebuffer,
-					RD::DRAW_CLEAR_COLOR_0,
-					final_clear_colors,
-					0.0f,
-					0);
-			if (final_draw_list != RD::INVALID_ID) {
-				RendererStatistics::get_singleton().set_draw_list_active(true);
-				rd->draw_list_bind_render_pipeline(
-						final_draw_list, deferred_lighting_pipeline);
-				rd->draw_list_bind_uniform_set(
-						final_draw_list, deferred_lighting_uniform_set, 0);
-				CUSTOM_RENDERER_PROFILE_STAGE("Deferred Shadow Sampling");
-				rd->draw_command_begin_label("CR: Deferred Shadow Sampling");
-				rd->draw_list_draw(final_draw_list, false, 1, 3);
-				rd->draw_command_end_label();
-				rd->draw_list_end();
-				RendererStatistics::get_singleton().set_draw_list_active(false);
+			deferred_active = false;
+			return;
+		}
+		RendererStatistics::get_singleton().set_draw_list_active(true);
+		Vector<int32_t> forward_group_at_item;
+		forward_group_at_item.resize(routed_draws.size());
+		forward_group_at_item.fill(-1);
+		Vector<uint8_t> grouped_forward_items;
+		grouped_forward_items.resize(routed_draws.size());
+		grouped_forward_items.fill(0);
+		for (uint32_t group_index = 0;
+				group_index < uint32_t(routed_batches.size());
+				group_index++) {
+			const BatchGroup &group = routed_batches[group_index];
+			if ((group.pipeline_key.shader_mode !=
+								SHADER_MODE_FORWARD_LIT &&
+						group.pipeline_key.shader_mode !=
+								SHADER_MODE_MATERIAL_PAGE) ||
+					group.command_count == 0 ||
+					group.first_item_index >=
+							uint32_t(routed_draws.size())) {
+				continue;
 			}
-			rd->draw_command_end_label();
-			if (final_draw_list != RD::INVALID_ID) {
-				CUSTOM_RENDERER_PROFILE_STAGE("Record Transparent Lighting");
-				rd->draw_command_begin_label("CR: Forward Clustered PBR");
-				const RD::DrawListID fallback_draw_list =
-						rd->draw_list_begin(p_framebuffer);
-				if (fallback_draw_list == RD::INVALID_ID) {
-					ERR_PRINT("[ClusteredDeferred] unable to begin the forward fallback draw list");
-					rd->draw_command_end_label();
-					deferred_active = false;
-					return;
-				}
-				RendererStatistics::get_singleton().set_draw_list_active(true);
-				Vector<int32_t> forward_group_at_item;
-				forward_group_at_item.resize(routed_draws.size());
-				forward_group_at_item.fill(-1);
-				Vector<uint8_t> grouped_forward_items;
-				grouped_forward_items.resize(routed_draws.size());
-				grouped_forward_items.fill(0);
-				for (uint32_t group_index = 0;
-						group_index < uint32_t(routed_batches.size());
-						group_index++) {
-					const BatchGroup &group = routed_batches[group_index];
-					if ((group.pipeline_key.shader_mode !=
-										SHADER_MODE_FORWARD_LIT &&
-								group.pipeline_key.shader_mode !=
-										SHADER_MODE_MATERIAL_PAGE) ||
-							group.command_count == 0 ||
-							group.first_item_index >=
-									uint32_t(routed_draws.size())) {
-						continue;
-					}
-					forward_group_at_item.write[group.first_item_index] =
-							int32_t(group_index);
-					for (const uint32_t item_index :
-							group.item_indices) {
-						grouped_forward_items.write[item_index] = 1;
-					}
-				}
-				const bool native_multi_draw =
-						rd->has_feature(RD::SUPPORTS_MULTI_DRAW_INDIRECT) &&
-						rd->has_feature(
-								RD::SUPPORTS_DRAW_INDIRECT_FIRST_INSTANCE) &&
-						!force_single_indirect;
-				auto draw_forward_group = [&](const BatchGroup &group) {
-					if (group.pipeline.is_null() ||
-							group.uniform_set.is_null() ||
-							group.vertex_array.is_null() ||
-							group.index_array.is_null() ||
-							group.command_count == 0) {
-						return;
-					}
-					RendererStatistics::get_singleton().record_pipeline_bind();
-					rd->draw_list_bind_render_pipeline(
-							fallback_draw_list, group.pipeline);
-					RendererStatistics::get_singleton().record_material_bind();
-					rd->draw_list_bind_uniform_set(
-							fallback_draw_list, group.uniform_set, 0);
-					RendererStatistics::get_singleton().record_vertex_array_bind();
-					rd->draw_list_bind_vertex_array(
-							fallback_draw_list, group.vertex_array);
-					rd->draw_list_bind_index_array(
-							fallback_draw_list, group.index_array);
-					const uint32_t command_size =
-							sizeof(GPUBatching::IndirectIndexedCommand);
-					if (native_multi_draw) {
-						rd->draw_list_draw_indirect(
-								fallback_draw_list,
-								true,
-								gpu_storage->get_command_buffer(),
-								group.command_offset * command_size,
-								group.command_count,
-								command_size);
-					} else {
-						for (uint32_t command = 0;
-								command < group.command_count;
-								command++) {
-							rd->draw_list_draw_indirect(
-									fallback_draw_list,
-									true,
-									gpu_storage->get_command_buffer(),
-									(group.command_offset + command) *
-											command_size,
-									1,
-									command_size);
-						}
-					}
-					if (group.pipeline_key.shader_mode ==
-							SHADER_MODE_FORWARD_LIT) {
-						RendererStatistics::get_singleton()
-								.record_transparent_draw();
-					} else {
-						RendererStatistics::get_singleton()
-								.record_opaque_draw(group.command_count);
-						RendererStatistics::get_singleton()
-								.record_direct_fallback_draw();
-					}
-				};
-				RID previous_pipeline;
-				RID previous_uniform_set;
-				RID previous_vertex_array;
-				RID previous_index_array;
-				for (uint32_t item_index = 0;
-						item_index < uint32_t(routed_draws.size());
-						item_index++) {
-					const DrawItem &item = routed_draws[item_index];
-					if (grouped_forward_items[item_index] != 0) {
-						const int32_t group_index =
-								forward_group_at_item[item_index];
-						if (group_index >= 0) {
-							draw_forward_group(
-									routed_batches[group_index]);
-						}
-						continue;
-					}
-					if (item.deferred_eligible ||
-							item.pipeline.is_null() ||
-							item.material_uniform_set.is_null()) {
-						continue;
-					}
-					if (previous_pipeline != item.pipeline) {
-						RendererStatistics::get_singleton().record_pipeline_bind();
-						rd->draw_list_bind_render_pipeline(
-								fallback_draw_list, item.pipeline);
-						previous_pipeline = item.pipeline;
-					}
-					if (previous_uniform_set != item.material_uniform_set) {
-						RendererStatistics::get_singleton().record_material_bind();
-						rd->draw_list_bind_uniform_set(
-								fallback_draw_list,
-								item.material_uniform_set,
-								0);
-						previous_uniform_set = item.material_uniform_set;
-					}
-					if (previous_vertex_array != item.vertex_array) {
-						RendererStatistics::get_singleton().record_vertex_array_bind();
-						rd->draw_list_bind_vertex_array(
-								fallback_draw_list, item.vertex_array);
-						previous_vertex_array = item.vertex_array;
-					}
-					if (item.index_array.is_valid() &&
-							previous_index_array != item.index_array) {
-						rd->draw_list_bind_index_array(
-								fallback_draw_list, item.index_array);
-						previous_index_array = item.index_array;
-					}
-					if (item.pipeline_key.shader_mode == SHADER_MODE_MATERIAL_PAGE) {
-						const BatchDrawIndex draw_index = { item.instance_index };
-						rd->draw_list_set_push_constant(
-								fallback_draw_list,
-								&draw_index,
-								sizeof(draw_index));
-					} else {
-						DirectDrawData draw_data;
-						store_affine_transform(item.transform, draw_data.transform);
-						draw_data.albedo[0] = item.albedo.r;
-						draw_data.albedo[1] = item.albedo.g;
-						draw_data.albedo[2] = item.albedo.b;
-						draw_data.albedo[3] = item.albedo.a;
-						draw_data.sampler_class = item.sampler_class;
-						draw_data.flags = item.material_flags;
-						draw_data.uv_transform[0] = item.uv1_scale.x;
-						draw_data.uv_transform[1] = item.uv1_scale.y;
-						draw_data.uv_transform[2] = item.uv1_offset.x;
-						draw_data.uv_transform[3] = item.uv1_offset.y;
-						rd->draw_list_set_push_constant(
-								fallback_draw_list,
-								&draw_data,
-								sizeof(draw_data));
-					}
-					if (item.point_size_emulated) {
-						rd->draw_list_draw(
-								fallback_draw_list,
-								false,
-								item.vertex_count,
-								6);
-					} else if (item.index_array.is_valid()) {
-						rd->draw_list_draw(
-								fallback_draw_list, true, 1, 0);
-					} else {
-						rd->draw_list_draw(
-								fallback_draw_list,
-								false,
-								1,
-								item.vertex_count);
-					}
-					if (item.transparent) {
-						RendererStatistics::get_singleton().record_transparent_draw();
-					} else {
-						RendererStatistics::get_singleton().record_opaque_draw();
-						RendererStatistics::get_singleton().record_direct_fallback_draw();
-					}
-				}
-				rd->draw_list_end();
-				RendererStatistics::get_singleton().set_draw_list_active(false);
-				rd->draw_command_end_label();
-				CUSTOM_RENDERER_PROFILE_STAGE("Composite And Transparent Complete");
-				if (forward_material_compatibility_pass) {
-					forward_material_compatibility_pass->render(
-							p_render_data, p_framebuffer);
-				}
-				pipeline_cache->frame_end();
+			forward_group_at_item.write[group.first_item_index] =
+					int32_t(group_index);
+			for (const uint32_t item_index :
+					group.item_indices) {
+				grouped_forward_items.write[item_index] = 1;
+			}
+		}
+		const bool native_multi_draw =
+				rd->has_feature(RD::SUPPORTS_MULTI_DRAW_INDIRECT) &&
+				rd->has_feature(
+						RD::SUPPORTS_DRAW_INDIRECT_FIRST_INSTANCE) &&
+				!force_single_indirect;
+		auto draw_forward_group = [&](const BatchGroup &group) {
+			if (group.pipeline.is_null() ||
+					group.uniform_set.is_null() ||
+					group.vertex_array.is_null() ||
+					group.index_array.is_null() ||
+					group.command_count == 0) {
 				return;
 			}
-			RendererStatistics::get_singleton().set_draw_list_active(false);
+			RendererStatistics::get_singleton().record_pipeline_bind();
+			rd->draw_list_bind_render_pipeline(
+					fallback_draw_list, group.pipeline);
+			RendererStatistics::get_singleton().record_material_bind();
+			rd->draw_list_bind_uniform_set(
+					fallback_draw_list, group.uniform_set, 0);
+			RendererStatistics::get_singleton().record_vertex_array_bind();
+			rd->draw_list_bind_vertex_array(
+					fallback_draw_list, group.vertex_array);
+			rd->draw_list_bind_index_array(
+					fallback_draw_list, group.index_array);
+			const uint32_t command_size =
+					sizeof(GPUBatching::IndirectIndexedCommand);
+			if (native_multi_draw) {
+				rd->draw_list_draw_indirect(
+						fallback_draw_list,
+						true,
+						gpu_storage->get_command_buffer(),
+						group.command_offset * command_size,
+						group.command_count,
+						command_size);
+			} else {
+				for (uint32_t command = 0;
+						command < group.command_count;
+						command++) {
+					rd->draw_list_draw_indirect(
+							fallback_draw_list,
+							true,
+							gpu_storage->get_command_buffer(),
+							(group.command_offset + command) *
+									command_size,
+							1,
+							command_size);
+				}
+			}
+			if (group.pipeline_key.shader_mode ==
+					SHADER_MODE_FORWARD_LIT) {
+				RendererStatistics::get_singleton()
+						.record_transparent_draw();
+			} else {
+				RendererStatistics::get_singleton()
+						.record_opaque_draw(group.command_count);
+				RendererStatistics::get_singleton()
+						.record_direct_fallback_draw();
+			}
+		};
+		RID previous_pipeline;
+		RID previous_uniform_set;
+		RID previous_vertex_array;
+		RID previous_index_array;
+		for (uint32_t item_index = 0;
+				item_index < uint32_t(routed_draws.size());
+				item_index++) {
+			const DrawItem &item = routed_draws[item_index];
+			if (grouped_forward_items[item_index] != 0) {
+				const int32_t group_index =
+						forward_group_at_item[item_index];
+				if (group_index >= 0) {
+					draw_forward_group(
+							routed_batches[group_index]);
+				}
+				continue;
+			}
+			if (item.deferred_eligible ||
+					item.pipeline.is_null() ||
+					item.material_uniform_set.is_null()) {
+				continue;
+			}
+			if (previous_pipeline != item.pipeline) {
+				RendererStatistics::get_singleton().record_pipeline_bind();
+				rd->draw_list_bind_render_pipeline(
+						fallback_draw_list, item.pipeline);
+				previous_pipeline = item.pipeline;
+			}
+			if (previous_uniform_set != item.material_uniform_set) {
+				RendererStatistics::get_singleton().record_material_bind();
+				rd->draw_list_bind_uniform_set(
+						fallback_draw_list,
+						item.material_uniform_set,
+						0);
+				previous_uniform_set = item.material_uniform_set;
+			}
+			if (previous_vertex_array != item.vertex_array) {
+				RendererStatistics::get_singleton().record_vertex_array_bind();
+				rd->draw_list_bind_vertex_array(
+						fallback_draw_list, item.vertex_array);
+				previous_vertex_array = item.vertex_array;
+			}
+			if (item.index_array.is_valid() &&
+					previous_index_array != item.index_array) {
+				rd->draw_list_bind_index_array(
+						fallback_draw_list, item.index_array);
+				previous_index_array = item.index_array;
+			}
+			if (item.pipeline_key.shader_mode == SHADER_MODE_MATERIAL_PAGE) {
+				const BatchDrawIndex draw_index = { item.instance_index };
+				rd->draw_list_set_push_constant(
+						fallback_draw_list,
+						&draw_index,
+						sizeof(draw_index));
+			} else {
+				DirectDrawData draw_data;
+				store_affine_transform(item.transform, draw_data.transform);
+				draw_data.albedo[0] = item.albedo.r;
+				draw_data.albedo[1] = item.albedo.g;
+				draw_data.albedo[2] = item.albedo.b;
+				draw_data.albedo[3] = item.albedo.a;
+				draw_data.sampler_class = item.sampler_class;
+				draw_data.flags = item.material_flags;
+				draw_data.uv_transform[0] = item.uv1_scale.x;
+				draw_data.uv_transform[1] = item.uv1_scale.y;
+				draw_data.uv_transform[2] = item.uv1_offset.x;
+				draw_data.uv_transform[3] = item.uv1_offset.y;
+				rd->draw_list_set_push_constant(
+						fallback_draw_list,
+						&draw_data,
+						sizeof(draw_data));
+			}
+			if (item.point_size_emulated) {
+				rd->draw_list_draw(
+						fallback_draw_list,
+						false,
+						item.vertex_count,
+						6);
+			} else if (item.index_array.is_valid()) {
+				rd->draw_list_draw(
+						fallback_draw_list, true, 1, 0);
+			} else {
+				rd->draw_list_draw(
+						fallback_draw_list,
+						false,
+						1,
+						item.vertex_count);
+			}
+			if (item.transparent) {
+				RendererStatistics::get_singleton().record_transparent_draw();
+			} else {
+				RendererStatistics::get_singleton().record_opaque_draw();
+				RendererStatistics::get_singleton().record_direct_fallback_draw();
+			}
 		}
-		deferred_active = false;
+		rd->draw_list_end();
+		RendererStatistics::get_singleton().set_draw_list_active(false);
+		rd->draw_command_end_label();
+		CUSTOM_RENDERER_PROFILE_STAGE("Composite And Transparent Complete");
+		if (forward_material_compatibility_pass) {
+			forward_material_compatibility_pass->render(
+					p_render_data, p_framebuffer);
+		}
+		pipeline_cache->frame_end();
+		return;
 	}
 
 	Vector<Color> clear_colors;

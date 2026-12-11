@@ -1291,45 +1291,45 @@ bool GPUSceneCulling::build_group_table() {
 	return true;
 }
 
-bool GPUSceneCulling::cull(
-		RID p_record_buffer,
-		Span<GPUScene::VisibleInstance> p_entries) {
-	if (!initialized || !table_built || p_record_buffer.is_null()) {
+bool GPUSceneCulling::cull(RID p_record_buffer, Span<GPUScene::VisibleInstance> p_entries) {
+	const RID set = prepare_cull(p_record_buffer, p_entries);
+	if (!set.is_valid()) {
 		return false;
 	}
-	if (p_entries.is_empty() || current_slot >= uint32_t(slots.size())) {
-		return false;
-	}
-	if (uint32_t(p_entries.size()) > record_capacity) {
-		return false;
-	}
-
 	RenderingDevice *rd = RD::get_singleton();
-	ERR_FAIL_NULL_V(rd, false);
-	FrameSlot &slot = slots.write[current_slot];
-	rd->buffer_update(slot.entry_buffer, 0,
-			p_entries.size() * sizeof(GPUScene::VisibleInstance),
-			p_entries.ptr());
-
-	PushConstant push_constant;
-	push_constant.entry_count = p_entries.size();
-	push_constant.cull_class_count = GPUScene::CULL_CLASS_COUNT;
-
-	const RID uniform_set = _get_uniform_set(p_record_buffer);
-	if (uniform_set.is_null()) {
+	const RD::ComputeListID list = rd->compute_list_begin();
+	if (list == RD::INVALID_ID) {
 		return false;
 	}
-
-	const uint32_t workgroups = (p_entries.size() + WORKGROUP_SIZE - 1) / WORKGROUP_SIZE;
-	RenderingDevice::ComputeListID compute_list = rd->compute_list_begin();
-	rd->compute_list_bind_compute_pipeline(compute_list, pipeline);
-	rd->compute_list_bind_uniform_set(compute_list, uniform_set, 0);
-	rd->compute_list_set_push_constant(
-			compute_list, &push_constant, sizeof(PushConstant));
-	rd->compute_list_dispatch(compute_list, workgroups, 1, 1);
+	record_cull(list, set, p_entries.size());
 	rd->compute_list_end();
-	dispatched_workgroups = workgroups;
 	return true;
+}
+
+RID GPUSceneCulling::prepare_cull(RID p_record_buffer, Span<GPUScene::VisibleInstance> p_entries) {
+	if (!initialized || !table_built || p_record_buffer.is_null() ||
+			p_entries.is_empty() || current_slot >= uint32_t(slots.size()) ||
+			p_entries.size() > record_capacity) {
+		return RID();
+	}
+	RenderingDevice *rd = RD::get_singleton();
+	ERR_FAIL_NULL_V(rd, RID());
+	rd->buffer_update(slots[current_slot].entry_buffer, 0,
+			p_entries.size() * sizeof(GPUScene::VisibleInstance), p_entries.ptr());
+	return _get_uniform_set(p_record_buffer);
+}
+
+void GPUSceneCulling::record_cull(RD::ComputeListID p_list, RID p_set, uint32_t p_entry_count) {
+	RenderingDevice *rd = RD::get_singleton();
+	PushConstant push_constant;
+	push_constant.entry_count = p_entry_count;
+	push_constant.cull_class_count = GPUScene::CULL_CLASS_COUNT;
+	const uint32_t workgroups = (p_entry_count + WORKGROUP_SIZE - 1) / WORKGROUP_SIZE;
+	rd->compute_list_bind_compute_pipeline(p_list, pipeline);
+	rd->compute_list_bind_uniform_set(p_list, p_set, 0);
+	rd->compute_list_set_push_constant(p_list, &push_constant, sizeof(PushConstant));
+	rd->compute_list_dispatch(p_list, workgroups, 1, 1);
+	dispatched_workgroups = workgroups;
 }
 
 void GPUSceneCulling::_release() {

@@ -35,6 +35,7 @@
 #include "core/templates/rid.h"
 #include "core/templates/vector.h"
 #include "gpu/gpu_batching_abi.h"
+#include "servers/rendering/rendering_device.h"
 
 #include <cstddef>
 
@@ -232,6 +233,8 @@ public:
 	bool frame_begin();
 	bool build_group_table();
 	bool cull(RID p_record_buffer, Span<GPUScene::VisibleInstance> p_entries);
+	RID prepare_cull(RID p_record_buffer, Span<GPUScene::VisibleInstance> p_entries);
+	void record_cull(RD::ComputeListID p_list, RID p_uniform_set, uint32_t p_entry_count);
 	void release();
 
 	RID get_entry_buffer() const;
