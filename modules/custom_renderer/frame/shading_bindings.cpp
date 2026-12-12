@@ -165,10 +165,10 @@ bool ShadingBindings::Frame::publish(const StringName &p_name, ResourceHandle p_
 }
 
 ResourceHandle ShadingBindings::Frame::read_optional(FrameGraph::PassBuilder &p_pass,
-		const StringName &p_name) {
+		const StringName &p_name, bool p_defaults_only) {
 	ERR_FAIL_NULL_V(bindings, ResourceHandle());
 	ResourceHandle handle;
-	if (const ResourceHandle *resource = published.getptr(p_name)) {
+	if (const ResourceHandle *resource = p_defaults_only ? nullptr : published.getptr(p_name)) {
 		handle = *resource;
 	} else if (const Binding *binding = bindings->entries.getptr(p_name)) {
 		if (binding->fallback != NO_FALLBACK) {
@@ -188,20 +188,20 @@ ResourceHandle ShadingBindings::Frame::read_optional(FrameGraph::PassBuilder &p_
 	if (graph->should_dump()) {
 		const Binding *binding = bindings->entries.getptr(p_name);
 		graph->set_pass_detail(p_pass.get_handle(), "optional_" + String(p_name),
-				published.has(p_name) && binding ? String(binding->producer) : (handle.is_valid() ? String("default") : String("missing")));
+				!p_defaults_only && published.has(p_name) && binding ? String(binding->producer) : (handle.is_valid() ? String("default") : String("missing")));
 	}
 	return handle;
 }
 
 ShadingBindings::DescriptorSet ShadingBindings::Frame::read_set(FrameGraph::PassBuilder &p_pass,
-		const StringName &p_feature) {
+		const StringName &p_feature, bool p_defaults_only) {
 	ERR_FAIL_NULL_V(bindings, DescriptorSet());
 	const Layout *layout = bindings->layouts.getptr(p_feature);
 	ERR_FAIL_NULL_V_MSG(layout, DescriptorSet(), vformat("Render feature '%s' has no descriptor layout.", p_feature));
 	DescriptorSet set;
 	set.index = layout->index;
 	for (const Layout::Input &input : layout->inputs) {
-		set.reads.push_back({ input.binding, read_optional(p_pass, input.name) });
+		set.reads.push_back({ input.binding, read_optional(p_pass, input.name, p_defaults_only) });
 	}
 	return set;
 }

@@ -59,6 +59,7 @@ ClusteredShadingStrategy::ClusteredShadingStrategy() {
 	ERR_FAIL_COND_MSG(!render_features.add(fallback_surfaces, feature_error), feature_error);
 	ERR_FAIL_COND_MSG(!render_features.add(compatibility, feature_error), feature_error);
 	ERR_FAIL_COND_MSG(!render_features.add(present, feature_error), feature_error);
+	ERR_FAIL_COND_MSG(!render_features.add_extensions(feature_error), feature_error);
 }
 
 ClusteredShadingStrategy::~ClusteredShadingStrategy() {
@@ -117,6 +118,7 @@ void ClusteredShadingStrategy::_end_graph_frame(Frame &p_frame) {
 		return;
 	}
 	resources.clustered_light_builder->frame_end();
+	resources.surface_variants.frame_end();
 	resources.pipeline_cache->frame_end();
 	p_frame.scene_owners_closed = true;
 }

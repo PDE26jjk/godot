@@ -100,7 +100,7 @@ public:
 	}
 };
 
-ClusteredSurfaceResources::ClusteredSurfaceResources() {
+ClusteredSurfaceResources::ClusteredSurfaceResources(const RenderFeatureRegistry &p_registry) : registry(p_registry) {
 	batching_enabled = OS::get_singleton()->get_environment("CUSTOM_RENDERER_BATCHING") != "0";
 	deferred_enabled = OS::get_singleton()->get_environment("CUSTOM_RENDERER_DEFERRED") != "0";
 	force_single_indirect = OS::get_singleton()->get_environment("CUSTOM_RENDERER_FORCE_SINGLE_INDIRECT") == "1";
@@ -155,10 +155,11 @@ void ClusteredSurfaceResources::_initialize() {
 	ERR_FAIL_COND(batch_shader.is_null());
 	batch_shader_semantic_hash = material_shader_semantic_hash(surface_batched_shader_glsl);
 
+	const String forward_source = String(clustered_forward_pbr_shader_glsl).replace(
+			"CR_INDIRECT_SET", itos(registry.get_set_index("forward_surface")));
 	Ref<RDShaderFile> forward_pbr_shader_file;
 	forward_pbr_shader_file.instantiate();
-	err = forward_pbr_shader_file->parse_versions_from_text(
-			clustered_forward_pbr_shader_glsl);
+	err = forward_pbr_shader_file->parse_versions_from_text(forward_source);
 	if (err != OK) {
 		forward_pbr_shader_file->print_errors("ClusteredForwardPBR");
 	}
@@ -169,7 +170,7 @@ void ClusteredSurfaceResources::_initialize() {
 			"ClusteredForwardPBR");
 	ERR_FAIL_COND(forward_pbr_shader.is_null());
 	forward_pbr_shader_semantic_hash =
-			material_shader_semantic_hash(clustered_forward_pbr_shader_glsl);
+			material_shader_semantic_hash(forward_source.utf8().get_data());
 
 	// The same shader compiled for surfaces whose vertices come from MeshStorage's
 	// deformed buffers: those carry a packed axis and tangent instead of the SNORM
@@ -178,7 +179,7 @@ void ClusteredSurfaceResources::_initialize() {
 	// section instead of in front of the file.
 	String packed_forward_source;
 	{
-		const String source = clustered_forward_pbr_shader_glsl;
+		const String &source = forward_source;
 		const Vector<String> source_lines = source.split("\n");
 		for (const String &line : source_lines) {
 			packed_forward_source += line + "\n";
@@ -204,54 +205,31 @@ void ClusteredSurfaceResources::_initialize() {
 			material_shader_semantic_hash(packed_forward_source.utf8().get_data());
 
 	bool deferred_shaders_valid = true;
-	String deferred_surface_source;
 	String surface_error;
-	ERR_FAIL_COND_MSG(!SurfaceOutputs::assemble_shader(clustered_deferred_surface_shader_glsl,
-							  5, {}, deferred_surface_source, surface_error),
-			surface_error);
-	Ref<RDShaderFile> deferred_surface_shader_file;
-	deferred_surface_shader_file.instantiate();
-	err = deferred_surface_shader_file->parse_versions_from_text(deferred_surface_source);
-	if (err == OK) {
-		deferred_surface_shader = rd->shader_create_from_spirv(
-				deferred_surface_shader_file->get_spirv_stages(),
-				"CustomClusteredDeferredSurface");
-		deferred_surface_shader_semantic_hash =
-				material_shader_semantic_hash(deferred_surface_source.utf8().get_data());
-	} else {
-		deferred_shaders_valid = false;
-	}
+	const String scene_source = String(clustered_deferred_surface_shader_glsl).replace(
+			"#VERSION_DEFINES", "#define GPU_SCENE_RECORDS");
+	ERR_FAIL_COND_MSG(!OpaqueGBufferFeature::build_variant(registry.get_surface_outputs(), registry.get_active_features(),
+							  clustered_deferred_surface_shader_glsl, 5, registry.get_shading_mask(), surface_variant, surface_error) ||
+					!OpaqueGBufferFeature::build_variant(registry.get_surface_outputs(), registry.get_active_features(),
+							scene_source, 5, registry.get_shading_mask(), records_variant, surface_error), surface_error);
+	// Both set-zero layouts are needed before material and scene registration.
+	deferred_surface_shader = surface_variants.warm_shader(surface_variant, surface_error);
+	ERR_FAIL_COND_MSG(deferred_surface_shader.is_null(), surface_error);
+	scene_surface_shader = surface_variants.warm_shader(records_variant, surface_error);
+	ERR_FAIL_COND_MSG(scene_surface_shader.is_null(), surface_error);
+	deferred_surface_shader_semantic_hash = surface_variant.source_hash;
+	scene_surface_shader_semantic_hash = records_variant.source_hash;
 
-	// The scene path draws with a variant of the deferred surface shader that
-	// reads the persistent record at gl_InstanceIndex. It is compiled from the
-	// same source so that the shared interpolation and fragment stage cannot
-	// drift apart.
-	Ref<RDShaderFile> scene_surface_shader_file;
-	scene_surface_shader_file.instantiate();
-	// The version marker of the shared source is where the variant define has to
-	// land, before any declaration of the stage.
-	const String scene_surface_source =
-			deferred_surface_source.replace(
-					"#VERSION_DEFINES", "#define GPU_SCENE_RECORDS");
-	err = scene_surface_shader_file->parse_versions_from_text(scene_surface_source);
-	if (err == OK) {
-		scene_surface_shader = rd->shader_create_from_spirv(
-				scene_surface_shader_file->get_spirv_stages(),
-				"CustomClusteredDeferredSceneSurface");
-		scene_surface_shader_semantic_hash =
-				material_shader_semantic_hash(scene_surface_source.utf8().get_data());
-	} else {
-		scene_surface_shader_file->print_errors("CustomClusteredDeferredSceneSurface");
-	}
-
+	const String lighting_source = String(clustered_deferred_lighting_shader_glsl).replace(
+			"CR_INDIRECT_SET", itos(registry.get_set_index("deferred_lighting")));
 	Ref<RDShaderFile> deferred_lighting_shader_file;
 	deferred_lighting_shader_file.instantiate();
-	err = deferred_lighting_shader_file->parse_versions_from_text(clustered_deferred_lighting_shader_glsl);
+	err = deferred_lighting_shader_file->parse_versions_from_text(lighting_source);
 	if (err == OK) {
 		deferred_lighting_shader = rd->shader_create_from_spirv(
 				deferred_lighting_shader_file->get_spirv_stages(),
 				"CustomClusteredDeferredLighting");
-		deferred_lighting_shader_semantic_hash = String(clustered_deferred_lighting_shader_glsl).hash64();
+		deferred_lighting_shader_semantic_hash = material_shader_semantic_hash(lighting_source.utf8().get_data());
 	} else {
 		deferred_shaders_valid = false;
 	}
@@ -299,6 +277,8 @@ void ClusteredSurfaceResources::_initialize() {
 			RendererRD::MaterialStorage::get_singleton()->sampler_rd_get_default(
 					RSE::CANVAS_ITEM_TEXTURE_FILTER_LINEAR,
 					RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
+
+	indirect_sampler = deferred_dfg_sampler;
 
 	Ref<RDShaderFile> dfg_shader_file;
 	dfg_shader_file.instantiate();
@@ -831,6 +811,7 @@ bool ClusteredSurfaceResources::_begin_scene(RenderDataRD *p_render_data) {
 	ERR_FAIL_COND_V(p_render_data->render_buffers.is_null(), false);
 	ERR_FAIL_NULL_V(p_render_data->scene_data, false);
 
+	surface_variants.frame_begin(Engine::get_singleton()->get_frames_drawn());
 	_initialize();
 	if (!initialized) {
 		return false;
@@ -1126,15 +1107,10 @@ void ClusteredSurfaceResources::release() {
 		rd->free_rid(forward_pbr_packed_shader);
 		forward_pbr_packed_shader = RID();
 	}
-	if (deferred_surface_shader.is_valid()) {
-		rd->free_rid(deferred_surface_shader);
-		deferred_surface_shader = RID();
-	}
-	if (scene_surface_shader.is_valid()) {
-		rd->free_rid(scene_surface_shader);
-		scene_surface_shader = RID();
-		scene_surface_shader_semantic_hash = 0;
-	}
+	surface_variants.release();
+	deferred_surface_shader = RID();
+	scene_surface_shader = RID();
+	scene_surface_shader_semantic_hash = 0;
 	if (deferred_lighting_shader.is_valid()) {
 		rd->free_rid(deferred_lighting_shader);
 		deferred_lighting_shader = RID();

@@ -197,8 +197,9 @@ RID FrameGraph::_find_binding(const Vector<uint64_t> &p_key, bool p_framebuffer)
 }
 
 RID FrameGraph::PassContext::uniform_set(RID p_shader, uint32_t p_index, const Vector<RD::Uniform> &p_uniforms,
-		const Vector<ResourceHandle> &p_resources) {
-	ERR_FAIL_COND_V(!graph || p_uniforms.size() != p_resources.size(), RID());
+		const Vector<ResourceHandle> &p_resources, const Vector<uint32_t> &p_history_frames) {
+	ERR_FAIL_COND_V(!graph || p_uniforms.size() != p_resources.size() ||
+					(!p_history_frames.is_empty() && p_history_frames.size() != p_resources.size()), RID());
 	Vector<uint64_t> key{ p_shader.get_id(), p_index };
 	for (int i = 0; i < p_uniforms.size(); ++i) {
 		const RD::Uniform &uniform = p_uniforms[i];
@@ -208,7 +209,15 @@ RID FrameGraph::PassContext::uniform_set(RID p_shader, uint32_t p_index, const V
 		if (count != (sampled ? 2u : 1u) || !graph->_check_declared_access(pass, handle, "descriptor")) {
 			return RID();
 		}
-		const RID resolved = handle.kind == RESOURCE_TEXTURE ? texture(handle) : buffer(handle);
+		RID resolved;
+		if (graph->get_resource(handle)->lifetime == LIFETIME_HISTORY) {
+			ERR_FAIL_COND_V(p_history_frames.is_empty(), RID());
+			resolved = history(handle, p_history_frames[i]);
+		} else if (handle.kind == RESOURCE_WORK_LIST) {
+			resolved = work_list(handle);
+		} else {
+			resolved = handle.kind == RESOURCE_TEXTURE ? texture(handle) : buffer(handle);
+		}
 		if (!resolved.is_valid() || resolved != uniform.get_id(count - 1)) {
 			if (graph->validation_enabled) {
 				graph->_report(ValidationReport::UNDECLARED_ACCESS, pass, handle, PassHandle(),

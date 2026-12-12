@@ -107,13 +107,30 @@ bool ClusteredSurfaceResources::_ensure_deferred_targets(RenderDataRD *p_render_
 		return false;
 	}
 
-	deferred_framebuffer = FramebufferCacheRD::get_singleton()->get_cache(
-			deferred_position_texture,
-			deferred_normal_roughness_texture,
-			deferred_albedo_texture,
-			deferred_material_texture,
-			deferred_emission_texture,
-			depth_texture);
+	Vector<RID> attachments{ deferred_position_texture, deferred_normal_roughness_texture,
+		deferred_albedo_texture, deferred_material_texture, deferred_emission_texture };
+	for (const SurfaceOutputs::Chunk &chunk : surface_variant.outputs) {
+		const TextureDesc &desc = chunk.attachment;
+		if (desc.type != RD::TEXTURE_TYPE_2D || desc.size_mode != TEXTURE_SIZE_INTERNAL ||
+				desc.mipmaps != 1 || desc.array_layers != 1) {
+			_free_deferred_targets();
+			ERR_FAIL_V_MSG(false, "A surface output must match the base G-buffer extent and layers.");
+		}
+		RD::TextureFormat format;
+		format.width = size.x;
+		format.height = size.y;
+		format.format = desc.format;
+		format.usage_bits = desc.usage_bits | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT;
+		const RID texture = rd->texture_create(format, RD::TextureView());
+		if (texture.is_null()) {
+			_free_deferred_targets();
+			return false;
+		}
+		extra_attachments.push_back(texture);
+		attachments.push_back(texture);
+	}
+	attachments.push_back(depth_texture);
+	deferred_framebuffer = FramebufferCacheRD::get_singleton()->get_cache_multipass(attachments, {}, 1);
 	if (deferred_framebuffer.is_null()) {
 		_free_deferred_targets();
 		return false;
@@ -163,6 +180,10 @@ bool ClusteredSurfaceResources::_create_deferred_lighting_uniform_set(
 	camera_uniform.append_id(camera_uniform_buffer);
 	uniforms.push_back(camera_uniform);
 
+	for (RID texture : extra_attachments) {
+		rd->free_rid(texture);
+	}
+	extra_attachments.clear();
 	const RID textures[5] = {
 		deferred_position_texture,
 		deferred_normal_roughness_texture,
@@ -269,6 +290,10 @@ void ClusteredSurfaceResources::_free_deferred_targets() {
 	}
 	deferred_lighting_uniform_set = RID();
 	deferred_framebuffer = RID();
+	for (RID texture : extra_attachments) {
+		rd->free_rid(texture);
+	}
+	extra_attachments.clear();
 	const RID textures[5] = {
 		deferred_position_texture,
 		deferred_normal_roughness_texture,

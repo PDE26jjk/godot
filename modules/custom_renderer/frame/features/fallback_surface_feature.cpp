@@ -53,6 +53,9 @@ void FallbackSurfaceFeature::add_passes(FrameGraph &p_graph, SceneContext &p_sce
 		pass.describe(get_name(), "Draw the ordered fallback surfaces when the deferred path is inactive");
 	}
 	const auto &lists = passes.routed;
+	// Before the first scene conversion, a forward pipeline may already be
+	// ready even though this frame has no G-buffer or lighting producer.
+	state.forward_inputs[0] = p_scene.get_shading_bindings().read_set(pass, SNAME("forward_surface"), true);
 	pass.read(lists.draws);
 	pass.read(lists.batches);
 	pass.read(state.batch_commands);
@@ -89,6 +92,7 @@ void FallbackSurfaceFeature::_record(FrameGraph::PassContext &p_pass) {
 		}
 	}
 
+	ClusteredDrawState::LightingSets lighting{ resources, p_pass, passes.forward_inputs[0] };
 	auto draw_batch_group = [&](const BatchGroup &group) {
 		if (group.command_count == 0 || group.pipeline.is_null() || group.uniform_set.is_null() ||
 				group.vertex_array.is_null() || group.index_array.is_null()) {
@@ -104,6 +108,9 @@ void FallbackSurfaceFeature::_record(FrameGraph::PassContext &p_pass) {
 		rd->draw_list_bind_render_pipeline(draw_list, group.pipeline);
 		RendererStatistics::get_singleton().record_material_bind();
 		rd->draw_list_bind_uniform_set(draw_list, group.uniform_set, 0);
+		if (group.pipeline_key.shader_mode == ClusteredDrawState::SHADER_MODE_FORWARD_LIT && !lighting.bind(false)) {
+			return;
+		}
 		RendererStatistics::get_singleton().record_vertex_array_bind();
 		rd->draw_list_bind_vertex_array(draw_list, group.vertex_array);
 		rd->draw_list_bind_index_array(draw_list, group.index_array);
@@ -142,6 +149,9 @@ void FallbackSurfaceFeature::_record(FrameGraph::PassContext &p_pass) {
 		rd->draw_list_bind_render_pipeline(p_draw_list, item.pipeline);
 		RendererStatistics::get_singleton().record_material_bind();
 		rd->draw_list_bind_uniform_set(p_draw_list, item.material_uniform_set, 0);
+		if (item.pipeline_key.shader_mode == ClusteredDrawState::SHADER_MODE_FORWARD_LIT && !lighting.bind(item.packed_vertex)) {
+			return;
+		}
 		RendererStatistics::get_singleton().record_vertex_array_bind();
 		rd->draw_list_bind_vertex_array(p_draw_list, item.vertex_array);
 		if (item.index_array.is_valid()) {

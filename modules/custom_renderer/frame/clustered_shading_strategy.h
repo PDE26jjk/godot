@@ -72,6 +72,8 @@ struct ClusteredFramePasses {
 	RID scene_cull_set;
 	bool scene_draw_active = false;
 	SurfaceRoutingFeature::Lists routed;
+	ShadingBindings::DescriptorSet deferred_inputs;
+	ShadingBindings::DescriptorSet forward_inputs[2];
 };
 
 struct ClusteredDrawState {
@@ -227,6 +229,17 @@ struct ClusteredDrawState {
 		}
 	};
 
+	RID forward_pbr_shader;
+	RID forward_pbr_packed_shader;
+	RID indirect_sampler;
+
+	struct LightingSets {
+		ClusteredDrawState &resources;
+		FrameGraph::PassContext &pass;
+		const ShadingBindings::DescriptorSet &inputs;
+		RID sets[2] = {};
+		bool bind(bool p_packed);
+	};
 	Vector<DrawItem> draw_items;
 	Vector<BatchGroup> batch_groups;
 	BatchingGPUStorage *gpu_storage = nullptr;
@@ -262,6 +275,7 @@ struct ClusteredLightingState {
 	RID deferred_visible_light_buffer;
 	RID deferred_shadow_view_buffer;
 	RID deferred_lighting_shader;
+	RID deferred_dfg_sampler;
 	uint64_t deferred_lighting_framebuffer_format = UINT64_MAX;
 	RID deferred_lighting_pipeline;
 	RID deferred_lighting_uniform_set;
@@ -274,7 +288,13 @@ struct ClusteredLightingState {
 // Owns the material, surface and scene pipelines, independently of the adapter.
 struct ClusteredSurfaceResources : ClusteredDrawState, ClusteredLightingState {
 	using SceneMaterialEntry = GPUSceneStore::Registrations::SceneMaterialEntry;
-	ClusteredSurfaceResources();
+	explicit ClusteredSurfaceResources(const RenderFeatureRegistry &p_registry);
+	const RenderFeatureRegistry &registry;
+	OpaqueGBufferFeature::VariantCache surface_variants{ 16 };
+	OpaqueGBufferFeature::Variant surface_variant;
+	OpaqueGBufferFeature::Variant records_variant;
+	Vector<RID> extra_attachments;
+	uint32_t color_count() const { return 5 + surface_variant.outputs.size(); }
 	void release();
 	static constexpr uint32_t SAMPLER_CLASS_COUNT = 12;
 
@@ -307,10 +327,8 @@ struct ClusteredSurfaceResources : ClusteredDrawState, ClusteredLightingState {
 	RID shader;
 	RID page_shader;
 	RID batch_shader;
-	RID forward_pbr_shader;
 	// second variant of the same shader, for surfaces whose vertices come from
 	// MeshStorage's deformed buffers and carry the packed axis and tangent
-	RID forward_pbr_packed_shader;
 	RID deferred_surface_shader;
 	// Variant of the deferred surface shader that reads the persistent scene
 	// record at gl_InstanceIndex.
@@ -327,7 +345,6 @@ struct ClusteredSurfaceResources : ClusteredDrawState, ClusteredLightingState {
 	RID deferred_dfg_uniform_set;
 	RID samplers[SAMPLER_CLASS_COUNT];
 	RID white_texture;
-	RID deferred_dfg_sampler;
 	HashMap<TextureUniformSetKey, RID, TextureUniformSetKey> texture_uniform_sets;
 	RID page_uniform_sets[GPUBatching::Budgets::FRAMES_IN_FLIGHT];
 	uint32_t page_uniform_set_page_counts[GPUBatching::Budgets::FRAMES_IN_FLIGHT] = {};
@@ -518,9 +535,9 @@ struct ClusteredSurfaceResources : ClusteredDrawState, ClusteredLightingState {
 
 // One composition root. Features receive only the frame and their resource owners.
 class ClusteredShadingStrategy : public CustomShadingStrategy {
-	ClusteredSurfaceResources resources;
-	ClusteredFramePasses frame_passes;
 	RenderFeatureRegistry render_features;
+	ClusteredSurfaceResources resources{ render_features };
+	ClusteredFramePasses frame_passes;
 	SurfaceRoutingFeature surface_routing{ frame_passes, resources };
 	ShadowMapFeature shadow_maps{ frame_passes };
 	LightClusterFeature light_clusters{ frame_passes, resources, resources.deferred_active };

@@ -77,8 +77,8 @@ public:
 	public:
 		void clear();
 		bool publish(const StringName &p_name, ResourceHandle p_resource);
-		ResourceHandle read_optional(FrameGraph::PassBuilder &p_pass, const StringName &p_name);
-		DescriptorSet read_set(FrameGraph::PassBuilder &p_pass, const StringName &p_feature);
+		ResourceHandle read_optional(FrameGraph::PassBuilder &p_pass, const StringName &p_name, bool p_defaults_only = false);
+		DescriptorSet read_set(FrameGraph::PassBuilder &p_pass, const StringName &p_feature, bool p_defaults_only = false);
 	};
 
 	~ShadingBindings();

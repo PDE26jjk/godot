@@ -49,6 +49,9 @@ public:
 	Vector<StringName> get_requirements() const override {
 		return { StringName("opaque_gbuffer"), StringName("light_cluster") };
 	}
+	void declare_bindings(ShadingBindings &p_bindings) override {
+		p_bindings.declare_optional("indirect_lighting", ShadingBindings::BLACK_TEXTURE);
+	}
 	void add_passes(FrameGraph &p_graph, SceneContext &p_scene) override;
 	void prepare_resources(SceneContext &p_scene) override;
 	bool prepare(RID p_framebuffer);

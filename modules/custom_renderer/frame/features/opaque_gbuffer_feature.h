@@ -58,6 +58,7 @@ public:
 	struct Variant {
 		Vector<SurfaceOutputs::Chunk> outputs;
 		String shader_source;
+		uint64_t source_hash = 0;
 		ShadingFeatureMask features = 0;
 		uint32_t base_color_count = 0;
 
@@ -83,6 +84,7 @@ public:
 
 		void frame_begin(uint64_t p_engine_frame);
 		void frame_end();
+		RID warm_shader(const Variant &p_variant, String &r_error);
 		Pipeline get_pipeline(const Variant &p_variant, const CustomPipelineCache::Identity &p_identity,
 				RSE::PipelineSource p_source, String &r_error);
 		bool warm_up(const Vector<WarmupRequest> &p_requests, String &r_error);
@@ -101,6 +103,7 @@ public:
 			~Entry();
 		};
 
+		Entry *_acquire(const Variant &p_variant, String &r_error);
 		Vector<Entry *> entries;
 		uint32_t budget = 0;
 		uint64_t engine_frame = 0;

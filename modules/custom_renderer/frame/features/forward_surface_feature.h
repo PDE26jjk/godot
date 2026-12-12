@@ -57,6 +57,9 @@ public:
 	StringName get_name() const override { return "forward_surface"; }
 	Vector<StringName> get_requirements() const override { return { StringName("deferred_lighting") }; }
 	void prepare_resources(SceneContext &p_scene) override;
+	void declare_bindings(ShadingBindings &p_bindings) override {
+		p_bindings.declare_optional("indirect_lighting", ShadingBindings::BLACK_TEXTURE);
+	}
 	void add_passes(FrameGraph &p_graph, SceneContext &p_scene) override;
 };
 

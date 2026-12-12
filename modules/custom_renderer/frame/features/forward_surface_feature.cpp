@@ -36,6 +36,20 @@
 #include "tools/direct_path_statistics.h"
 
 
+bool ClusteredDrawState::LightingSets::bind(bool p_packed) {
+	RID &set = sets[p_packed];
+	if (set.is_null()) {
+		set = inputs.create(pass, p_packed ? resources.forward_pbr_packed_shader : resources.forward_pbr_shader,
+				resources.indirect_sampler);
+	}
+	if (set.is_null()) {
+		pass.error = "Forward lighting descriptor set unavailable.";
+		return false;
+	}
+	RD::get_singleton()->draw_list_bind_uniform_set(pass.draw_list, set, inputs.index);
+	return true;
+}
+
 void ForwardSurfaceFeature::prepare_resources(SceneContext &p_scene) {
 	draw_commands[0].clear();
 	draw_commands[1].clear();
@@ -107,6 +121,7 @@ void ForwardSurfaceFeature::add_passes(FrameGraph &p_graph, SceneContext &p_scen
 		pass.read(lists.draws);
 		pass.read(lists.batches);
 		pass.read(state.batch_commands);
+		state.forward_inputs[transparent] = p_scene.get_shading_bindings().read_set(pass, get_name());
 		pass.read(state.scene_color);
 		pass.read(state.depth);
 		for (ResourceHandle atlas : frame.shadow_atlases) {
@@ -153,6 +168,7 @@ void ForwardSurfaceFeature::_record(FrameGraph::PassContext &p_pass, bool p_tran
 			rd->has_feature(
 					RD::SUPPORTS_DRAW_INDIRECT_FIRST_INSTANCE) &&
 			!resources.force_single_indirect;
+	ClusteredDrawState::LightingSets lighting{ resources, p_pass, passes.forward_inputs[p_transparent] };
 	auto draw_forward_group = [&](const BatchGroup &group) {
 		if (group.pipeline.is_null() ||
 				group.uniform_set.is_null() ||
@@ -167,6 +183,9 @@ void ForwardSurfaceFeature::_record(FrameGraph::PassContext &p_pass, bool p_tran
 		RendererStatistics::get_singleton().record_material_bind();
 		rd->draw_list_bind_uniform_set(
 				draw_list, group.uniform_set, 0);
+		if (group.pipeline_key.shader_mode == ClusteredDrawState::SHADER_MODE_FORWARD_LIT && !lighting.bind(false)) {
+			return;
+		}
 		RendererStatistics::get_singleton().record_vertex_array_bind();
 		rd->draw_list_bind_vertex_array(
 				draw_list, group.vertex_array);
@@ -214,6 +233,13 @@ void ForwardSurfaceFeature::_record(FrameGraph::PassContext &p_pass, bool p_tran
 	for (const DrawCommand &command : commands) {
 		if (command.batch) {
 			draw_forward_group(routed_batches[command.index]);
+			previous_pipeline = RID();
+			previous_uniform_set = RID();
+			previous_vertex_array = RID();
+			previous_index_array = RID();
+			if (!p_pass.error.is_empty()) {
+				break;
+			}
 			continue;
 		}
 		const DrawItem &item = routed_draws[command.index];
@@ -221,6 +247,9 @@ void ForwardSurfaceFeature::_record(FrameGraph::PassContext &p_pass, bool p_tran
 			RendererStatistics::get_singleton().record_pipeline_bind();
 			rd->draw_list_bind_render_pipeline(
 					draw_list, item.pipeline);
+			if (item.pipeline_key.shader_mode == ClusteredDrawState::SHADER_MODE_FORWARD_LIT && !lighting.bind(item.packed_vertex)) {
+				break;
+			}
 			previous_pipeline = item.pipeline;
 		}
 		if (previous_uniform_set != item.material_uniform_set) {

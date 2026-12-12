@@ -34,6 +34,40 @@
 #include "frame/scene_context.h"
 #include "core/os/os.h"
 
+static Vector<RenderFeatureRegistry::Factory> &feature_factories() {
+	static Vector<RenderFeatureRegistry::Factory> factories;
+	return factories;
+}
+
+void RenderFeatureRegistry::register_factory(Factory p_factory) {
+	ERR_FAIL_NULL(p_factory);
+	feature_factories().push_back(p_factory);
+}
+
+void RenderFeatureRegistry::clear_factories() {
+	feature_factories().clear();
+}
+
+RenderFeatureRegistry::~RenderFeatureRegistry() {
+	for (RenderFeature *feature : owned) {
+		memdelete(feature);
+	}
+}
+
+bool RenderFeatureRegistry::add_extensions(String &r_error) {
+	for (Factory factory : feature_factories()) {
+		RenderFeature *feature = factory();
+		if (feature) {
+			if (!add(*feature, r_error)) {
+				memdelete(feature);
+				return false;
+			}
+			owned.push_back(feature);
+		}
+	}
+	return true;
+}
+
 bool RenderFeatureRegistry::add(RenderFeature &p_feature, String &r_error) {
 	const StringName name = p_feature.get_name();
 	if (initialized || name.is_empty() || indices.has(name)) {
@@ -78,6 +112,11 @@ bool RenderFeatureRegistry::_visit(int p_index, Vector<uint8_t> &r_state,
 	return true;
 }
 
+uint32_t RenderFeatureRegistry::get_set_index(const StringName &p_name) const {
+	const ShadingBindings::Layout *layout = bindings.layouts.getptr(p_name);
+	return layout ? layout->index : 0;
+}
+
 bool RenderFeatureRegistry::initialize(String &r_error) {
 	r_error = String();
 	if (initialized) {
@@ -114,6 +153,27 @@ bool RenderFeatureRegistry::initialize(String &r_error) {
 	if (!r_error.is_empty()) {
 		ordered.clear();
 		return false;
+	}
+	active.clear();
+	feature_mask = 0;
+	for (RenderFeature *feature : ordered) {
+		const StringName name = feature->get_name();
+		active.push_back(name);
+		bool shading = bindings.layouts.has(name);
+		for (const auto &entry : bindings.entries) {
+			shading |= entry.value.producer == name;
+		}
+		for (const auto &entry : surface_outputs.registrations) {
+			shading |= entry.feature == name;
+		}
+		if (shading) {
+			if (indices[name] >= 64) {
+				r_error = vformat("Shading feature %s exceeds the 64-bit pipeline mask.", name);
+				ordered.clear();
+				return false;
+			}
+			feature_mask |= ShadingFeatureMask(1) << indices[name];
+		}
 	}
 	initialized = true;
 	return true;

@@ -61,8 +61,11 @@ public:
 // The renderer owns its features and keeps them alive while they are registered.
 class RenderFeatureRegistry {
 	Vector<RenderFeature *> features;
+	Vector<RenderFeature *> owned;
 	HashMap<StringName, int> indices;
 	Vector<RenderFeature *> ordered;
+	Vector<StringName> active;
+	ShadingFeatureMask feature_mask = 0;
 	ShadingBindings bindings;
 	SurfaceOutputs surface_outputs;
 	bool initialized = false;
@@ -70,8 +73,19 @@ class RenderFeatureRegistry {
 	bool _visit(int p_index, Vector<uint8_t> &r_state, Vector<int> &r_path, String &r_error);
 
 public:
+	~RenderFeatureRegistry();
+	RenderFeatureRegistry() = default;
+	RenderFeatureRegistry(const RenderFeatureRegistry &) = delete;
+	RenderFeatureRegistry &operator=(const RenderFeatureRegistry &) = delete;
+	using Factory = RenderFeature *(*)();
+	static void register_factory(Factory p_factory);
+	static void clear_factories();
+	bool add_extensions(String &r_error);
 	bool add(RenderFeature &p_feature, String &r_error);
 	bool initialize(String &r_error);
+	const Vector<StringName> &get_active_features() const { return active; }
+	ShadingFeatureMask get_shading_mask() const { return feature_mask; }
+	uint32_t get_set_index(const StringName &p_name) const;
 	void build(SceneContext &p_scene);
 	const SurfaceOutputs &get_surface_outputs() const { return surface_outputs; }
 

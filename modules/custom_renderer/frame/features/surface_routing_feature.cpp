@@ -1176,9 +1176,13 @@ void SurfaceRoutingFeature::prepare_resources(SceneContext &p_scene) {
 						RD::DATA_FORMAT_R16G16B16A16_SFLOAT,
 						RenderSceneBuffersRD::get_depth_format(false, false, false),
 						false,
-						5);
-				item.deferred_pipeline = resources.pipeline_cache->get_pipeline(
-						identity, RSE::PIPELINE_SOURCE_DRAW);
+						resources.color_count());
+				String variant_error;
+				item.deferred_pipeline = resources.surface_variants.get_pipeline(
+						resources.surface_variant, identity, RSE::PIPELINE_SOURCE_DRAW, variant_error).pipeline;
+				if (!variant_error.is_empty()) {
+					ERR_PRINT(variant_error);
+				}
 				deferred_pipelines.insert(key, item.deferred_pipeline);
 			}
 			if (item.deferred_pipeline.is_valid()) {

@@ -118,6 +118,9 @@ void initialize_custom_renderer_module(ModuleInitializationLevel p_level) {
 }
 
 void uninitialize_custom_renderer_module(ModuleInitializationLevel p_level) {
+	if (p_level == MODULE_INITIALIZATION_LEVEL_SERVERS) {
+		RenderFeatureRegistry::clear_factories();
+	}
 	if (p_level != MODULE_INITIALIZATION_LEVEL_SCENE) {
 		return;
 	}

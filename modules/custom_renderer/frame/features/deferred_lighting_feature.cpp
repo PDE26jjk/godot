@@ -115,14 +115,22 @@ void DeferredLightingFeature::add_passes(FrameGraph &p_graph, SceneContext &p_sc
 	for (ResourceHandle resource : state.clusters) {
 		lighting.read(resource);
 	}
+	state.deferred_inputs = p_scene.get_shading_bindings().read_set(lighting, get_name());
 	lighting.write(state.lit_color);
 	lighting.render_target(frame.framebuffer, RD::DRAW_CLEAR_COLOR_0, { frame.clear_color });
 	lighting.record([](FrameGraph::PassContext &p_pass, void *p_data) {
 		auto &self = *static_cast<DeferredLightingFeature *>(p_data);
 		RenderingDevice *rd = RD::get_singleton();
+		const auto &inputs = self.passes.deferred_inputs;
+		const RID set = inputs.create(p_pass, self.resources.deferred_lighting_shader, self.resources.deferred_dfg_sampler);
+		if (set.is_null()) {
+			p_pass.error = "Deferred lighting descriptor set unavailable.";
+			return;
+		}
 		RendererStatistics::get_singleton().set_draw_list_active(true);
 		rd->draw_list_bind_render_pipeline(p_pass.draw_list, self.resources.deferred_lighting_pipeline);
 		rd->draw_list_bind_uniform_set(p_pass.draw_list, self.resources.deferred_lighting_uniform_set, 0);
+		rd->draw_list_bind_uniform_set(p_pass.draw_list, set, inputs.index);
 		CUSTOM_RENDERER_PROFILE_STAGE("Deferred Shadow Sampling");
 		rd->draw_command_begin_label("CR: Deferred Shadow Sampling");
 		rd->draw_list_draw(p_pass.draw_list, false, 1, 3);

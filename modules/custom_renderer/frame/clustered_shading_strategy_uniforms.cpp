@@ -261,9 +261,11 @@ bool ClusteredSurfaceResources::_ensure_scene_pipelines(
 				RD::DATA_FORMAT_R16G16B16A16_SFLOAT,
 				RenderSceneBuffersRD::get_depth_format(false, false, false),
 				false,
-				5);
-		scene_group_pipelines[cull_class] = pipeline_cache->get_pipeline(
-				identity, RSE::PIPELINE_SOURCE_DRAW);
+				color_count());
+		String error;
+		scene_group_pipelines[cull_class] = surface_variants.get_pipeline(
+				records_variant, identity, RSE::PIPELINE_SOURCE_DRAW, error).pipeline;
+		ERR_FAIL_COND_V_MSG(!error.is_empty(), false, error);
 		if (scene_group_pipelines[cull_class].is_null()) {
 			scene_group_pipeline_format = RD::INVALID_FORMAT_ID;
 			return false;
@@ -552,6 +554,10 @@ CustomPipelineCache::Identity ClusteredSurfaceResources::_build_pipeline_identit
 		bool p_depth_write) const {
 	CustomPipelineCache::Identity identity;
 	identity.shader = p_shader;
+	if (p_shader == forward_pbr_shader || p_shader == forward_pbr_packed_shader ||
+			p_shader == deferred_surface_shader || p_shader == scene_surface_shader) {
+		identity.shading_features = registry.get_shading_mask();
+	}
 	identity.framebuffer_format = p_framebuffer_format;
 	identity.vertex_format = p_vertex_format;
 	identity.render_pass = 0;

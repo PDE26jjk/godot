@@ -166,7 +166,7 @@ public:
 		void set_counters(const Dictionary &p_counters);
 		// The returned set is borrowed from the viewport graph.
 		RID uniform_set(RID p_shader, uint32_t p_index, const Vector<RD::Uniform> &p_uniforms,
-				const Vector<ResourceHandle> &p_resources);
+				const Vector<ResourceHandle> &p_resources, const Vector<uint32_t> &p_history_frames = {});
 		uint32_t generation(ResourceHandle p_handle) const;
 	};
 

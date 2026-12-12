@@ -43,7 +43,7 @@
 #include "tools/direct_path_statistics.h"
 
 void OpaqueGBufferFeature::Variant::apply_to_pipeline_identity(CustomPipelineCache::Identity &r_identity) const {
-	r_identity.shader_semantic_hash = material_shader_semantic_hash(shader_source.utf8().get_data());
+	r_identity.shader_semantic_hash = source_hash;
 	r_identity.shading_features = features;
 	r_identity.color_blend = RD::PipelineColorBlendState::create_disabled(base_color_count + outputs.size());
 }
@@ -92,9 +92,8 @@ RID OpaqueGBufferFeature::VariantCache::_compile_shader(const String &p_source, 
 	return shader;
 }
 
-OpaqueGBufferFeature::VariantCache::Pipeline OpaqueGBufferFeature::VariantCache::get_pipeline(
-		const Variant &p_variant, const CustomPipelineCache::Identity &p_identity,
-		RSE::PipelineSource p_source, String &r_error) {
+OpaqueGBufferFeature::VariantCache::Entry *OpaqueGBufferFeature::VariantCache::_acquire(
+		const Variant &p_variant, String &r_error) {
 	r_error = String();
 	if (!frame_open || RendererStatistics::get_singleton().is_draw_list_active()) {
 		r_error = "Surface variant pipelines must be requested during frame preparation.";
@@ -131,17 +130,6 @@ OpaqueGBufferFeature::VariantCache::Pipeline OpaqueGBufferFeature::VariantCache:
 		entry->features = p_variant.features;
 		entry->shader = shader;
 	}
-	CustomPipelineCache::Identity identity = p_identity;
-	identity.shader = entry->shader;
-	p_variant.apply_to_pipeline_identity(identity);
-	const RID pipeline = entry->pipelines.get_pipeline(identity, p_source);
-	if (!pipeline.is_valid()) {
-		r_error = "Could not create the render pipeline for the surface shader variant.";
-		if (new_variant) {
-			memdelete(entry);
-		}
-		return {};
-	}
 	entry->last_frame = engine_frame;
 	entry->last_use = ++use_count;
 	if (new_variant) {
@@ -152,6 +140,29 @@ OpaqueGBufferFeature::VariantCache::Pipeline OpaqueGBufferFeature::VariantCache:
 			entries.push_back(entry);
 		}
 		RendererStatistics::get_singleton().set_live_surface_variants(get_live_count());
+	}
+	return entry;
+}
+
+RID OpaqueGBufferFeature::VariantCache::warm_shader(const Variant &p_variant, String &r_error) {
+	Entry *entry = _acquire(p_variant, r_error);
+	return entry ? entry->shader : RID();
+}
+
+OpaqueGBufferFeature::VariantCache::Pipeline OpaqueGBufferFeature::VariantCache::get_pipeline(
+		const Variant &p_variant, const CustomPipelineCache::Identity &p_identity,
+		RSE::PipelineSource p_source, String &r_error) {
+	Entry *entry = _acquire(p_variant, r_error);
+	if (!entry) {
+		return {};
+	}
+	CustomPipelineCache::Identity identity = p_identity;
+	identity.shader = entry->shader;
+	p_variant.apply_to_pipeline_identity(identity);
+	const RID pipeline = entry->pipelines.get_pipeline(identity, p_source);
+	if (!pipeline.is_valid()) {
+		r_error = "Could not create the render pipeline for the surface shader variant.";
+		return {};
 	}
 	return { entry->shader, pipeline };
 }
@@ -196,6 +207,7 @@ bool OpaqueGBufferFeature::build_variant(const SurfaceOutputs &p_outputs, const 
 				variant.shader_source, r_error)) {
 		return false;
 	}
+	variant.source_hash = material_shader_semantic_hash(variant.shader_source.utf8().get_data());
 	r_variant = variant;
 	return true;
 }
@@ -446,9 +458,18 @@ void OpaqueGBufferFeature::add_passes(FrameGraph &p_graph, SceneContext &p_scene
 		pass.write(resource);
 	}
 	pass.write(frame.depth);
+	for (int i = 0; i < resources.extra_attachments.size(); ++i) {
+		const StringName name = resources.surface_variant.outputs[i].name;
+		const ResourceHandle output = p_graph.external_texture(name, resources.extra_attachments[i]);
+		pass.write(output);
+		p_scene.publish_surface_output(name, output);
+	}
 	const Color zero(0.0, 0.0, 0.0, 0.0);
-	pass.render_target(resources.deferred_framebuffer, RD::DRAW_CLEAR_ALL,
-			{ zero, Color(0.5, 0.5, 1.0, 1.0), zero, zero, zero }, FrameConventions::get().depth_clear);
+	Vector<Color> clears{ zero, Color(0.5, 0.5, 1.0, 1.0), zero, zero, zero };
+	while (clears.size() < resources.color_count()) {
+		clears.push_back(zero);
+	}
+	pass.render_target(resources.deferred_framebuffer, RD::DRAW_CLEAR_ALL, clears, FrameConventions::get().depth_clear);
 	pass.record([](FrameGraph::PassContext &p_pass, void *p_data) {
 		static_cast<OpaqueGBufferFeature *>(p_data)->_record(p_pass);
 	}, this);

@@ -184,6 +184,7 @@ void SceneContext::end() {
 	}
 	shading_bindings.clear();
 	surface_outputs = nullptr;
+	output_handles.clear();
 	open = false;
 }
 

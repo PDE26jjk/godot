@@ -22,6 +22,11 @@ void main() {
 #VERSION_DEFINES
 
 layout(location = 0) out vec4 frag_color;
+layout(set = CR_INDIRECT_SET, binding = 0) uniform sampler2D cr_indirect_lighting;
+vec3 read_indirect_lighting() {
+	ivec2 size = textureSize(cr_indirect_lighting, 0);
+	return texelFetch(cr_indirect_lighting, min(ivec2(gl_FragCoord.xy), size - 1), 0).rgb;
+}
 
 layout(set = 0, binding = 0) uniform CameraData {
 	mat4 view_projection;
@@ -545,5 +550,5 @@ void main() {
 		frag_color = vec4(emission, 1.0);
 		return;
 	}
-	frag_color = vec4(emission + diffuse_light + specular_light, 1.0);
+	frag_color = vec4(emission + diffuse_light + specular_light + read_indirect_lighting(), 1.0);
 }
