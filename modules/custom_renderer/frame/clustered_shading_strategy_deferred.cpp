@@ -180,10 +180,6 @@ bool ClusteredSurfaceResources::_create_deferred_lighting_uniform_set(
 	camera_uniform.append_id(camera_uniform_buffer);
 	uniforms.push_back(camera_uniform);
 
-	for (RID texture : extra_attachments) {
-		rd->free_rid(texture);
-	}
-	extra_attachments.clear();
 	const RID textures[5] = {
 		deferred_position_texture,
 		deferred_normal_roughness_texture,
