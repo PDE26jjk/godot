@@ -44,6 +44,14 @@ class OpaqueGBufferFeature : public RenderFeature {
 	ClusteredFramePasses &passes;
 	ClusteredSurfaceResources &resources;
 	Vector<Color> clears;
+	struct MeshPage {
+		StringName vertex_name;
+		StringName index_name;
+		ResourceHandle vertices;
+		ResourceHandle indices;
+		RID set;
+	};
+	LocalVector<MeshPage> mesh_pages;
 	void _record(FrameGraph::PassContext &p_pass);
 
 public:

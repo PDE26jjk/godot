@@ -73,3 +73,12 @@ void RenderingDeviceDriver::command_end_compute_pass(CommandBufferID p_cmd_buffe
 }
 
 RenderingDeviceDriver::~RenderingDeviceDriver() {}
+
+RenderingDeviceDriver::OptionalOperations &RenderingDeviceDriver::backend_operations(DeviceFamily p_family) {
+	static OptionalOperations operations[DEVICE_METAL + 1];
+	return operations[p_family];
+}
+
+const RenderingDeviceDriver::OptionalOperations &RenderingDeviceDriver::optional_operations() const {
+	return backend_operations(get_capabilities().device_family);
+}

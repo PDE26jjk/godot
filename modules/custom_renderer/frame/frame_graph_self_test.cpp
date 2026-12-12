@@ -1959,17 +1959,68 @@ void main() {
 	return check(valid, "merged and unmerged color passes produced different pixels", r_error);
 }
 
+bool queue_assignment_test(String &r_error) {
+	for (int scenario = 0; scenario < 4; ++scenario) {
+		FrameGraph graph;
+		graph.begin_frame(make_frame(Vector2i(8, 8)));
+		graph.set_dump_suppressed(true);
+		const RID first = RID::from_uint64(51);
+		const RID second = RID::from_uint64(52);
+		const auto produced = graph.external_buffer("Compute result", first);
+		const auto independent = graph.external_buffer("Geometry", scenario == 2 ? first : second);
+		auto compute = graph.add_pass("Async", PASS_ASYNC_COMPUTE, ANCHOR_PRE_OPAQUE);
+		compute.write(produced);
+		compute.record([](FrameGraph::PassContext &, void *) {});
+		auto raster = graph.add_pass("Raster", PASS_RASTER, ANCHOR_OPAQUE);
+		raster.read(scenario == 1 ? produced : independent);
+		raster.keep();
+		raster.record([](FrameGraph::PassContext &, void *) {});
+		if (scenario == 3) {
+			raster.depends_on(compute.get_handle());
+		}
+		if (!graph.compile(r_error) || graph.get_schedule().size() != 2 ||
+				graph.get_schedule()[0].overlap_next != (scenario == 0)) {
+			r_error = "Queue scheduling ignored a dependency or an external RID alias.";
+			return false;
+		}
+	}
+	return true;
+}
+
 bool device_alias_test(String &r_error) {
 	RenderingDevice *rd = RD::get_singleton();
 	FrameGraph graph;
 	graph.set_validation_enabled(true);
 	// A persistent result is assembled from two temporaries whose lifetimes
 	// do not overlap. Exercise both the separate and placed allocations.
-	const RID result = rd->storage_buffer_create(8);
-	if (result.is_null()) {
+	Ref<RDShaderFile> file;
+	file.instantiate();
+	if (file->parse_versions_from_text(R"glsl(#[compute]
+#version 450
+layout(local_size_x = 1) in;
+layout(set = 0, binding = 0, std430) readonly buffer Source { uint colors[]; };
+layout(set = 0, binding = 1, rgba8) uniform writeonly image2D target;
+void main() {
+	ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	imageStore(target, p, unpackUnorm4x8(colors[(p.x + p.y) & 1]));
+}
+)glsl") != OK) {
+		r_error = "Storage alias test shader failed.";
 		return false;
 	}
-	bool valid = true;
+	struct Resolve {
+		RID shader;
+		RID pipeline;
+		ResourceHandle input;
+		ResourceHandle target;
+	} resolve;
+	resolve.shader = rd->shader_create_from_spirv(file->get_spirv_stages(), "PlacementCheck");
+	if (resolve.shader.is_valid()) {
+		resolve.pipeline = rd->compute_pipeline_create(resolve.shader);
+	}
+	const RID result = rd->storage_buffer_create(8);
+	bool valid = result.is_valid() && resolve.pipeline.is_valid();
+	Vector<uint8_t> reference;
 	bool placed = false;
 	for (int run = 0; run < 3 && valid; ++run) {
 		graph.set_storage_aliasing(run != 0);
@@ -1986,7 +2037,7 @@ bool device_alias_test(String &r_error) {
 			desc.size = i ? 256 : 4096;
 			item.buffer = graph.create_buffer(i ? "Tile scratch" : "Visibility scratch", desc);
 			item.output = graph.external_buffer(i ? "Second pixel" : "First pixel", result, 8);
-			item.value = 0xff000000u | ((i ? 0x00ff00u : 0x0000ffu) + (uint32_t(run) << 16));
+			item.value = i ? 0xff00ff00u : 0xff0000ffu;
 			item.offset = 4 * i;
 			auto write = graph.add_pass(i ? "Fill small" : "Fill large", PASS_COPY, ANCHOR_UPDATE);
 			write.write(item.buffer);
@@ -2006,14 +2057,44 @@ bool device_alias_test(String &r_error) {
 				}
 			}, &item);
 		}
+		TextureDesc target_desc;
+		target_desc.usage_bits = RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT;
+		resolve.target = graph.create_texture("Placement image", target_desc);
+		graph.export_resource(resolve.target);
+		resolve.input = scratch[1].output;
+		auto paint = graph.add_pass("Resolve placement image", PASS_COMPUTE, ANCHOR_LIGHTING);
+		paint.read(scratch[0].output);
+		paint.read(resolve.input);
+		paint.read_binding(resolve.pipeline);
+		paint.write(resolve.target);
+		paint.record([](FrameGraph::PassContext &p, void *p_data) {
+			const auto &test = *static_cast<Resolve *>(p_data);
+			Vector<RD::Uniform> uniforms;
+			uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, p.buffer(test.input)));
+			uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_IMAGE, 1, p.texture(test.target)));
+			const RID set = p.uniform_set(test.shader, 0, uniforms, { test.input, test.target });
+			if (set.is_null() || !p.check_binding(test.pipeline, "resolve pipeline")) {
+				p.error = "Failed to bind placement resolve.";
+				return;
+			}
+			RD *device = RD::get_singleton();
+			device->compute_list_bind_compute_pipeline(p.compute_list, test.pipeline);
+			device->compute_list_bind_uniform_set(p.compute_list, set, 0);
+			device->compute_list_dispatch(p.compute_list, 8, 8, 1);
+		}, &resolve);
 		valid = graph.compile(r_error) && graph.execute(r_error) && graph.get_reports().is_empty();
 		if (valid) {
 			const auto *a = graph.get_resource(scratch[0].buffer);
 			const auto *b = graph.get_resource(scratch[1].buffer);
 			placed = b->placed;
 			const uint32_t expected[] = { scratch[0].value, scratch[1].value };
+			const auto image = rd->texture_get_data(graph.get_texture_rid(resolve.target), 0);
+			if (!run) {
+				reference = image;
+			}
 			const auto bytes = rd->buffer_get_data(result);
-			valid = bytes.size() == sizeof(expected) && memcmp(bytes.ptr(), expected, sizeof(expected)) == 0 &&
+			valid = image.size() == 256 && image[0] == 255 && image[5] == 255 && image == reference &&
+					bytes.size() == sizeof(expected) && memcmp(bytes.ptr(), expected, sizeof(expected)) == 0 &&
 					graph.get_buffer_rid(scratch[0].buffer) != graph.get_buffer_rid(scratch[1].buffer) &&
 					(placed == (a->pool_index == b->pool_index)) && (!placed || (run > 0 && graph.get_schedule()[2].alias_barrier));
 		}
@@ -2022,7 +2103,12 @@ bool device_alias_test(String &r_error) {
 			graph.release();
 		}
 	}
-	rd->free_rid(result);
+	graph.release();
+	for (const RID rid : { result, resolve.pipeline, resolve.shader }) {
+		if (rid.is_valid()) {
+			rd->free_rid(rid);
+		}
+	}
 	print_line(placed ? "[FrameGraph] placed buffer handover exercised" : "[FrameGraph] placement unavailable, used separate buffers");
 	return check(valid, "storage placement corrupted a live range", r_error);
 }
@@ -2138,6 +2224,74 @@ void device_anchor(StageAnchor p_anchor, void *p_userdata) {
 }
 
 } // namespace
+
+bool run_frame_graph_backend_probe(String &r_error) {
+	RD *rd = RD::get_singleton();
+	ERR_FAIL_NULL_V(rd, false);
+	print_line("[FrameGraph] backend probe on " + rd->get_device_api_name());
+	if (!device_alias_test(r_error)) {
+		return false;
+	}
+	if (!rd->supports_sampled_image_indexing()) {
+		print_line("[FrameGraph] sampled image indexing unavailable");
+		return true;
+	}
+	Ref<RDShaderFile> file;
+	file.instantiate();
+	if (file->parse_versions_from_text(R"glsl(#[compute]
+#version 450
+#extension GL_EXT_nonuniform_qualifier : require
+layout(local_size_x = 2) in;
+layout(set = 0, binding = 0) uniform sampler2D pages[2];
+layout(set = 0, binding = 1, std430) buffer Results { uint colors[]; };
+void main() {
+	uint lane = gl_LocalInvocationIndex;
+	colors[lane] = packUnorm4x8(texelFetch(pages[nonuniformEXT(1u - lane)], ivec2(0), 0));
+}
+)glsl") != OK) {
+		file->print_errors("IndexedPageProbe");
+		r_error = "Indexing probe shader compilation failed.";
+		return false;
+	}
+	RD::TextureFormat format;
+	format.format = RD::DATA_FORMAT_R8G8B8A8_UNORM;
+	format.width = format.height = 1;
+	format.usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT;
+	const RID red = rd->texture_create(format, {}, { Vector<uint8_t>{ 255, 0, 0, 255 } });
+	const RID green = rd->texture_create(format, {}, { Vector<uint8_t>{ 0, 255, 0, 255 } });
+	const RID sampler = rd->sampler_create(RD::SamplerState());
+	const RID output = rd->storage_buffer_create(8);
+	const RID shader = rd->shader_create_from_spirv(file->get_spirv_stages(), "IndexedPageProbe");
+	RID pipeline;
+	RID set;
+	if (shader.is_valid() && red.is_valid() && green.is_valid() && sampler.is_valid() && output.is_valid()) {
+		pipeline = rd->compute_pipeline_create(shader);
+		Vector<RD::Uniform> uniforms;
+		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>{ sampler, red, sampler, green }));
+		uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, output));
+		set = rd->uniform_set_create(uniforms, shader, 0);
+	}
+	bool valid = false;
+	if (set.is_valid() && pipeline.is_valid()) {
+		const RD::ComputeListID list = rd->compute_list_begin();
+		rd->compute_list_bind_compute_pipeline(list, pipeline);
+		rd->compute_list_bind_uniform_set(list, set, 0);
+		rd->compute_list_dispatch(list, 1, 1, 1);
+		rd->compute_list_end();
+		const uint32_t expected[] = { 0xff00ff00u, 0xff0000ffu };
+		const Vector<uint8_t> bytes = rd->buffer_get_data(output);
+		valid = bytes.size() == sizeof(expected) && memcmp(bytes.ptr(), expected, sizeof(expected)) == 0;
+	}
+	for (RID rid : { set, pipeline, shader, output, sampler, green, red }) {
+		if (rid.is_valid()) {
+			rd->free_rid(rid);
+		}
+	}
+	if (valid) {
+		print_line("[FrameGraph] non-uniform descriptor lane readback passed");
+	}
+	return check(valid, "Divergent texture descriptors did not select different pages.", r_error);
+}
 
 bool run_frame_graph_device_self_test(String &r_error) {
 	RenderingDevice *rd = RD::get_singleton();
@@ -2341,7 +2495,7 @@ bool run_frame_graph_device_self_test(String &r_error) {
 }
 
 bool run_frame_graph_compile_self_test(String &r_error) {
-	if (!cull_self_test(r_error)) {
+	if (!queue_assignment_test(r_error) || !cull_self_test(r_error)) {
 		return false;
 	}
 	if (!order_self_test(r_error)) {

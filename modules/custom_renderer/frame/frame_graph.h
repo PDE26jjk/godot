@@ -693,5 +693,7 @@ bool frame_graph_dump_enabled();
 // kind of pass gets, the anchor hook, and no callback for a removed pass. It needs a
 // device, so it is started from a frame through CUSTOM_RENDERER_GRAPH_DEVICE_TEST=1.
 bool run_frame_graph_device_self_test(String &r_error);
+// Isolated device primitives can be tested before enabling full scene rendering.
+bool run_frame_graph_backend_probe(String &r_error);
 
 #endif // FRAME_GRAPH_H

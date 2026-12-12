@@ -7687,6 +7687,11 @@ bool RenderingDeviceDriverVulkan::_supports_sampled_image_indexing() const {
 const RDD::Capabilities &RenderingDeviceDriverVulkan::get_capabilities() const {
 	static const bool installed = []() {
 		OptionalOperations &ops = backend_operations(DEVICE_VULKAN);
+		ops.queue_timestamps = [](const RenderingDeviceDriver *p_device, CommandQueueFamilyID p_family) {
+			const auto *vk = static_cast<const RenderingDeviceDriverVulkan *>(p_device);
+			return p_family && p_family.id <= vk->queue_family_properties.size() &&
+					vk->queue_family_properties[p_family.id - 1].timestampValidBits != 0;
+		};
 		ops.mesh_shading = [](const RenderingDeviceDriver *p_device) {
 			const auto *vk = static_cast<const RenderingDeviceDriverVulkan *>(p_device);
 			const auto get_proc = vk->context_driver->functions_get().GetDeviceProcAddr;

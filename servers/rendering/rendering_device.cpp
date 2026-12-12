@@ -148,9 +148,8 @@ static RD::HitShaderBindingTableRange _encode_hit_sbt_range(uint32_t p_offset, u
 
 #define RENDER_GRAPH_FULL_BARRIERS 0
 
-// The command graph can automatically issue secondary command buffers and record them on background threads when they reach an arbitrary
-// size threshold. This can be very beneficial towards reducing the time the main thread takes to record all the rendering commands. However,
-// this setting is not enabled by default as it's been shown to cause some strange issues with certain IHVs that have yet to be understood.
+// An opt-in Vulkan device can record this many eligible lists in parallel.
+// Excess lists and unsupported backends use inline recording.
 
 #define SECONDARY_COMMAND_BUFFERS_PER_FRAME 8
 
@@ -4373,8 +4372,13 @@ Vector<uint8_t> RenderingDevice::shader_compile_binary_from_spirv(const Vector<S
 	Ref<RenderingShaderContainer> shader_container = container_format.create_container();
 	ERR_FAIL_COND_V(shader_container.is_null(), Vector<uint8_t>());
 
-	// Compile shader binary from SPIR-V.
-	bool code_compiled = shader_container->set_code_from_spirv(p_shader_name, p_spirv);
+	// Container reflection serializes stages in enum order. Keep mesh code
+	// paired with its stage even when the caller supplies mesh before fragment.
+	Vector<ShaderStageSPIRVData> ordered = p_spirv;
+	if (ordered.size() == 2 && ordered[0].shader_stage == SHADER_STAGE_MESH) {
+		ordered.reverse();
+	}
+	bool code_compiled = shader_container->set_code_from_spirv(p_shader_name, ordered);
 	ERR_FAIL_COND_V_MSG(!code_compiled, Vector<uint8_t>(), vformat("Failed to compile code to native for SPIR-V."));
 
 	return shader_container->to_bytes();
@@ -9119,7 +9123,9 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 		if (family && family != main_queue_family && family != transfer_queue_family && family != present_queue_family) {
 			const auto queue = driver->command_queue_create(family);
 			if (queue) {
-				draw_graph.configure_compute_queue(queue, family);
+				const auto timestamps = driver->optional_operations().queue_timestamps;
+				draw_graph.configure_compute_queue(queue, family,
+						timestamps && timestamps(driver, family) && timestamps(driver, main_queue_family));
 			}
 		}
 	}

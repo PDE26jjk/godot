@@ -238,6 +238,14 @@ void ClusteredSurfaceResources::_initialize() {
 	deferred_surface_shader = surface_variants.warm_shader(surface_variant, surface_error);
 	ERR_FAIL_COND_MSG(deferred_surface_shader.is_null(), surface_error);
 	scene_surface_shader = surface_variants.warm_shader(records_variant, surface_error);
+	if (mesh_surfaces && scene_surface_shader.is_null()) {
+		WARN_PRINT("Mesh surface compilation failed, retrying the indexed path. " + surface_error);
+		mesh_surfaces = false;
+		scene_source = surface_source.replace("#VERSION_DEFINES", "#define GPU_SCENE_RECORDS");
+		ERR_FAIL_COND_MSG(!OpaqueGBufferFeature::build_variant(registry.get_surface_outputs(), registry.get_active_features(),
+								  scene_source, 5, registry.get_shading_mask(), records_variant, surface_error), surface_error);
+		scene_surface_shader = surface_variants.warm_shader(records_variant, surface_error);
+	}
 	ERR_FAIL_COND_MSG(scene_surface_shader.is_null(), surface_error);
 	deferred_surface_shader_semantic_hash = surface_variant.source_hash;
 	scene_surface_shader_semantic_hash = records_variant.source_hash;

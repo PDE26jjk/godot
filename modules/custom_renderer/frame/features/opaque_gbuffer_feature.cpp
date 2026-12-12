@@ -497,13 +497,22 @@ void OpaqueGBufferFeature::add_passes(FrameGraph &p_graph, SceneContext &p_scene
 		pass.indirect_draw(frame.scene_commands, frame.scene_counts);
 		if (resources.mesh_surfaces) {
 			pass.read(frame.mesh_records);
-			for (uint32_t page = 0; page < resources.geometry_pool->get_page_count(); ++page) {
-				const auto vertices = p_graph.external_buffer(vformat("Mesh vertices %d", page), resources.geometry_pool->get_page_vertices(page));
-				const auto indices = p_graph.external_buffer(vformat("Mesh indices %d", page), resources.geometry_pool->get_page_indices(page));
-				frame.mesh_vertices.push_back(vertices);
-				frame.mesh_indices.push_back(indices);
-				pass.read(vertices);
-				pass.read(indices);
+			const uint32_t count = resources.geometry_pool->get_page_count();
+			// Intern labels once. Handles and borrowed sets are local to this call.
+			while (mesh_pages.size() < count) {
+				const uint32_t index = mesh_pages.size();
+				MeshPage page;
+				page.vertex_name = vformat("Mesh vertices %d", index);
+				page.index_name = vformat("Mesh indices %d", index);
+				mesh_pages.push_back(page);
+			}
+			for (uint32_t i = 0; i < count; ++i) {
+				MeshPage &page = mesh_pages[i];
+				page.set = RID();
+				page.vertices = p_graph.external_buffer(page.vertex_name, resources.geometry_pool->get_page_vertices(i));
+				page.indices = p_graph.external_buffer(page.index_name, resources.geometry_pool->get_page_indices(i));
+				pass.read(page.vertices);
+				pass.read(page.indices);
 			}
 		}
 		if (p_graph.should_dump()) {
@@ -569,13 +578,15 @@ void OpaqueGBufferFeature::_record(FrameGraph::PassContext &p_pass) {
 			rd->draw_list_bind_uniform_set(surface_draw_list,
 					passes.scene_surface_set, 0);
 			if (resources.mesh_surfaces) {
-				const auto vertices = passes.mesh_vertices[scene_page];
-				const auto indices = passes.mesh_indices[scene_page];
-				Vector<RD::Uniform> buffers;
-				buffers.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, p_pass.buffer(vertices)));
-				buffers.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, p_pass.buffer(indices)));
-				buffers.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, p_pass.buffer(passes.mesh_records)));
-				const RID set = p_pass.uniform_set(resources.scene_surface_shader, 1, buffers, { vertices, indices, passes.mesh_records });
+				MeshPage &page = mesh_pages[scene_page];
+				RID &set = page.set;
+				if (set.is_null()) {
+					Vector<RD::Uniform> buffers;
+					buffers.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, p_pass.buffer(page.vertices)));
+					buffers.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, p_pass.buffer(page.indices)));
+					buffers.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, p_pass.buffer(passes.mesh_records)));
+					set = p_pass.uniform_set(resources.scene_surface_shader, 1, buffers, { page.vertices, page.indices, passes.mesh_records });
+				}
 				if (set.is_null()) {
 					p_pass.error = "Mesh surface page could not be bound.";
 					break;

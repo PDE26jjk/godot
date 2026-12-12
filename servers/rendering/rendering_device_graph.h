@@ -827,7 +827,7 @@ private:
 	};
 
 	struct SecondaryCommandBuffer {
-		LocalVector<uint8_t> instruction_data;
+		const RecordedDrawListCommand *draw = nullptr;
 		RDD::CommandBufferID command_buffer;
 		RDD::CommandPoolID command_pool;
 		RDD::RenderPassID render_pass;
@@ -961,7 +961,7 @@ public:
 	void finalize();
 	void begin(uint32_t p_frame);
 	bool request_secondary();
-	void configure_compute_queue(RDD::CommandQueueID p_queue, RDD::CommandQueueFamilyID p_family);
+	void configure_compute_queue(RDD::CommandQueueID p_queue, RDD::CommandQueueFamilyID p_family, bool p_measure);
 	bool begin_compute_overlap();
 	bool end_compute_overlap();
 	ComputeFork &get_compute_fork(uint32_t p_frame) { return frames[p_frame].fork; }

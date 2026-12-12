@@ -101,6 +101,9 @@ RenderingDeviceCommons::ShaderLanguageVersion RenderingShaderContainerFormatVulk
 }
 
 RenderingDeviceCommons::ShaderSpirvVersion RenderingShaderContainerFormatVulkan::get_shader_spirv_version(ShaderStage p_stage) const {
+	if (p_stage == SHADER_STAGE_MESH) {
+		return SHADER_SPIRV_VERSION_1_5;
+	}
 	if (p_stage >= SHADER_STAGE_RAYGEN && p_stage <= SHADER_STAGE_INTERSECTION) {
 		return SHADER_SPIRV_VERSION_1_4;
 	} else {

@@ -73,8 +73,6 @@ struct ClusteredFramePasses {
 	ResourceHandle scene_commands;
 	ResourceHandle scene_counts;
 	ResourceHandle mesh_records;
-	Vector<ResourceHandle> mesh_vertices;
-	Vector<ResourceHandle> mesh_indices;
 	ResourceHandle batch_commands;
 	RID scene_surface_set;
 	RID scene_cull_set;

@@ -321,6 +321,10 @@ MetalDeviceProfile::MinimumRequirements RenderingShaderContainerMetal::inspect_s
 }
 
 bool RenderingShaderContainerMetal::_set_code_from_spirv(const ReflectShader &p_shader) {
+	for (const auto &stage : p_shader.shader_stages) {
+		ERR_FAIL_COND_V_MSG(stage.shader_stage >= RDC::SHADER_STAGE_MAX, false,
+				"This native shader stage has no Metal shader remap.");
+	}
 	using namespace spirv_cross;
 	using spirv_cross::CompilerMSL;
 	using spirv_cross::Resource;

@@ -6229,7 +6229,7 @@ const RDD::Capabilities &RenderingDeviceDriverD3D12::get_capabilities() const {
 		ops.sampled_image_indexing = [](const RenderingDeviceDriver *p_device) {
 			const auto *d3d = static_cast<const RenderingDeviceDriverD3D12 *>(p_device);
 			return d3d->shader_capabilities.shader_model >= D3D_SHADER_MODEL_6_0 &&
-					d3d->device_limits.max_samplers_across_all_stages >= 2048;
+					d3d->device_limits.max_srvs_per_shader_stage > 128; // Resource binding tier 2 or higher.
 		};
 		ops.place_storage = [](RenderingDeviceDriver *p_driver, BufferID p_owner, uint32_t p_size) {
 			return static_cast<RenderingDeviceDriverD3D12 *>(p_driver)->buffer_place_storage(p_owner, p_size);

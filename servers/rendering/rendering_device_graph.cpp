@@ -1133,7 +1133,8 @@ bool RenderingDeviceGraph::request_secondary() {
 		return false;
 	}
 	const auto *draw = static_cast<const RecordedDrawListCommand *>(command);
-	if (!draw->framebuffer_cache || draw->split_cmd_buffer || WorkerThreadPool::get_singleton()->get_thread_count() < 2) {
+	if (PRINT_DRAW_LIST_STATS || !draw->framebuffer_cache || draw->split_cmd_buffer ||
+			!WorkerThreadPool::get_singleton() || WorkerThreadPool::get_singleton()->get_thread_count() < 2) {
 		return false;
 	}
 	SecondaryCommandBuffer &secondary = current.secondary_command_buffers[current.secondary_command_buffers_used++];
@@ -1156,8 +1157,8 @@ void RenderingDeviceGraph::_prepare_secondary_commands() {
 		if (!secondary.command_buffer || !secondary.framebuffer || !secondary.render_pass || !driver->command_pool_reset(secondary.command_pool)) {
 			continue;
 		}
-		secondary.instruction_data.resize(draw->instruction_data_size);
-		memcpy(secondary.instruction_data.ptr(), draw->instruction_data(), draw->instruction_data_size);
+		// The arena is immutable until end() has joined every recording task.
+		secondary.draw = draw;
 		secondary.task = WorkerThreadPool::get_singleton()->add_template_task(this,
 				&RenderingDeviceGraph::_run_secondary_command_buffer_task, &secondary, true, "Record secondary draw list");
 	}
@@ -1168,7 +1169,7 @@ void RenderingDeviceGraph::_run_secondary_command_buffer_task(SecondaryCommandBu
 		return;
 	}
 	p_secondary->worker_thread = Thread::get_caller_id();
-	_run_draw_list_command(p_secondary->command_buffer, p_secondary->instruction_data.ptr(), p_secondary->instruction_data.size());
+	_run_draw_list_command(p_secondary->command_buffer, p_secondary->draw->instruction_data(), p_secondary->draw->instruction_data_size);
 	driver->command_buffer_end(p_secondary->command_buffer);
 	p_secondary->recorded = true;
 }
@@ -1183,7 +1184,7 @@ void RenderingDeviceGraph::_wait_for_secondary_command_buffer_tasks() {
 	}
 }
 
-void RenderingDeviceGraph::configure_compute_queue(RDD::CommandQueueID p_queue, RDD::CommandQueueFamilyID p_family) {
+void RenderingDeviceGraph::configure_compute_queue(RDD::CommandQueueID p_queue, RDD::CommandQueueFamilyID p_family, bool p_measure) {
 	for (Frame &slot : frames) {
 		slot.fork.queue = p_queue;
 		slot.fork.pool = driver->command_pool_create(p_family, RDD::COMMAND_BUFFER_TYPE_PRIMARY);
@@ -1192,7 +1193,9 @@ void RenderingDeviceGraph::configure_compute_queue(RDD::CommandQueueID p_queue, 
 		}
 		slot.fork.ready = driver->semaphore_create();
 		slot.fork.done = driver->semaphore_create();
-		slot.fork.timestamps = driver->timestamp_query_pool_create(4);
+		if (p_measure) {
+			slot.fork.timestamps = driver->timestamp_query_pool_create(4);
+		}
 	}
 }
 

@@ -373,7 +373,7 @@ bool FrameGraph::execute(String &r_error) {
 			rd->storage_alias_barrier();
 		}
 		// RenderingDevice cannot emit timestamps inside an active draw list.
-		if (!pass.subpass && !overlap.open) {
+		if (!pass.subpass && (entry.order == 0 || !schedule[entry.order - 1].overlap_next)) {
 			RENDER_TIMESTAMP("CR: " + pass.name);
 		}
 		if (pass.kind == PASS_ASYNC_COMPUTE) {

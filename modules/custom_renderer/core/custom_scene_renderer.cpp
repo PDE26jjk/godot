@@ -611,6 +611,21 @@ void CustomSceneRenderer::_render_scene(RenderDataRD *p_render_data, const Color
 		_run_indirect_count_self_test(test_framebuffer);
 		return;
 	}
+#ifdef DEV_ENABLED
+	// A diagnostic frame uses isolated resources only. It cannot enable an
+	// unsupported scene backend or submit a normal frame to the host.
+	static const bool backend_probe = OS::get_singleton()->get_environment("CUSTOM_RENDERER_BACKEND_PROBE") == "1";
+	if (backend_probe) {
+		if (!graph_device_test_done) {
+			graph_device_test_done = true;
+			String error;
+			if (!run_frame_graph_backend_probe(error)) {
+				ERR_PRINT("Backend probe failed: " + error);
+			}
+		}
+		return;
+	}
+#endif
 	if (force_backend_failure || !_check_backend()) {
 		if (force_backend_failure) {
 			_report_unsupported_once(SNAME("backend"));
