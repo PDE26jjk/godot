@@ -416,6 +416,7 @@ String FrameGraph::get_dump_json() const {
 	out += vformat("\"scheduled\": %d,\n", int(schedule.size()));
 	out += vformat("\"removed\": %d,\n", int(removed_passes.size()));
 	out += vformat("\"executed\": %d,\n", int(statistics.executed_passes));
+	out += vformat("\"prepare_usec\": %d,\n", int(statistics.prepare_usec));
 	out += vformat("\"declare_usec\": %d,\n", int(statistics.declare_usec));
 	out += vformat("\"compile_usec\": %d,\n", int(statistics.compile_usec));
 	out += vformat("\"transient_bytes\": %d,\n", int(statistics.transient_texture_bytes));

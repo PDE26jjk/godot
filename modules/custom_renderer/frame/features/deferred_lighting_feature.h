@@ -34,18 +34,23 @@
 
 #include "frame/render_feature.h"
 
-class ClusteredShadingStrategy;
+struct ClusteredFramePasses;
+struct ClusteredLightingState;
 
 class DeferredLightingFeature : public RenderFeature {
-	ClusteredShadingStrategy &strategy;
+	ClusteredFramePasses &passes;
+	ClusteredLightingState &resources;
+	bool &deferred_active;
 
 public:
-	explicit DeferredLightingFeature(ClusteredShadingStrategy &p_strategy) : strategy(p_strategy) {}
+	explicit DeferredLightingFeature(ClusteredFramePasses &p_passes, ClusteredLightingState &p_resources, bool &p_deferred_active) :
+			passes(p_passes), resources(p_resources), deferred_active(p_deferred_active) {}
 	StringName get_name() const override { return "deferred_lighting"; }
 	Vector<StringName> get_requirements() const override {
 		return { StringName("opaque_gbuffer"), StringName("light_cluster") };
 	}
 	void add_passes(FrameGraph &p_graph, SceneContext &p_scene) override;
+	void prepare_resources(SceneContext &p_scene) override;
 	bool prepare(RID p_framebuffer);
 };
 

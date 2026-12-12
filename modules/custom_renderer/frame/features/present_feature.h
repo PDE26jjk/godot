@@ -35,13 +35,14 @@
 #include "core/custom_shading_strategy.h"
 #include "frame/render_feature.h"
 
-class ClusteredShadingStrategy;
+struct ClusteredFramePasses;
 
 class PresentFeature : public RenderFeature {
-	ClusteredShadingStrategy &strategy;
+	ClusteredFramePasses &passes;
 
 public:
-	explicit PresentFeature(ClusteredShadingStrategy &p_strategy) : strategy(p_strategy) {}
+	explicit PresentFeature(ClusteredFramePasses &p_passes) :
+			passes(p_passes) {}
 	StringName get_name() const override { return "present"; }
 	void add_passes(FrameGraph &p_graph, SceneContext &p_scene) override;
 

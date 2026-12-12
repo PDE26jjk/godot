@@ -34,7 +34,8 @@
 
 #include "frame/render_feature.h"
 
-class ClusteredShadingStrategy;
+struct ClusteredFramePasses;
+struct ClusteredSurfaceResources;
 class RenderDataRD;
 
 class SurfaceRoutingFeature : public RenderFeature {
@@ -46,16 +47,16 @@ public:
 	};
 
 private:
-	ClusteredShadingStrategy &strategy;
-	Lists lists;
+	ClusteredFramePasses &passes;
+	ClusteredSurfaceResources &resources;
 
 public:
-	explicit SurfaceRoutingFeature(ClusteredShadingStrategy &p_strategy) : strategy(p_strategy) {}
+	explicit SurfaceRoutingFeature(ClusteredFramePasses &p_passes, ClusteredSurfaceResources &p_resources) :
+			passes(p_passes), resources(p_resources) {}
 
 	StringName get_name() const override { return "surface_routing"; }
-	void collect(RenderDataRD *p_render_data, RID p_framebuffer);
+	void prepare_resources(SceneContext &p_scene) override;
 	void add_passes(FrameGraph &p_graph, SceneContext &p_scene) override;
-	const Lists &get_lists() const { return lists; }
 };
 
 #endif // SURFACE_ROUTING_FEATURE_H

@@ -35,7 +35,7 @@
 #include "frame/clustered_shading_strategy.h"
 
 void ShadowMapFeature::add_passes(FrameGraph &p_graph, SceneContext &p_scene) {
-	add_host_pass(*strategy.frame_passes.frame);
+	add_host_pass(*passes.frame);
 }
 
 void ShadowMapFeature::add_host_pass(CustomShadingStrategy::Frame &p_frame) {

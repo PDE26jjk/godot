@@ -35,6 +35,7 @@
 #include "core/templates/rid.h"
 #include "core/templates/vector.h"
 #include "gpu/gpu_batching_abi.h"
+#include "gpu/batching_gpu_storage.h"
 #include "servers/rendering/rendering_device.h"
 
 #include <cstddef>
@@ -94,6 +95,38 @@ public:
 	static constexpr uint32_t INVALID_RECORD_INDEX = UINT32_MAX;
 	static constexpr uint32_t DEFAULT_RECORD_CAPACITY = 16384;
 	static constexpr uint32_t MAX_RECORD_CAPACITY = 65536;
+
+	struct Registrations {
+		// One entry per material key a registration uses. The entry keeps the frame
+		// record so that it can be written again on later frames, including for
+		// instances that are not visible.
+		struct SceneMaterialEntry {
+			uint32_t material_index = BatchingGPUStorage::INVALID_RECORD_INDEX;
+			GPUBatching::MaterialRecord record;
+			uint32_t reference_count = 0;
+			uint32_t last_refreshed_frame = 0;
+		};
+		HashMap<BatchingGPUStorage::MaterialKey, SceneMaterialEntry, BatchingGPUStorage::MaterialKey> scene_materials;
+		// Reverse of the material index of an entry, used to release a reference from
+		// the records of an instance that is being dropped.
+		HashMap<uint32_t, BatchingGPUStorage::MaterialKey> scene_material_keys_by_index;
+		// Serial of the last geometry-pool release seen for a mesh. A registration
+		// keeps the value it was created with and is dropped when the mesh moved on.
+		HashMap<uint64_t, uint64_t> scene_mesh_release_serial;
+		Vector<GPUScene::VisibleInstance> scene_entries;
+		uint64_t scene_working_set_bytes = 0;
+		uint64_t scene_release_serial_seen = 0;
+		uint64_t scene_release_epoch = 0;
+		uint32_t scene_released_range_count = 0;
+		uint32_t scene_material_frame = 0;
+		// Materials withdrawn on the current frame. The index ownership check only
+		// runs when this is non zero, which keeps the scan at constant cost.
+		uint32_t scene_material_withdrawals = 0;
+		uint32_t scene_registered_instances = 0;
+		uint32_t scene_registered_records = 0;
+		uint32_t scene_live_instances = 0;
+		uint32_t scene_overflow_count = 0;
+	} registrations;
 
 	struct Snapshot {
 		uint32_t frame_slot = 0;

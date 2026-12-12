@@ -36,17 +36,17 @@
 #include "tools/direct_path_statistics.h"
 
 
-void ForwardSurfaceFeature::prepare() {
+void ForwardSurfaceFeature::prepare_resources(SceneContext &p_scene) {
 	draw_commands[0].clear();
 	draw_commands[1].clear();
-	if (!strategy.deferred_active) {
+	if (!resources.deferred_active) {
 		return;
 	}
 
 	constexpr int32_t DIRECT_DRAW = -1;
 	constexpr int32_t BATCH_CONTINUATION = -2;
-	const auto &draws = strategy.draw_items;
-	const auto &batches = strategy.batch_groups;
+	const auto &draws = resources.draw_items;
+	const auto &batches = resources.batch_groups;
 	const uint32_t draw_count = draws.size();
 	group_by_draw.resize(draw_count);
 	for (int32_t &group : group_by_draw) {
@@ -55,8 +55,8 @@ void ForwardSurfaceFeature::prepare() {
 	for (uint32_t group_index = 0; group_index < uint32_t(batches.size()); group_index++) {
 		const auto &group = batches[group_index];
 		const auto mode = group.pipeline_key.shader_mode;
-		if ((mode != ClusteredShadingStrategy::SHADER_MODE_FORWARD_LIT &&
-					mode != ClusteredShadingStrategy::SHADER_MODE_MATERIAL_PAGE) ||
+		if ((mode != ClusteredSurfaceResources::SHADER_MODE_FORWARD_LIT &&
+					mode != ClusteredSurfaceResources::SHADER_MODE_MATERIAL_PAGE) ||
 				group.command_count == 0 || group.first_item_index >= draw_count) {
 			continue;
 		}
@@ -77,8 +77,8 @@ void ForwardSurfaceFeature::prepare() {
 }
 
 void ForwardSurfaceFeature::add_passes(FrameGraph &p_graph, SceneContext &p_scene) {
-	auto &state = strategy.frame_passes;
-	if (!strategy.deferred_active || !state.lit_color.is_valid()) {
+	auto &state = passes;
+	if (!resources.deferred_active || !state.lit_color.is_valid()) {
 		p_graph.skip_pass("Record Forward Opaque Surfaces", ANCHOR_FORWARD, "The deferred path is inactive");
 		p_graph.skip_pass("Record Transparent Lighting", ANCHOR_TRANSPARENT, "The fallback path handles these surfaces");
 		return;
@@ -87,7 +87,7 @@ void ForwardSurfaceFeature::add_passes(FrameGraph &p_graph, SceneContext &p_scen
 	const RID color_texture = frame.get_color_texture();
 	const RID depth_texture = frame.get_depth_texture();
 	state.scene_color = state.lit_color;
-	state.batch_commands = p_graph.external_buffer(SNAME("Batch Indirect Commands"), strategy.gpu_storage->get_command_buffer());
+	state.batch_commands = p_graph.external_buffer(SNAME("Batch Indirect Commands"), resources.gpu_storage->get_command_buffer());
 	for (const bool transparent : { false, true }) {
 		const auto &commands = draw_commands[transparent];
 		if (!transparent && commands.is_empty()) {
@@ -99,7 +99,7 @@ void ForwardSurfaceFeature::add_passes(FrameGraph &p_graph, SceneContext &p_scen
 		if (p_graph.should_dump()) {
 			pass.describe(get_name(), transparent ? "Composite the sorted transparent draws" : "Draw opaque surfaces outside the G-buffer");
 		}
-		const auto &lists = strategy.surface_routing.get_lists();
+		const auto &lists = passes.routed;
 		commands_by_pass[transparent] = p_graph.external_list(
 				transparent ? SNAME("Transparent Draw Order") : SNAME("Forward Opaque Draw Order"),
 				{ "ForwardDrawCommand", sizeof(DrawCommand), commands.size() }, commands.ptr());
@@ -137,13 +137,13 @@ void ForwardSurfaceFeature::add_passes(FrameGraph &p_graph, SceneContext &p_scen
 }
 
 void ForwardSurfaceFeature::_record(FrameGraph::PassContext &p_pass, bool p_transparent) {
-	using DrawItem = ClusteredShadingStrategy::DrawItem;
-	using BatchGroup = ClusteredShadingStrategy::BatchGroup;
-	const auto &lists = strategy.surface_routing.get_lists();
+	using DrawItem = ClusteredSurfaceResources::DrawItem;
+	using BatchGroup = ClusteredSurfaceResources::BatchGroup;
+	const auto &lists = passes.routed;
 	const auto routed_draws = p_pass.read_list<DrawItem>(lists.draws);
 	const auto routed_batches = p_pass.read_list<BatchGroup>(lists.batches);
 	const auto commands = p_pass.read_list<DrawCommand>(commands_by_pass[p_transparent]);
-	const RID command_buffer = p_pass.buffer(strategy.frame_passes.batch_commands);
+	const RID command_buffer = p_pass.buffer(passes.batch_commands);
 	RenderingDevice *rd = RD::get_singleton();
 	const RD::DrawListID draw_list = p_pass.draw_list;
 	rd->draw_command_begin_label("CR: Forward Clustered PBR");
@@ -152,7 +152,7 @@ void ForwardSurfaceFeature::_record(FrameGraph::PassContext &p_pass, bool p_tran
 			rd->has_feature(RD::SUPPORTS_MULTI_DRAW_INDIRECT) &&
 			rd->has_feature(
 					RD::SUPPORTS_DRAW_INDIRECT_FIRST_INSTANCE) &&
-			!strategy.force_single_indirect;
+			!resources.force_single_indirect;
 	auto draw_forward_group = [&](const BatchGroup &group) {
 		if (group.pipeline.is_null() ||
 				group.uniform_set.is_null() ||
@@ -197,7 +197,7 @@ void ForwardSurfaceFeature::_record(FrameGraph::PassContext &p_pass, bool p_tran
 			}
 		}
 		if (group.pipeline_key.shader_mode ==
-				ClusteredShadingStrategy::SHADER_MODE_FORWARD_LIT) {
+				ClusteredSurfaceResources::SHADER_MODE_FORWARD_LIT) {
 			RendererStatistics::get_singleton()
 					.record_transparent_draw();
 		} else {
@@ -243,7 +243,7 @@ void ForwardSurfaceFeature::_record(FrameGraph::PassContext &p_pass, bool p_tran
 					draw_list, item.index_array);
 			previous_index_array = item.index_array;
 		}
-		if (item.pipeline_key.shader_mode == ClusteredShadingStrategy::SHADER_MODE_MATERIAL_PAGE) {
+		if (item.pipeline_key.shader_mode == ClusteredSurfaceResources::SHADER_MODE_MATERIAL_PAGE) {
 			const BatchDrawIndex draw_index = { item.instance_index };
 			rd->draw_list_set_push_constant(
 					draw_list,

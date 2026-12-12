@@ -38,13 +38,13 @@
 
 
 void MaterialCompatibilityFeature::add_passes(FrameGraph &p_graph, SceneContext &p_scene) {
-	if (!strategy.forward_material_compatibility_pass ||
-			strategy.forward_material_compatibility_pass->get_last_prepared_draw_count() == 0) {
+	if (!compatibility_pass ||
+			compatibility_pass->get_last_prepared_draw_count() == 0) {
 		p_graph.skip_pass("Forward Material Compatibility", ANCHOR_POST_TRANSPARENT, "No prepared compatibility draws");
 		return;
 	}
 
-	auto &state = strategy.frame_passes;
+	auto &state = passes;
 	auto &frame = *state.frame;
 	auto pass = p_graph.add_pass(SNAME("Forward Material Compatibility"), PASS_UNSAFE, ANCHOR_POST_TRANSPARENT);
 	if (p_graph.should_dump()) {
@@ -59,7 +59,7 @@ void MaterialCompatibilityFeature::add_passes(FrameGraph &p_graph, SceneContext 
 	pass.write(state.depth);
 	pass.record([](FrameGraph::PassContext &, void *p_data) {
 		auto &self = *static_cast<MaterialCompatibilityFeature *>(p_data);
-		auto &frame = *self.strategy.frame_passes.frame;
-		self.strategy.forward_material_compatibility_pass->render(frame.render_data, frame.framebuffer);
+		auto &frame = *self.passes.frame;
+		self.compatibility_pass->render(frame.render_data, frame.framebuffer);
 	}, this);
 }

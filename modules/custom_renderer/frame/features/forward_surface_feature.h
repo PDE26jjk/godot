@@ -34,7 +34,8 @@
 
 #include "frame/render_feature.h"
 
-class ClusteredShadingStrategy;
+struct ClusteredFramePasses;
+struct ClusteredDrawState;
 
 class ForwardSurfaceFeature : public RenderFeature {
 	struct DrawCommand {
@@ -42,7 +43,8 @@ class ForwardSurfaceFeature : public RenderFeature {
 		bool batch;
 	};
 
-	ClusteredShadingStrategy &strategy;
+	ClusteredFramePasses &passes;
+	ClusteredDrawState &resources;
 	LocalVector<int32_t> group_by_draw;
 	LocalVector<DrawCommand> draw_commands[2];
 	ResourceHandle commands_by_pass[2];
@@ -50,10 +52,11 @@ class ForwardSurfaceFeature : public RenderFeature {
 	void _record(FrameGraph::PassContext &p_pass, bool p_transparent);
 
 public:
-	explicit ForwardSurfaceFeature(ClusteredShadingStrategy &p_strategy) : strategy(p_strategy) {}
+	explicit ForwardSurfaceFeature(ClusteredFramePasses &p_passes, ClusteredDrawState &p_resources) :
+			passes(p_passes), resources(p_resources) {}
 	StringName get_name() const override { return "forward_surface"; }
 	Vector<StringName> get_requirements() const override { return { StringName("deferred_lighting") }; }
-	void prepare();
+	void prepare_resources(SceneContext &p_scene) override;
 	void add_passes(FrameGraph &p_graph, SceneContext &p_scene) override;
 };
 

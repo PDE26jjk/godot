@@ -34,13 +34,17 @@
 
 #include "frame/render_feature.h"
 
-class ClusteredShadingStrategy;
+struct ClusteredFramePasses;
+struct ClusteredLightingState;
 
 class LightClusterFeature : public RenderFeature {
-	ClusteredShadingStrategy &strategy;
+	ClusteredFramePasses &passes;
+	ClusteredLightingState &resources;
+	bool &deferred_active;
 
 public:
-	explicit LightClusterFeature(ClusteredShadingStrategy &p_strategy) : strategy(p_strategy) {}
+	explicit LightClusterFeature(ClusteredFramePasses &p_passes, ClusteredLightingState &p_resources, bool &p_deferred_active) :
+			passes(p_passes), resources(p_resources), deferred_active(p_deferred_active) {}
 	StringName get_name() const override { return "light_cluster"; }
 	Vector<StringName> get_requirements() const override { return { StringName("surface_routing") }; }
 	void add_passes(FrameGraph &p_graph, SceneContext &p_scene) override;

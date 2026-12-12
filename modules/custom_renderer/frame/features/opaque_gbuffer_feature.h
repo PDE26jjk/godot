@@ -37,19 +37,22 @@
 #include "frame/render_feature.h"
 #include "frame/surface_outputs.h"
 
-class ClusteredShadingStrategy;
+struct ClusteredFramePasses;
+struct ClusteredSurfaceResources;
 
 class OpaqueGBufferFeature : public RenderFeature {
-	ClusteredShadingStrategy &strategy;
+	ClusteredFramePasses &passes;
+	ClusteredSurfaceResources &resources;
 	void _record(FrameGraph::PassContext &p_pass);
 
 public:
-	explicit OpaqueGBufferFeature(ClusteredShadingStrategy &p_strategy) : strategy(p_strategy) {}
+	explicit OpaqueGBufferFeature(ClusteredFramePasses &p_passes, ClusteredSurfaceResources &p_resources) :
+			passes(p_passes), resources(p_resources) {}
 	StringName get_name() const override { return "opaque_gbuffer"; }
 	Vector<StringName> get_requirements() const override {
 		return { StringName("surface_routing"), StringName("gpu_scene_command") };
 	}
-	bool has_work(uint32_t p_deferred_draws) const;
+	static bool has_work(uint32_t p_deferred_draws, bool p_has_records);
 	void add_passes(FrameGraph &p_graph, SceneContext &p_scene) override;
 	// One selection feeds both the shader and the framebuffer in the same order.
 	struct Variant {

@@ -35,13 +35,14 @@
 #include "core/custom_shading_strategy.h"
 #include "frame/render_feature.h"
 
-class ClusteredShadingStrategy;
+struct ClusteredFramePasses;
 
 class ShadowMapFeature : public RenderFeature {
-	ClusteredShadingStrategy &strategy;
+	ClusteredFramePasses &passes;
 
 public:
-	explicit ShadowMapFeature(ClusteredShadingStrategy &p_strategy) : strategy(p_strategy) {}
+	explicit ShadowMapFeature(ClusteredFramePasses &p_passes) :
+			passes(p_passes) {}
 	StringName get_name() const override { return "shadow_map"; }
 	void add_passes(FrameGraph &p_graph, SceneContext &p_scene) override;
 

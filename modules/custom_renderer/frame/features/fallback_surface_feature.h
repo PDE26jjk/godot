@@ -34,14 +34,17 @@
 
 #include "frame/render_feature.h"
 
-class ClusteredShadingStrategy;
+struct ClusteredFramePasses;
+struct ClusteredDrawState;
 
 class FallbackSurfaceFeature : public RenderFeature {
-	ClusteredShadingStrategy &strategy;
+	ClusteredFramePasses &passes;
+	ClusteredDrawState &resources;
 	void _record(FrameGraph::PassContext &p_pass);
 
 public:
-	explicit FallbackSurfaceFeature(ClusteredShadingStrategy &p_strategy) : strategy(p_strategy) {}
+	explicit FallbackSurfaceFeature(ClusteredFramePasses &p_passes, ClusteredDrawState &p_resources) :
+			passes(p_passes), resources(p_resources) {}
 	StringName get_name() const override { return "fallback_surface"; }
 	Vector<StringName> get_requirements() const override { return { StringName("forward_surface") }; }
 	void add_passes(FrameGraph &p_graph, SceneContext &p_scene) override;

@@ -54,7 +54,7 @@
 #include "servers/rendering/rendering_server_globals.h"
 
 
-bool ClusteredShadingStrategy::_ensure_deferred_targets(RenderDataRD *p_render_data) {
+bool ClusteredSurfaceResources::_ensure_deferred_targets(RenderDataRD *p_render_data) {
 	RenderingDevice *rd = RD::get_singleton();
 	ERR_FAIL_NULL_V(rd, false);
 	ERR_FAIL_NULL_V(p_render_data, false);
@@ -125,7 +125,7 @@ bool ClusteredShadingStrategy::_ensure_deferred_targets(RenderDataRD *p_render_d
 	return true;
 }
 
-bool ClusteredShadingStrategy::_create_deferred_lighting_uniform_set(
+bool ClusteredSurfaceResources::_create_deferred_lighting_uniform_set(
 		RenderDataRD *p_render_data) {
 	RenderingDevice *rd = RD::get_singleton();
 	ERR_FAIL_NULL_V(rd, false);
@@ -252,7 +252,7 @@ bool ClusteredShadingStrategy::_create_deferred_lighting_uniform_set(
 	return deferred_lighting_uniform_set.is_valid();
 }
 
-void ClusteredShadingStrategy::_free_deferred_targets() {
+void ClusteredSurfaceResources::_free_deferred_targets() {
 	RenderingDevice *rd = RD::get_singleton();
 	if (!rd) {
 		return;
@@ -296,7 +296,7 @@ void ClusteredShadingStrategy::_free_deferred_targets() {
 	deferred_size = Vector2i();
 }
 
-void ClusteredShadingStrategy::_collect_deferred_lights(RenderDataRD *p_render_data) {
+void ClusteredSurfaceResources::_collect_deferred_lights(RenderDataRD *p_render_data) {
 	deferred_light_count = 0;
 	deferred_unsupported_light_count = 0;
 	deferred_shadowed_light_count = 0;

@@ -51,6 +51,8 @@ public:
 	virtual void declare_bindings(ShadingBindings &p_bindings) {}
 	virtual void declare_surface_outputs(SurfaceOutputs &p_outputs) {}
 	virtual void update_scene(SceneContext &p_scene) {}
+	// Prepare GPU data after all features have supplied the frame inputs.
+	virtual void prepare_resources(SceneContext &p_scene) {}
 	// Publish resources before consumers build their passes, regardless of registration order.
 	virtual void publish_bindings(SceneContext &p_scene) {}
 	virtual void add_passes(FrameGraph &p_graph, SceneContext &p_scene) {}

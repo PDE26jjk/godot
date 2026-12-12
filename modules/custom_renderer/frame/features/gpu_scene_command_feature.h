@@ -34,17 +34,20 @@
 
 #include "frame/render_feature.h"
 
-class ClusteredShadingStrategy;
+struct ClusteredFramePasses;
+struct ClusteredSurfaceResources;
 
 class GPUSceneCommandFeature : public RenderFeature {
-	ClusteredShadingStrategy &strategy;
+	ClusteredFramePasses &passes;
+	ClusteredSurfaceResources &resources;
 
 public:
-	explicit GPUSceneCommandFeature(ClusteredShadingStrategy &p_strategy) : strategy(p_strategy) {}
+	explicit GPUSceneCommandFeature(ClusteredFramePasses &p_passes, ClusteredSurfaceResources &p_resources) :
+			passes(p_passes), resources(p_resources) {}
 	StringName get_name() const override { return "gpu_scene_command"; }
 	Vector<StringName> get_requirements() const override { return { StringName("surface_routing") }; }
 	void add_passes(FrameGraph &p_graph, SceneContext &p_scene) override;
-	void prepare(uint32_t p_frame_slot);
+	void prepare_resources(SceneContext &p_scene) override;
 };
 
 #endif // GPU_SCENE_COMMAND_FEATURE_H

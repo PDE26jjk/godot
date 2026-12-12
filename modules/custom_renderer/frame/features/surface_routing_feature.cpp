@@ -48,22 +48,24 @@
 
 #include <cstring>
 
-void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuffer) {
-	using ShaderMode = ClusteredShadingStrategy::ShaderMode;
-	using PipelineBucketKey = ClusteredShadingStrategy::PipelineBucketKey;
-	using DrawItem = ClusteredShadingStrategy::DrawItem;
-	using DrawItemComparator = ClusteredShadingStrategy::DrawItemComparator;
-	using BatchGroup = ClusteredShadingStrategy::BatchGroup;
-	using BatchGroupKey = ClusteredShadingStrategy::BatchGroupKey;
-	using MaterialResolution = ClusteredShadingStrategy::MaterialResolution;
+void SurfaceRoutingFeature::prepare_resources(SceneContext &p_scene) {
+	RenderDataRD *p_render_data = p_scene.get_render_data();
+	const RID p_framebuffer = passes.frame->framebuffer;
+	using ShaderMode = ClusteredSurfaceResources::ShaderMode;
+	using PipelineBucketKey = ClusteredSurfaceResources::PipelineBucketKey;
+	using DrawItem = ClusteredSurfaceResources::DrawItem;
+	using DrawItemComparator = ClusteredSurfaceResources::DrawItemComparator;
+	using BatchGroup = ClusteredSurfaceResources::BatchGroup;
+	using BatchGroupKey = ClusteredSurfaceResources::BatchGroupKey;
+	using MaterialResolution = ClusteredSurfaceResources::MaterialResolution;
 
 	RenderingDevice *rd = RD::get_singleton();
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	// Releases happen on the CPU path and on the shadow path of a frame, so the
 	// counter is consumed on every frame, whether the GPU path is selected or
 	// not. A frame that skips it would reopen with stale records.
-	strategy._consume_scene_releases();
-	const uint32_t frame_slot = strategy.gpu_storage->get_current_slot();
+	resources._consume_scene_releases();
+	const uint32_t frame_slot = resources.gpu_storage->get_current_slot();
 	const RD::FramebufferFormatID framebuffer_format = rd->framebuffer_get_format(p_framebuffer);
 	const RD::TextureSamples samples = p_render_data->render_buffers->get_texture_samples();
 	const uint64_t scene_input_mask =
@@ -78,48 +80,48 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 	const bool dynamic_input_diagnostics =
 			OS::get_singleton()->get_environment(
 					"CUSTOM_RENDERER_DYNAMIC_DIAGNOSTICS") == "1";
-	const bool first_instance_supported = !strategy.force_first_instance_unavailable &&
+	const bool first_instance_supported = !resources.force_first_instance_unavailable &&
 			rd->has_feature(RD::SUPPORTS_DRAW_INDIRECT_FIRST_INSTANCE);
-	const bool batching_active = strategy.batching_enabled && first_instance_supported;
-	if (strategy.batching_enabled && !first_instance_supported && !strategy.first_instance_diagnostic_printed) {
-		strategy.first_instance_diagnostic_printed = true;
+	const bool batching_active = resources.batching_enabled && first_instance_supported;
+	if (resources.batching_enabled && !first_instance_supported && !resources.first_instance_diagnostic_printed) {
+		resources.first_instance_diagnostic_printed = true;
 		WARN_PRINT("[CustomRenderer] drawIndirectFirstInstance is unavailable; using per-surface draws");
 	}
-	const Vector3 camera_origin = p_render_data->scene_data->cam_transform.origin;
-	const Vector3 camera_forward = -p_render_data->scene_data->cam_transform.basis.get_column(2);
-	strategy.deferred_active = strategy.deferred_enabled && strategy._ensure_deferred_targets(p_render_data);
+	const Vector3 camera_origin = p_scene.get_camera_transform().origin;
+	const Vector3 camera_forward = -p_scene.get_camera_transform().basis.get_column(2);
+	resources.deferred_active = resources.deferred_enabled && resources._ensure_deferred_targets(p_render_data);
 	if (OS::get_singleton()->get_environment(
 				"CUSTOM_RENDERER_DEFERRED_LIFECYCLE_DIAGNOSTICS") == "1") {
 		print_line(vformat(
 				"[ClusteredDeferred] lifecycle enabled=%d active=%d samples=%d views=%d size=%s",
-				strategy.deferred_enabled ? 1 : 0,
-				strategy.deferred_active ? 1 : 0,
+				resources.deferred_enabled ? 1 : 0,
+				resources.deferred_active ? 1 : 0,
 				int(p_render_data->render_buffers->get_texture_samples()),
 				int(p_render_data->render_buffers->get_view_count()),
 				p_render_data->render_buffers->get_internal_size()));
 	}
-	if (strategy.deferred_enabled && !strategy.deferred_active && !strategy.deferred_fallback_diagnostic_printed) {
-		strategy.deferred_fallback_diagnostic_printed = true;
+	if (resources.deferred_enabled && !resources.deferred_active && !resources.deferred_fallback_diagnostic_printed) {
+		resources.deferred_fallback_diagnostic_printed = true;
 		WARN_PRINT("[CustomRenderer] deferred targets are unavailable; using the base-color path");
 	}
 
 	CUSTOM_RENDERER_PROFILE_STAGE("Collect Draw Items");
-	strategy.forward_material_items.clear();
-	strategy.scene_entries.clear();
-	strategy.scene_registered_instances = 0;
-	strategy.scene_registered_records = 0;
-	strategy.scene_overflow_count = 0;
-	strategy.scene_gpu_active = strategy._scene_gpu_gate();
-	if (strategy.scene_gpu_active) {
-		strategy._withdraw_ineligible_scene_materials();
-		const uint32_t geometry_pages = MAX(1u, strategy.geometry_pool->get_page_count());
-		if (!strategy.scene_store->set_capacity(strategy.scene_record_capacity) ||
-				!strategy.scene_culling->set_page_count(geometry_pages) ||
-				!strategy.scene_culling->set_record_capacity(strategy.scene_record_capacity) ||
-				!strategy.scene_store->frame_begin() || !strategy.scene_culling->frame_begin()) {
-			strategy.scene_gpu_active = false;
-			if (!strategy.scene_gate_diagnostic_printed) {
-				strategy.scene_gate_diagnostic_printed = true;
+	resources.forward_material_items.clear();
+	resources.scene_store->registrations.scene_entries.clear();
+	resources.scene_store->registrations.scene_registered_instances = 0;
+	resources.scene_store->registrations.scene_registered_records = 0;
+	resources.scene_store->registrations.scene_overflow_count = 0;
+	resources.scene_gpu_active = resources._scene_gpu_gate();
+	if (resources.scene_gpu_active) {
+		resources._withdraw_ineligible_scene_materials();
+		const uint32_t geometry_pages = MAX(1u, resources.geometry_pool->get_page_count());
+		if (!resources.scene_store->set_capacity(resources.scene_record_capacity) ||
+				!resources.scene_culling->set_page_count(geometry_pages) ||
+				!resources.scene_culling->set_record_capacity(resources.scene_record_capacity) ||
+				!resources.scene_store->frame_begin() || !resources.scene_culling->frame_begin()) {
+			resources.scene_gpu_active = false;
+			if (!resources.scene_gate_diagnostic_printed) {
+				resources.scene_gate_diagnostic_printed = true;
 				WARN_PRINT("[CustomRendererGPU Scene] scene buffers are unavailable; using the CPU path");
 			}
 		}
@@ -129,8 +131,8 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 	Vector<GPUBatching::MaterialRecord> pending_scene_material_records;
 	Vector<uint32_t> scene_covered_item_indices;
 	Vector<uint32_t> scene_covered_surfaces;
-	strategy.draw_items.reserve(
-			strategy.draw_items.size() + p_render_data->instances->size());
+	resources.draw_items.reserve(
+			resources.draw_items.size() + p_render_data->instances->size());
 	const bool force_editor_overlay_test =
 			OS::get_singleton()->get_environment(
 					"CUSTOM_RENDERER_TEST_EDITOR_OVERLAYS") == "1";
@@ -191,23 +193,23 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 		const bool blend_shape =
 				base_type == RSE::INSTANCE_MESH &&
 				mesh_storage->mesh_get_blend_shape_count(mesh) > 0;
-		const uint32_t object_id = strategy._get_object_id(instance);
+		const uint32_t object_id = resources._get_object_id(instance);
 		const uint64_t object_identity = uint64_t(reinterpret_cast<uintptr_t>(instance));
 		const float instance_depth = (instance->transform.origin - camera_origin).dot(camera_forward);
 
-		bool scene_registerable = strategy.scene_gpu_active &&
+		bool scene_registerable = resources.scene_gpu_active &&
 				base_type == RSE::INSTANCE_MESH && !skinned && !blend_shape &&
 				!editor_overlay && !multimesh.is_valid();
 		const CustomGeometryInstance::SceneRegistration *scene_registration = nullptr;
 		if (scene_registerable) {
-			if (strategy._validate_scene_registration(instance, mesh_structure_revision,
+			if (resources._validate_scene_registration(instance, mesh_structure_revision,
 					mesh_materials, surface_count)) {
 				const CustomGeometryInstance::SceneRegistration &registration =
 						instance->get_scene_registration();
 				GPUScene::VisibleInstance entry;
 				entry.first_record = registration.first_record;
 				entry.record_count = registration.record_count;
-				strategy.scene_entries.push_back(entry);
+				resources.scene_store->registrations.scene_entries.push_back(entry);
 				bool all_covered = uint32_t(registration.surface_covered.size()) == surface_count;
 				for (uint32_t surface = 0; all_covered && surface < surface_count; surface++) {
 					all_covered = registration.surface_covered[surface] != 0;
@@ -220,7 +222,7 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 				scene_registration = &registration;
 				scene_registerable = false;
 			} else {
-				strategy._release_scene_registration(instance);
+				resources._release_scene_registration(instance);
 			}
 			pending_scene_records.clear();
 			pending_scene_keys.clear();
@@ -310,7 +312,7 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 				item.render_priority =
 						RendererRD::MaterialStorage::get_singleton()
 								->material_get_render_priority(material);
-				strategy.forward_material_items.push_back(item);
+				resources.forward_material_items.push_back(item);
 				(void)primitive;
 				(void)source_format;
 				continue;
@@ -320,7 +322,7 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 			const bool source_has_tangent =
 					(source_format & RSE::ARRAY_FORMAT_TANGENT) != 0;
 			const MaterialResolution &material_resolution =
-					strategy._resolve_material(material);
+					resources._resolve_material(material);
 			const bool transparent = material_resolution.transparent;
 			const uint64_t input_mask = scene_input_mask;
 			const bool point_size_emulated = false;
@@ -349,7 +351,7 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 			// allocation, so the two are released together.
 			BatchingGeometryPool::SurfaceInputs *cached_surface =
 					cacheable_surface
-					? strategy.geometry_pool->find_surface(surface_cache_key)
+					? resources.geometry_pool->find_surface(surface_cache_key)
 					: nullptr;
 			bool surface_cache_hit = cacheable_surface &&
 					cached_surface != nullptr &&
@@ -362,7 +364,7 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 									surface);
 			if (surface_cache_hit) {
 				BatchingGeometryPool::SurfaceInputs &cached = *cached_surface;
-				cached.last_used_frame = strategy.material_resolution_frame;
+				cached.last_used_frame = resources.material_resolution_frame;
 				vertex_array = cached.vertex_array;
 				vertex_format = cached.vertex_format;
 				index_array = cached.index_array;
@@ -379,9 +381,9 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 				if (!skinned && !blend_shape) {
 					BatchingGeometryPool::Allocation allocation;
 					String reason;
-					if (strategy.geometry_pool->ensure_surface(mesh, surface_index, allocation, reason)) {
-						vertex_array = strategy.geometry_pool->get_page_vertex_array(allocation.page);
-						vertex_format = RD::VertexFormatID(strategy.geometry_pool->get_canonical_vertex_format());
+					if (resources.geometry_pool->ensure_surface(mesh, surface_index, allocation, reason)) {
+						vertex_array = resources.geometry_pool->get_page_vertex_array(allocation.page);
+						vertex_format = RD::VertexFormatID(resources.geometry_pool->get_canonical_vertex_format());
 						index_array = allocation.index_array;
 						draw_vertex_count = allocation.range.vertex_count;
 						pooled_geometry = true;
@@ -435,9 +437,9 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 									surface);
 					cached.vertex_count = draw_vertex_count;
 					cached.geometry_page = geometry_page;
-					cached.last_used_frame = strategy.material_resolution_frame;
+					cached.last_used_frame = resources.material_resolution_frame;
 					cached.pooled_geometry = pooled_geometry;
-					strategy.geometry_pool->store_surface(surface_cache_key, cached);
+					resources.geometry_pool->store_surface(surface_cache_key, cached);
 				}
 			}
 			if (vertex_array.is_null() || vertex_format == RD::INVALID_FORMAT_ID) {
@@ -449,8 +451,8 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 						uint64_t(object_id) << 32 ^
 						uint64_t(surface_index) << 16 ^
 						uint64_t(instance->mesh_instance.get_id());
-				if (!strategy.dynamic_input_diagnostic_keys.has(diagnostic_key)) {
-					strategy.dynamic_input_diagnostic_keys.insert(diagnostic_key);
+				if (!resources.dynamic_input_diagnostic_keys.has(diagnostic_key)) {
+					resources.dynamic_input_diagnostic_keys.insert(diagnostic_key);
 					print_line(vformat(
 							"[CustomRendererDynamicInput] surface=%d skinned=%d "
 							"blend_shape=%d source_format=0x%016x "
@@ -498,8 +500,8 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 							uint64_t(object_id) << 32 ^
 							uint64_t(surface_index) << 16 ^
 							0x53484457U;
-					if (!strategy.dynamic_fallback_diagnostic_keys.has(fallback_key)) {
-						strategy.dynamic_fallback_diagnostic_keys.insert(fallback_key);
+					if (!resources.dynamic_fallback_diagnostic_keys.has(fallback_key)) {
+						resources.dynamic_fallback_diagnostic_keys.insert(fallback_key);
 						WARN_PRINT(vformat(
 								"[CustomRendererDynamicFallback] surface=%d "
 								"reason=shadow_revision_mismatch visible=%s "
@@ -524,12 +526,12 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 			material_key.material = material;
 			memcpy(&material_key.alpha_bits, &alpha, sizeof(float));
 			uint32_t material_index =
-					strategy.gpu_storage->get_frame_material_index(material_key);
+					resources.gpu_storage->get_frame_material_index(material_key);
 			if (material_index == BatchingGPUStorage::INVALID_RECORD_INDEX) {
 				const GPUBatching::MaterialRecord material_record =
-						strategy._build_material_record(material_resolution, alpha);
+						resources._build_material_record(material_resolution, alpha);
 				material_index =
-						strategy.gpu_storage->write_material(material_key, material_record);
+						resources.gpu_storage->write_material(material_key, material_record);
 			}
 
 			uint32_t instance_record_index =
@@ -553,19 +555,19 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 						material_index ==
 								BatchingGPUStorage::INVALID_RECORD_INDEX
 						? BatchingGPUStorage::INVALID_RECORD_INDEX
-						: strategy.gpu_storage->write_instance(
+						: resources.gpu_storage->write_instance(
 								  instance_key, instance_record);
-				storage_records_valid = strategy.gpu_storage->validate_indices(
+				storage_records_valid = resources.gpu_storage->validate_indices(
 						instance_record_index, material_index);
 				if (!storage_records_valid) {
-					strategy.gpu_storage->record_invalid_indices(
+					resources.gpu_storage->record_invalid_indices(
 							instance_record_index, material_index);
 				}
 			}
 
 			RID uniform_set;
 			if (!page_rendering || !storage_records_valid) {
-				uniform_set = strategy._get_texture_uniform_set(
+				uniform_set = resources._get_texture_uniform_set(
 						material_resolution.texture,
 						frame_slot);
 				if (uniform_set.is_null()) {
@@ -613,11 +615,11 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 			item.deformation_frame = version_info.last_change;
 			item.deformation_buffer = version_info.current_buffer;
 			item.pass_index = transparent
-					? (strategy.force_order_split ? 2 : 0)
-					: strategy.get_surface_pass_index(p_render_data, instance, surface_index);
+					? (resources.force_order_split ? 2 : 0)
+					: resources.get_surface_pass_index(p_render_data, instance, surface_index);
 			item.order_priority = transparent
 					? 0
-					: strategy.get_surface_order_priority(p_render_data, instance, surface_index);
+					: resources.get_surface_order_priority(p_render_data, instance, surface_index);
 			item.transparent = transparent;
 			item.instance_index = instance_record_index;
 			item.material_index = material_index;
@@ -628,7 +630,7 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 					source_has_normal &&
 					(source_has_tangent ||
 							!material_resolution.normal_texture.is_valid());
-			item.deferred_eligible = strategy.deferred_active && pooled_geometry &&
+			item.deferred_eligible = resources.deferred_active && pooled_geometry &&
 					storage_records_valid && !transparent &&
 					material_resolution.deferred_textures_paged &&
 					material_resolution.deferred_compatible &&
@@ -664,8 +666,8 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 						uint64_t(object_id) << 32 ^
 						uint64_t(surface_index) << 16 ^
 						uint64_t(fallback_reason.hash());
-				if (!strategy.dynamic_fallback_diagnostic_keys.has(fallback_key)) {
-					strategy.dynamic_fallback_diagnostic_keys.insert(fallback_key);
+				if (!resources.dynamic_fallback_diagnostic_keys.has(fallback_key)) {
+					resources.dynamic_fallback_diagnostic_keys.insert(fallback_key);
 					WARN_PRINT(vformat(
 							"[CustomRendererDynamicFallback] surface=%d reason=%s "
 							"revision=%s buffer=%d active_mask=0x%016x",
@@ -680,22 +682,22 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 					batching_active && page_rendering &&
 					pooled_geometry && !transparent;
 			item.pipeline_key.shader_mode = batch_eligible
-					? ClusteredShadingStrategy::SHADER_MODE_BATCHED
-					: page_rendering && storage_records_valid ? ClusteredShadingStrategy::SHADER_MODE_MATERIAL_PAGE
-															  : ClusteredShadingStrategy::SHADER_MODE_FALLBACK;
+					? ClusteredSurfaceResources::SHADER_MODE_BATCHED
+					: page_rendering && storage_records_valid ? ClusteredSurfaceResources::SHADER_MODE_MATERIAL_PAGE
+															  : ClusteredSurfaceResources::SHADER_MODE_FALLBACK;
 			item.shader = batch_eligible
-					? strategy.batch_shader
-					: page_rendering && storage_records_valid ? strategy.page_shader
-															  : strategy.shader;
+					? resources.batch_shader
+					: page_rendering && storage_records_valid ? resources.page_shader
+															  : resources.shader;
 			item.shader_semantic_hash = batch_eligible
-					? strategy.batch_shader_semantic_hash
-					: page_rendering && storage_records_valid ? strategy.page_shader_semantic_hash
-															  : strategy.shader_semantic_hash;
+					? resources.batch_shader_semantic_hash
+					: page_rendering && storage_records_valid ? resources.page_shader_semantic_hash
+															  : resources.shader_semantic_hash;
 			skinned_count += skinned ? 1 : 0;
 
 			item.depth = instance_depth;
 			transparent_count += transparent ? 1 : 0;
-			strategy.draw_items.push_back(item);
+			resources.draw_items.push_back(item);
 
 			if (scene_registerable && item.deferred_eligible && item.pooled_geometry) {
 				GPUScene::SceneRecord record;
@@ -706,12 +708,12 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 				record.vertex_offset = item.geometry_range.vertex_offset;
 				record.vertex_count = item.geometry_range.vertex_count;
 				record.geometry_page = item.geometry_page;
-				record.cull_class = strategy._scene_cull_class(item.pipeline_key.cull_mode);
+				record.cull_class = resources._scene_cull_class(item.pipeline_key.cull_mode);
 				pending_scene_records.push_back(record);
 				pending_scene_keys.push_back(material_key);
 				pending_scene_material_records.push_back(
-						strategy._build_material_record(material_resolution, alpha));
-				scene_covered_item_indices.push_back(strategy.draw_items.size() - 1);
+						resources._build_material_record(material_resolution, alpha));
+				scene_covered_item_indices.push_back(resources.draw_items.size() - 1);
 				scene_covered_surfaces.push_back(surface_index);
 			}
 		}
@@ -724,17 +726,17 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 				surface_covered.write[surface] = 1;
 			}
 			uint32_t first_record = GPUSceneStore::INVALID_RECORD_INDEX;
-			if (strategy._register_scene_instance(instance, mesh_structure_revision,
+			if (resources._register_scene_instance(instance, mesh_structure_revision,
 						surface_covered, pending_scene_records, pending_scene_keys,
 						pending_scene_material_records, first_record)) {
 				GPUScene::VisibleInstance entry;
 				entry.first_record = first_record;
 				entry.record_count = pending_scene_records.size();
-				strategy.scene_entries.push_back(entry);
+				resources.scene_store->registrations.scene_entries.push_back(entry);
 				// Drop only the items whose surface the GPU path now draws.
 				for (int position = scene_covered_item_indices.size() - 1;
 						position >= 0; position--) {
-					strategy.draw_items.remove_at(scene_covered_item_indices[position]);
+					resources.draw_items.remove_at(scene_covered_item_indices[position]);
 				}
 			}
 		}
@@ -747,69 +749,69 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 
 	// The material set is refreshed after the collect stage, and the record
 	// upload happens after it because a refresh can rewrite a record.
-	if (strategy.scene_gpu_active) {
+	if (resources.scene_gpu_active) {
 		CUSTOM_RENDERER_PROFILE_STAGE("Collect: Material Refresh");
-		strategy._refresh_scene_materials();
+		resources._refresh_scene_materials();
 		CUSTOM_RENDERER_PROFILE_STAGE("Collect: Scene Commit");
-		if (!strategy.scene_store->frame_end()) {
-			strategy.scene_gpu_active = false;
+		if (!resources.scene_store->frame_end()) {
+			resources.scene_gpu_active = false;
 		}
 	}
 
 	// Geometry pages can be created during the scan, so the group storage is
 	// resized with the page count of this frame before the table is built.
-	if (strategy.scene_gpu_active &&
-			!strategy.scene_culling->set_page_count(MAX(1u, strategy.geometry_pool->get_page_count()))) {
-		strategy.scene_gpu_active = false;
+	if (resources.scene_gpu_active &&
+			!resources.scene_culling->set_page_count(MAX(1u, resources.geometry_pool->get_page_count()))) {
+		resources.scene_gpu_active = false;
 	}
-	if (strategy.scene_gpu_active && !strategy.scene_culling->build_group_table()) {
-		strategy.scene_gpu_active = false;
-		if (!strategy.scene_gate_diagnostic_printed) {
-			strategy.scene_gate_diagnostic_printed = true;
+	if (resources.scene_gpu_active && !resources.scene_culling->build_group_table()) {
+		resources.scene_gpu_active = false;
+		if (!resources.scene_gate_diagnostic_printed) {
+			resources.scene_gate_diagnostic_printed = true;
 			WARN_PRINT("[CustomRendererGPU Scene] the group table could not be built; using the CPU path");
 		}
 	}
-	if (!strategy.scene_gpu_active) {
-		strategy.scene_cpu_frames++;
+	if (!resources.scene_gpu_active) {
+		resources.scene_cpu_frames++;
 	}
 	RendererStatistics::get_singleton().set_scene_snapshot(
-			strategy.scene_live_instances,
-			strategy.scene_culling->get_registered_records(),
-			strategy.scene_drawn_records,
-			strategy.scene_culling->get_group_count(),
-			strategy.scene_registered_instances,
-			strategy.scene_overflow_count,
-			strategy.scene_cpu_frames,
-			strategy.scene_gate_reason_code);
+			resources.scene_store->registrations.scene_live_instances,
+			resources.scene_culling->get_registered_records(),
+			resources.scene_drawn_records,
+			resources.scene_culling->get_group_count(),
+			resources.scene_store->registrations.scene_registered_instances,
+			resources.scene_store->registrations.scene_overflow_count,
+			resources.scene_cpu_frames,
+			resources.scene_gate_reason_code);
 	if (OS::get_singleton()->get_environment("CUSTOM_RENDERER_GPU_SCENE_DIAGNOSTICS") == "1") {
-		const uint32_t active_records = strategy.scene_gpu_active
-				? strategy.scene_store->get_snapshot().active_records
+		const uint32_t active_records = resources.scene_gpu_active
+				? resources.scene_store->get_snapshot().active_records
 				: 0;
-		const uint32_t group_sum = strategy.scene_gpu_active
-				? strategy.scene_culling->get_group_count_sum()
+		const uint32_t group_sum = resources.scene_gpu_active
+				? resources.scene_culling->get_group_count_sum()
 				: 0;
 		print_line(vformat(
 				"[CustomRendererGPU Scene] active=%d entries=%d registrations=%d "
 				"records=%d active_records=%d group_sum=%d dropped=%d underflow=%d "
 				"overflow=%d groups=%d releases=%d materials=%d draw_items=%d "
 				"gate=%s working_set=%d drawn=%d",
-				int(strategy.scene_gpu_active),
-				int(strategy.scene_entries.size()),
-				int(strategy.scene_registered_instances),
-				int(strategy.scene_registered_records),
+				int(resources.scene_gpu_active),
+				int(resources.scene_store->registrations.scene_entries.size()),
+				int(resources.scene_store->registrations.scene_registered_instances),
+				int(resources.scene_store->registrations.scene_registered_records),
 				int(active_records),
 				int(group_sum),
-				int(strategy.scene_culling->get_dropped_group_counts()),
-				int(strategy.scene_culling->get_group_underflow_count()),
-				int(strategy.scene_overflow_count),
-				int(strategy.scene_culling->get_group_count()),
-				int(strategy.scene_released_range_count),
-				int(strategy.scene_materials.size()),
-				int(strategy.draw_items.size()),
-				strategy.scene_gate_reason,
-				int(strategy.scene_working_set_bytes),
-				int(strategy.scene_drawn_records)));
-		if (strategy.scene_gpu_active && active_records != group_sum) {
+				int(resources.scene_culling->get_dropped_group_counts()),
+				int(resources.scene_culling->get_group_underflow_count()),
+				int(resources.scene_store->registrations.scene_overflow_count),
+				int(resources.scene_culling->get_group_count()),
+				int(resources.scene_store->registrations.scene_released_range_count),
+				int(resources.scene_store->registrations.scene_materials.size()),
+				int(resources.draw_items.size()),
+				resources.scene_gate_reason,
+				int(resources.scene_store->registrations.scene_working_set_bytes),
+				int(resources.scene_drawn_records)));
+		if (resources.scene_gpu_active && active_records != group_sum) {
 			WARN_PRINT(vformat(
 					"[CustomRendererGPU Scene] group counts do not match the registered records: %d != %d",
 					int(group_sum),
@@ -817,15 +819,15 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 		}
 	}
 
-	if (strategy.material_resolution_frame % 120 == 0) {
-		strategy.geometry_pool->prune_surfaces(strategy.material_resolution_frame, 120);
+	if (resources.material_resolution_frame % 120 == 0) {
+		resources.geometry_pool->prune_surfaces(resources.material_resolution_frame, 120);
 	}
 
 	CUSTOM_RENDERER_PROFILE_STAGE("Collect: Geometry Pool End");
-	strategy.geometry_pool->frame_end();
-	strategy.material_page_pool->frame_end();
-	strategy._publish_geometry_statistics();
-	const BatchingGeometryPool::Stats geometry_stats = strategy.geometry_pool->get_stats();
+	resources.geometry_pool->frame_end();
+	resources.material_page_pool->frame_end();
+	resources._publish_geometry_statistics();
+	const BatchingGeometryPool::Stats geometry_stats = resources.geometry_pool->get_stats();
 	if (OS::get_singleton()->get_environment(
 				"CUSTOM_RENDERER_GEOMETRY_DIAGNOSTICS_CONTINUOUS") == "1") {
 		print_line(vformat(
@@ -836,12 +838,12 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 				int(geometry_stats.active_ranges),
 				int(geometry_stats.conversion_fallbacks)));
 	}
-	if (!strategy.geometry_fallback_diagnostic_printed && geometry_stats.conversion_fallbacks > 0) {
-		strategy.geometry_fallback_diagnostic_printed = true;
+	if (!resources.geometry_fallback_diagnostic_printed && geometry_stats.conversion_fallbacks > 0) {
+		resources.geometry_fallback_diagnostic_printed = true;
 		WARN_PRINT(vformat(
 				"[CustomRenderer] geometry-pool fallbacks=%d reasons=%s",
 				int(geometry_stats.conversion_fallbacks),
-				strategy.geometry_pool->get_fallback_summary()));
+				resources.geometry_pool->get_fallback_summary()));
 	}
 	RendererStatistics::get_singleton().set_geometry_surface_counts(
 			pooled_surface_count,
@@ -849,25 +851,25 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 			skinned_surface_count,
 			blend_shape_surface_count,
 			unsupported_layout_count);
-	if (!strategy.deferred_material_fallback_diagnostic_printed &&
+	if (!resources.deferred_material_fallback_diagnostic_printed &&
 			(deferred_custom_shader_fallbacks > 0 ||
 					deferred_parameter_fallbacks > 0)) {
-		strategy.deferred_material_fallback_diagnostic_printed = true;
+		resources.deferred_material_fallback_diagnostic_printed = true;
 		WARN_PRINT(vformat(
 				"[CustomRenderer] deferred material fallbacks custom_shader=%d unsupported_parameters=%d",
 				int(deferred_custom_shader_fallbacks),
 				int(deferred_parameter_fallbacks)));
 	}
-	strategy._publish_material_page_statistics();
-	const BatchingMaterialPagePool::Stats material_page_stats = strategy.material_page_pool->get_stats();
-	if (!strategy.material_page_failure_diagnostic_printed && material_page_stats.rejected_textures > 0) {
-		strategy.material_page_failure_diagnostic_printed = true;
+	resources._publish_material_page_statistics();
+	const BatchingMaterialPagePool::Stats material_page_stats = resources.material_page_pool->get_stats();
+	if (!resources.material_page_failure_diagnostic_printed && material_page_stats.rejected_textures > 0) {
+		resources.material_page_failure_diagnostic_printed = true;
 		WARN_PRINT(vformat(
 				"[CustomRenderer] material-page fallbacks=%d reasons=%s "
 				"source_bytes=%d page_bytes=%d albedo_bytes=%d normal_bytes=%d "
 				"pbr_bytes=%d emission_bytes=%d",
 				int(material_page_stats.rejected_textures),
-				strategy.material_page_pool->get_rejection_summary(),
+				resources.material_page_pool->get_rejection_summary(),
 				int64_t(material_page_stats.source_bytes),
 				int64_t(material_page_stats.page_bytes),
 				int64_t(material_page_stats.class_source_bytes[BatchingMaterialPagePool::BUDGET_CLASS_ALBEDO] +
@@ -879,10 +881,10 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 				int64_t(material_page_stats.class_source_bytes[BatchingMaterialPagePool::BUDGET_CLASS_EMISSION] +
 						material_page_stats.class_page_bytes[BatchingMaterialPagePool::BUDGET_CLASS_EMISSION])));
 	}
-	if (!strategy.material_page_diagnostics_printed &&
+	if (!resources.material_page_diagnostics_printed &&
 			OS::get_singleton()->get_environment(
 					"CUSTOM_RENDERER_MATERIAL_PAGE_DIAGNOSTICS") == "1") {
-		strategy.material_page_diagnostics_printed = true;
+		resources.material_page_diagnostics_printed = true;
 		print_line(vformat(
 				"[CustomRenderer] material-page memory aggregate=%d/%d source=%d page=%d "
 				"albedo=%d/%d normal=%d/%d pbr=%d/%d emission=%d/%d",
@@ -905,27 +907,27 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 	}
 
 	CUSTOM_RENDERER_PROFILE_STAGE("Prepare Surface Inputs");
-	const RID page_uniform_set = strategy._get_page_uniform_set(frame_slot);
-	for (DrawItem &item : strategy.draw_items) {
-		if (item.pipeline_key.shader_mode != ClusteredShadingStrategy::SHADER_MODE_MATERIAL_PAGE) {
+	const RID page_uniform_set = resources._get_page_uniform_set(frame_slot);
+	for (DrawItem &item : resources.draw_items) {
+		if (item.pipeline_key.shader_mode != ClusteredSurfaceResources::SHADER_MODE_MATERIAL_PAGE) {
 			continue;
 		}
 		if (page_uniform_set.is_valid()) {
 			item.material_uniform_set = page_uniform_set;
 			continue;
 		}
-		item.material_uniform_set = strategy._get_texture_uniform_set(item.texture, frame_slot);
+		item.material_uniform_set = resources._get_texture_uniform_set(item.texture, frame_slot);
 		if (item.material_uniform_set.is_null()) {
 			continue;
 		}
 		item.page_rendering = false;
-		item.pipeline_key.shader_mode = ClusteredShadingStrategy::SHADER_MODE_FALLBACK;
-		item.shader = strategy.shader;
-		item.shader_semantic_hash = strategy.shader_semantic_hash;
+		item.pipeline_key.shader_mode = ClusteredSurfaceResources::SHADER_MODE_FALLBACK;
+		item.shader = resources.shader;
+		item.shader_semantic_hash = resources.shader_semantic_hash;
 	}
-	if (strategy.deferred_active) {
-		const RID deferred_page_uniform_set = strategy._get_deferred_page_uniform_set(frame_slot);
-		for (DrawItem &item : strategy.draw_items) {
+	if (resources.deferred_active) {
+		const RID deferred_page_uniform_set = resources._get_deferred_page_uniform_set(frame_slot);
+		for (DrawItem &item : resources.draw_items) {
 			if (!item.deferred_eligible) {
 				continue;
 			}
@@ -934,20 +936,20 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 		}
 	}
 	CUSTOM_RENDERER_PROFILE_STAGE("Upload Light Records");
-	if (strategy.deferred_active) {
-		strategy._collect_deferred_lights(p_render_data);
-		if (strategy.deferred_unsupported_light_count > 0 &&
-				!strategy.deferred_unsupported_light_diagnostic_printed) {
-			strategy.deferred_unsupported_light_diagnostic_printed = true;
+	if (resources.deferred_active) {
+		resources._collect_deferred_lights(p_render_data);
+		if (resources.deferred_unsupported_light_count > 0 &&
+				!resources.deferred_unsupported_light_diagnostic_printed) {
+			resources.deferred_unsupported_light_diagnostic_printed = true;
 			WARN_PRINT(vformat(
 					"[CustomRenderer] unsupported deferred lights=%d; area lights are excluded from deferred response",
-					int(strategy.deferred_unsupported_light_count)));
+					int(resources.deferred_unsupported_light_count)));
 		}
 	}
 	const Projection correction = Projection::create_depth_correction(true);
-	const Projection view_projection = correction * p_render_data->scene_data->cam_projection * Projection(p_render_data->scene_data->cam_transform.affine_inverse());
+	const Projection view_projection = correction * p_scene.get_view_projection() * Projection(p_scene.get_camera_transform().affine_inverse());
 	const Projection view_matrix =
-			Projection(p_render_data->scene_data->cam_transform.affine_inverse());
+			Projection(p_scene.get_camera_transform().affine_inverse());
 	CameraData camera_data;
 	store_projection(view_projection, camera_data.view_projection);
 	store_projection(view_matrix, camera_data.view_matrix);
@@ -955,7 +957,7 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 	camera_data.camera_position[1] = camera_origin.y;
 	camera_data.camera_position[2] = camera_origin.z;
 	camera_data.camera_position[3] = 1.0f;
-	camera_data.light_count = strategy.deferred_light_count;
+	camera_data.light_count = resources.deferred_light_count;
 	camera_data.cluster_tile_size = ClusteredDeferred::TILE_SIZE;
 	const String deferred_debug = OS::get_singleton()->get_environment(
 			"CUSTOM_RENDERER_DEFERRED_DEBUG");
@@ -963,94 +965,94 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 			? uint32_t(CLAMP(deferred_debug.to_int(), 0, 22))
 			: 0;
 	const uint32_t tile_count_x = Math::division_round_up(
-			uint32_t(strategy.deferred_size.x), ClusteredDeferred::TILE_SIZE);
+			uint32_t(resources.deferred_size.x), ClusteredDeferred::TILE_SIZE);
 	const uint32_t tile_count_y = Math::division_round_up(
-			uint32_t(strategy.deferred_size.y), ClusteredDeferred::TILE_SIZE);
+			uint32_t(resources.deferred_size.y), ClusteredDeferred::TILE_SIZE);
 	const bool orthogonal =
-			p_render_data->scene_data->cam_projection.is_orthogonal();
+			p_scene.get_view_projection().is_orthogonal();
 	camera_data.cluster_params[0] = tile_count_x;
 	camera_data.cluster_params[1] = tile_count_y;
 	camera_data.cluster_params[2] = ClusteredDeferred::DEPTH_SLICES;
 	camera_data.cluster_params[3] = orthogonal ? 1.0f : 0.0f;
 	camera_data.cluster_depth[0] =
-			p_render_data->scene_data->cam_projection.get_z_near();
+			p_scene.get_view_projection().get_z_near();
 	camera_data.cluster_depth[1] =
-			p_render_data->scene_data->cam_projection.get_z_far();
-	camera_data.cluster_depth[2] = strategy.force_unclustered_lighting ? 1.0f : 0.0f;
-	camera_data.cluster_depth[3] = strategy.pcss_enabled ? 1.0f : 0.0f;
-	rd->buffer_update(strategy.camera_uniform_buffer, 0, sizeof(CameraData), &camera_data);
-	if (strategy.deferred_active) {
+			p_scene.get_view_projection().get_z_far();
+	camera_data.cluster_depth[2] = resources.force_unclustered_lighting ? 1.0f : 0.0f;
+	camera_data.cluster_depth[3] = resources.pcss_enabled ? 1.0f : 0.0f;
+	rd->buffer_update(resources.camera_uniform_buffer, 0, sizeof(CameraData), &camera_data);
+	if (resources.deferred_active) {
 		CUSTOM_RENDERER_PROFILE_STAGE("Prepare Light Cluster Resources");
 		const bool clusters_built =
-				strategy.clustered_light_builder &&
-				strategy.clustered_light_builder->prepare(strategy.deferred_size, strategy.deferred_light_count);
+				resources.clustered_light_builder &&
+				resources.clustered_light_builder->prepare(resources.deferred_size, resources.deferred_light_count);
 		if (!clusters_built ||
-				!strategy._create_deferred_lighting_uniform_set(p_render_data)) {
-			strategy.deferred_active = false;
-			if (!strategy.deferred_cluster_fallback_diagnostic_printed) {
-				strategy.deferred_cluster_fallback_diagnostic_printed = true;
+				!resources._create_deferred_lighting_uniform_set(p_render_data)) {
+			resources.deferred_active = false;
+			if (!resources.deferred_cluster_fallback_diagnostic_printed) {
+				resources.deferred_cluster_fallback_diagnostic_printed = true;
 				WARN_PRINT(
 						"[CustomRenderer] clustered light resources are unavailable; using the unclustered base-color path");
 			}
 		} else {
-			if (strategy.material_resolution_frame % 60 == 0) {
-				strategy.cluster_statistics_read_pending = true;
+			if (resources.material_resolution_frame % 60 == 0) {
+				resources.cluster_statistics_read_pending = true;
 			}
 			if (OS::get_singleton()->get_environment(
 						"CUSTOM_RENDERER_DEFERRED_LIFECYCLE_DIAGNOSTICS") == "1") {
 				print_line(vformat(
 						"[ClusteredDeferred] clusters ready cells=%d lights=%d tile_grid=%dx%d "
 						"global=%d fallback=%d references=%d max_cell=%d",
-						int(strategy.clustered_light_builder->get_cell_count()),
-						int(strategy.deferred_light_count),
-						int(strategy.clustered_light_builder->get_tile_count_x()),
-						int(strategy.clustered_light_builder->get_tile_count_y()),
-						int(strategy.cluster_global_light_count),
-						int(strategy.cluster_overflow),
-						int(strategy.cluster_reference_count),
-						int(strategy.cluster_maximum_cell)));
+						int(resources.clustered_light_builder->get_cell_count()),
+						int(resources.deferred_light_count),
+						int(resources.clustered_light_builder->get_tile_count_x()),
+						int(resources.clustered_light_builder->get_tile_count_y()),
+						int(resources.cluster_global_light_count),
+						int(resources.cluster_overflow),
+						int(resources.cluster_reference_count),
+						int(resources.cluster_maximum_cell)));
 			}
 		}
 	}
 	CUSTOM_RENDERER_PROFILE_STAGE("Upload Camera Data");
 	const RID forward_pbr_uniform_set =
-			strategy.deferred_active && strategy.forward_pbr_enabled
-			? strategy._get_forward_pbr_uniform_set(frame_slot, false)
+			resources.deferred_active && resources.forward_pbr_enabled
+			? resources._get_forward_pbr_uniform_set(frame_slot, false)
 			: RID();
 	const RID forward_pbr_packed_uniform_set =
-			strategy.deferred_active && strategy.forward_pbr_enabled
-			? strategy._get_forward_pbr_uniform_set(frame_slot, true)
+			resources.deferred_active && resources.forward_pbr_enabled
+			? resources._get_forward_pbr_uniform_set(frame_slot, true)
 			: RID();
 	if (forward_pbr_uniform_set.is_valid()) {
-		for (DrawItem &item : strategy.draw_items) {
+		for (DrawItem &item : resources.draw_items) {
 			if (!item.forward_pbr_eligible) {
 				continue;
 			}
-			item.pipeline_key.shader_mode = ClusteredShadingStrategy::SHADER_MODE_FORWARD_LIT;
+			item.pipeline_key.shader_mode = ClusteredSurfaceResources::SHADER_MODE_FORWARD_LIT;
 			const bool packed_forward = item.packed_vertex;
-			item.shader = packed_forward ? strategy.forward_pbr_packed_shader
-										 : strategy.forward_pbr_shader;
+			item.shader = packed_forward ? resources.forward_pbr_packed_shader
+										 : resources.forward_pbr_shader;
 			item.shader_semantic_hash = packed_forward
-					? strategy.forward_pbr_packed_shader_semantic_hash
-					: strategy.forward_pbr_shader_semantic_hash;
+					? resources.forward_pbr_packed_shader_semantic_hash
+					: resources.forward_pbr_shader_semantic_hash;
 			item.material_uniform_set = packed_forward
 					? forward_pbr_packed_uniform_set
 					: forward_pbr_uniform_set;
 		}
 	}
-	if (strategy.material_resolution_frame % 120 == 0) {
-		strategy.material_page_pool->prune_resolutions(strategy.material_resolution_frame, 120);
+	if (resources.material_resolution_frame % 120 == 0) {
+		resources.material_page_pool->prune_resolutions(resources.material_resolution_frame, 120);
 	}
-	const RID batch_uniform_set = strategy._get_batch_uniform_set(frame_slot);
+	const RID batch_uniform_set = resources._get_batch_uniform_set(frame_slot);
 
 	CUSTOM_RENDERER_PROFILE_STAGE("Sort Draw Items");
-	strategy.draw_items.sort_custom<DrawItemComparator>();
+	resources.draw_items.sort_custom<DrawItemComparator>();
 	uint32_t scene_entry_records = 0;
-	for (const GPUScene::VisibleInstance &entry : strategy.scene_entries) {
+	for (const GPUScene::VisibleInstance &entry : resources.scene_store->registrations.scene_entries) {
 		scene_entry_records += entry.record_count;
 	}
 	RendererStatistics::get_singleton().set_visible_surfaces(
-			strategy.draw_items.size() + scene_entry_records);
+			resources.draw_items.size() + scene_entry_records);
 	RendererStatistics::get_singleton().set_skinned_draws(
 			skinned_count);
 
@@ -1065,15 +1067,15 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 			resolved_pipelines.insert(item.pipeline_key, RID());
 			return RID();
 		}
-		if (strategy.force_batch_pipeline_failure && item.pipeline_key.shader_mode == ClusteredShadingStrategy::SHADER_MODE_BATCHED) {
-			if (!strategy.batch_failure_diagnostic_printed) {
-				strategy.batch_failure_diagnostic_printed = true;
+		if (resources.force_batch_pipeline_failure && item.pipeline_key.shader_mode == ClusteredSurfaceResources::SHADER_MODE_BATCHED) {
+			if (!resources.batch_failure_diagnostic_printed) {
+				resources.batch_failure_diagnostic_printed = true;
 				print_line("[CustomRenderer] batch pipeline unavailable; using the per-surface fallback path");
 			}
 			resolved_pipelines.insert(item.pipeline_key, RID());
 			return RID();
 		}
-		const CustomPipelineCache::Identity identity = strategy._build_pipeline_identity(
+		const CustomPipelineCache::Identity identity = resources._build_pipeline_identity(
 				item.shader,
 				item.shader_semantic_hash,
 				item.pipeline_key.vertex_format,
@@ -1091,78 +1093,78 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 				item.pipeline_key.blend_mode,
 				item.pipeline_key.depth_test,
 				item.pipeline_key.depth_write);
-		const RID pipeline = strategy.pipeline_cache->get_pipeline(identity, RSE::PIPELINE_SOURCE_DRAW);
+		const RID pipeline = resources.pipeline_cache->get_pipeline(identity, RSE::PIPELINE_SOURCE_DRAW);
 		resolved_pipelines.insert(item.pipeline_key, pipeline);
 		return pipeline;
 	};
 
 	auto set_item_mode = [&](DrawItem &item, ShaderMode p_mode) {
 		item.pipeline_key.shader_mode = p_mode;
-		item.page_rendering = p_mode != ClusteredShadingStrategy::SHADER_MODE_FALLBACK;
+		item.page_rendering = p_mode != ClusteredSurfaceResources::SHADER_MODE_FALLBACK;
 		const bool packed_forward =
-				p_mode == ClusteredShadingStrategy::SHADER_MODE_FORWARD_LIT && item.packed_vertex;
-		item.shader = p_mode == ClusteredShadingStrategy::SHADER_MODE_BATCHED
-				? strategy.batch_shader
-				: p_mode == ClusteredShadingStrategy::SHADER_MODE_MATERIAL_PAGE		? strategy.page_shader
-				: p_mode == ClusteredShadingStrategy::SHADER_MODE_FORWARD_LIT
-				? (packed_forward ? strategy.forward_pbr_packed_shader : strategy.forward_pbr_shader)
-				: strategy.shader;
-		item.shader_semantic_hash = p_mode == ClusteredShadingStrategy::SHADER_MODE_BATCHED
-				? strategy.batch_shader_semantic_hash
-				: p_mode == ClusteredShadingStrategy::SHADER_MODE_MATERIAL_PAGE ? strategy.page_shader_semantic_hash
-				: p_mode == ClusteredShadingStrategy::SHADER_MODE_FORWARD_LIT
-				? (packed_forward ? strategy.forward_pbr_packed_shader_semantic_hash
-								  : strategy.forward_pbr_shader_semantic_hash)
-				: strategy.shader_semantic_hash;
+				p_mode == ClusteredSurfaceResources::SHADER_MODE_FORWARD_LIT && item.packed_vertex;
+		item.shader = p_mode == ClusteredSurfaceResources::SHADER_MODE_BATCHED
+				? resources.batch_shader
+				: p_mode == ClusteredSurfaceResources::SHADER_MODE_MATERIAL_PAGE		? resources.page_shader
+				: p_mode == ClusteredSurfaceResources::SHADER_MODE_FORWARD_LIT
+				? (packed_forward ? resources.forward_pbr_packed_shader : resources.forward_pbr_shader)
+				: resources.shader;
+		item.shader_semantic_hash = p_mode == ClusteredSurfaceResources::SHADER_MODE_BATCHED
+				? resources.batch_shader_semantic_hash
+				: p_mode == ClusteredSurfaceResources::SHADER_MODE_MATERIAL_PAGE ? resources.page_shader_semantic_hash
+				: p_mode == ClusteredSurfaceResources::SHADER_MODE_FORWARD_LIT
+				? (packed_forward ? resources.forward_pbr_packed_shader_semantic_hash
+								  : resources.forward_pbr_shader_semantic_hash)
+				: resources.shader_semantic_hash;
 	};
 
-	for (DrawItem &item : strategy.draw_items) {
+	for (DrawItem &item : resources.draw_items) {
 		item.pipeline = resolve_item_pipeline(item);
 		if (!item.pipeline.is_valid() &&
-				item.pipeline_key.shader_mode == ClusteredShadingStrategy::SHADER_MODE_FORWARD_LIT) {
-			set_item_mode(item, ClusteredShadingStrategy::SHADER_MODE_MATERIAL_PAGE);
+				item.pipeline_key.shader_mode == ClusteredSurfaceResources::SHADER_MODE_FORWARD_LIT) {
+			set_item_mode(item, ClusteredSurfaceResources::SHADER_MODE_MATERIAL_PAGE);
 			item.material_uniform_set = page_uniform_set;
 			item.pipeline = resolve_item_pipeline(item);
 		}
-		if (!item.pipeline.is_valid() && item.pipeline_key.shader_mode == ClusteredShadingStrategy::SHADER_MODE_BATCHED) {
-			set_item_mode(item, ClusteredShadingStrategy::SHADER_MODE_MATERIAL_PAGE);
+		if (!item.pipeline.is_valid() && item.pipeline_key.shader_mode == ClusteredSurfaceResources::SHADER_MODE_BATCHED) {
+			set_item_mode(item, ClusteredSurfaceResources::SHADER_MODE_MATERIAL_PAGE);
 			item.material_uniform_set = page_uniform_set;
 			item.pipeline = resolve_item_pipeline(item);
 		}
 		if ((!item.pipeline.is_valid() || item.material_uniform_set.is_null()) &&
-				item.pipeline_key.shader_mode == ClusteredShadingStrategy::SHADER_MODE_MATERIAL_PAGE) {
-			set_item_mode(item, ClusteredShadingStrategy::SHADER_MODE_FALLBACK);
-			item.material_uniform_set = strategy._get_texture_uniform_set(item.texture, frame_slot);
+				item.pipeline_key.shader_mode == ClusteredSurfaceResources::SHADER_MODE_MATERIAL_PAGE) {
+			set_item_mode(item, ClusteredSurfaceResources::SHADER_MODE_FALLBACK);
+			item.material_uniform_set = resources._get_texture_uniform_set(item.texture, frame_slot);
 			item.pipeline = resolve_item_pipeline(item);
 		}
 	}
 	uint32_t deferred_pipeline_failures = 0;
 	uint32_t deferred_item_count = 0;
-	if (strategy.deferred_active && strategy.deferred_framebuffer.is_valid() &&
-			strategy.deferred_lighting_uniform_set.is_valid()) {
+	if (resources.deferred_active && resources.deferred_framebuffer.is_valid() &&
+			resources.deferred_lighting_uniform_set.is_valid()) {
 		const RD::FramebufferFormatID deferred_framebuffer_format =
-				rd->framebuffer_get_format(strategy.deferred_framebuffer);
+				rd->framebuffer_get_format(resources.deferred_framebuffer);
 		const uint64_t deferred_input_mask =
 				(1ULL << RSE::ARRAY_VERTEX) |
 				(1ULL << RSE::ARRAY_NORMAL) |
 				(1ULL << RSE::ARRAY_TANGENT) |
 				(1ULL << RSE::ARRAY_TEX_UV);
 		HashMap<PipelineBucketKey, RID, PipelineBucketKey> deferred_pipelines;
-		for (DrawItem &item : strategy.draw_items) {
+		for (DrawItem &item : resources.draw_items) {
 			if (!item.deferred_eligible || item.deferred_uniform_set.is_null()) {
 				continue;
 			}
 			PipelineBucketKey key = item.pipeline_key;
 			key.transparent = false;
-			key.shader_mode = ClusteredShadingStrategy::SHADER_MODE_FALLBACK;
+			key.shader_mode = ClusteredSurfaceResources::SHADER_MODE_FALLBACK;
 			HashMap<PipelineBucketKey, RID, PipelineBucketKey>::Iterator cached =
 					deferred_pipelines.find(key);
 			if (cached != deferred_pipelines.end()) {
 				item.deferred_pipeline = cached->value;
 			} else {
-				const CustomPipelineCache::Identity identity = strategy._build_pipeline_identity(
-						strategy.deferred_surface_shader,
-						strategy.deferred_surface_shader_semantic_hash,
+				const CustomPipelineCache::Identity identity = resources._build_pipeline_identity(
+						resources.deferred_surface_shader,
+						resources.deferred_surface_shader_semantic_hash,
 						item.pipeline_key.vertex_format,
 						deferred_framebuffer_format,
 						RD::TEXTURE_SAMPLES_1,
@@ -1175,7 +1177,7 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 						RenderSceneBuffersRD::get_depth_format(false, false, false),
 						false,
 						5);
-				item.deferred_pipeline = strategy.pipeline_cache->get_pipeline(
+				item.deferred_pipeline = resources.pipeline_cache->get_pipeline(
 						identity, RSE::PIPELINE_SOURCE_DRAW);
 				deferred_pipelines.insert(key, item.deferred_pipeline);
 			}
@@ -1192,77 +1194,77 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 	// deferred targets": the scene records are drawn and composited inside the
 	// same branch. Turning it off here emptied every frame whose opaque geometry
 	// was all registered with the scene.
-	strategy.frame_passes.deferred_draws = deferred_item_count;
-	if (!strategy.opaque_gbuffer.has_work(deferred_item_count)) {
-		strategy.deferred_active = false;
+	passes.deferred_draws = deferred_item_count;
+	if (!OpaqueGBufferFeature::has_work(deferred_item_count, !resources.scene_store->registrations.scene_entries.is_empty())) {
+		resources.deferred_active = false;
 	}
-	if (deferred_pipeline_failures > 0 && !strategy.deferred_fallback_diagnostic_printed) {
-		strategy.deferred_fallback_diagnostic_printed = true;
+	if (deferred_pipeline_failures > 0 && !resources.deferred_fallback_diagnostic_printed) {
+		resources.deferred_fallback_diagnostic_printed = true;
 		WARN_PRINT(vformat(
 				"[CustomRenderer] deferred pipeline fallback surfaces=%d",
 				int(deferred_pipeline_failures)));
 	}
 	if (batch_uniform_set.is_null()) {
-		for (DrawItem &item : strategy.draw_items) {
-			if (item.pipeline_key.shader_mode != ClusteredShadingStrategy::SHADER_MODE_BATCHED) {
+		for (DrawItem &item : resources.draw_items) {
+			if (item.pipeline_key.shader_mode != ClusteredSurfaceResources::SHADER_MODE_BATCHED) {
 				continue;
 			}
-			set_item_mode(item, ClusteredShadingStrategy::SHADER_MODE_MATERIAL_PAGE);
+			set_item_mode(item, ClusteredSurfaceResources::SHADER_MODE_MATERIAL_PAGE);
 			item.pipeline = resolve_item_pipeline(item);
 			item.material_uniform_set = page_uniform_set;
 			if (!item.pipeline.is_valid() || item.material_uniform_set.is_null()) {
-				set_item_mode(item, ClusteredShadingStrategy::SHADER_MODE_FALLBACK);
-				item.material_uniform_set = strategy._get_texture_uniform_set(item.texture, frame_slot);
+				set_item_mode(item, ClusteredSurfaceResources::SHADER_MODE_FALLBACK);
+				item.material_uniform_set = resources._get_texture_uniform_set(item.texture, frame_slot);
 				item.pipeline = resolve_item_pipeline(item);
 			}
 		}
 	}
 
 	Vector<DrawItem> resolved_draw_items;
-	resolved_draw_items.reserve(strategy.draw_items.size());
-	for (DrawItem &item : strategy.draw_items) {
+	resolved_draw_items.reserve(resources.draw_items.size());
+	for (DrawItem &item : resources.draw_items) {
 		if (!item.pipeline.is_valid()) {
 			continue;
 		}
-		if (item.pipeline_key.shader_mode == ClusteredShadingStrategy::SHADER_MODE_FALLBACK &&
+		if (item.pipeline_key.shader_mode == ClusteredSurfaceResources::SHADER_MODE_FALLBACK &&
 				item.material_uniform_set.is_null()) {
 			continue;
 		}
 		resolved_draw_items.push_back(item);
 	}
-	strategy.draw_items = resolved_draw_items;
-	RendererStatistics::get_singleton().set_active_pipeline_cache_size(strategy.pipeline_cache->get_size());
+	resources.draw_items = resolved_draw_items;
+	RendererStatistics::get_singleton().set_active_pipeline_cache_size(resources.pipeline_cache->get_size());
 
 	auto fallback_item_to_surface = [&](uint32_t p_item_index) {
-		DrawItem &item = strategy.draw_items.write[p_item_index];
-		if (item.pipeline_key.shader_mode == ClusteredShadingStrategy::SHADER_MODE_MATERIAL_PAGE) {
-			set_item_mode(item, ClusteredShadingStrategy::SHADER_MODE_FALLBACK);
+		DrawItem &item = resources.draw_items.write[p_item_index];
+		if (item.pipeline_key.shader_mode == ClusteredSurfaceResources::SHADER_MODE_MATERIAL_PAGE) {
+			set_item_mode(item, ClusteredSurfaceResources::SHADER_MODE_FALLBACK);
 			item.material_uniform_set =
-					strategy._get_texture_uniform_set(item.texture, frame_slot);
+					resources._get_texture_uniform_set(item.texture, frame_slot);
 			item.pipeline = resolve_item_pipeline(item);
 			return;
 		}
-		if (item.pipeline_key.shader_mode != ClusteredShadingStrategy::SHADER_MODE_BATCHED &&
-				item.pipeline_key.shader_mode != ClusteredShadingStrategy::SHADER_MODE_FORWARD_LIT) {
+		if (item.pipeline_key.shader_mode != ClusteredSurfaceResources::SHADER_MODE_BATCHED &&
+				item.pipeline_key.shader_mode != ClusteredSurfaceResources::SHADER_MODE_FORWARD_LIT) {
 			return;
 		}
-		set_item_mode(item, ClusteredShadingStrategy::SHADER_MODE_MATERIAL_PAGE);
+		set_item_mode(item, ClusteredSurfaceResources::SHADER_MODE_MATERIAL_PAGE);
 		item.material_uniform_set = page_uniform_set;
 		item.pipeline = resolve_item_pipeline(item);
 		if (!item.pipeline.is_valid() || item.material_uniform_set.is_null()) {
-			set_item_mode(item, ClusteredShadingStrategy::SHADER_MODE_FALLBACK);
-			item.material_uniform_set = strategy._get_texture_uniform_set(item.texture, frame_slot);
+			set_item_mode(item, ClusteredSurfaceResources::SHADER_MODE_FALLBACK);
+			item.material_uniform_set = resources._get_texture_uniform_set(item.texture, frame_slot);
 			item.pipeline = resolve_item_pipeline(item);
 		}
 	};
 
-	uint32_t remaining_indirect_commands = strategy.gpu_storage->get_command_capacity();
+	uint32_t remaining_indirect_commands = resources.gpu_storage->get_command_capacity();
 	uint32_t capacity_fallbacks = 0;
-	for (uint32_t item_index = 0; item_index < uint32_t(strategy.draw_items.size()); item_index++) {
-		DrawItem &item = strategy.draw_items.write[item_index];
-		if (item.pipeline_key.shader_mode != ClusteredShadingStrategy::SHADER_MODE_BATCHED &&
-				item.pipeline_key.shader_mode != ClusteredShadingStrategy::SHADER_MODE_MATERIAL_PAGE &&
-				item.pipeline_key.shader_mode != ClusteredShadingStrategy::SHADER_MODE_FORWARD_LIT) {
+	for (uint32_t item_index = 0; item_index < uint32_t(resources.draw_items.size()); item_index++) {
+		DrawItem &item = resources.draw_items.write[item_index];
+		if (item.pipeline_key.shader_mode != ClusteredSurfaceResources::SHADER_MODE_BATCHED &&
+				item.pipeline_key.shader_mode != ClusteredSurfaceResources::SHADER_MODE_MATERIAL_PAGE &&
+				item.pipeline_key.shader_mode != ClusteredSurfaceResources::SHADER_MODE_FORWARD_LIT) {
 			continue;
 		}
 		if (remaining_indirect_commands > 0) {
@@ -1272,8 +1274,8 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 		fallback_item_to_surface(item_index);
 		capacity_fallbacks++;
 	}
-	if (capacity_fallbacks > 0 && !strategy.batch_capacity_diagnostic_printed) {
-		strategy.batch_capacity_diagnostic_printed = true;
+	if (capacity_fallbacks > 0 && !resources.batch_capacity_diagnostic_printed) {
+		resources.batch_capacity_diagnostic_printed = true;
 		WARN_PRINT(vformat(
 				"[CustomRenderer] indirect command capacity exceeded; using per-surface fallback for %d surfaces",
 				int(capacity_fallbacks)));
@@ -1282,15 +1284,15 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 	uint32_t next_group_index = 0;
 	HashMap<BatchGroupKey, uint32_t, BatchGroupKey> batch_group_indices;
 	uint32_t batch_eligible_surfaces = 0;
-	for (uint32_t item_index = 0; item_index < uint32_t(strategy.draw_items.size()); item_index++) {
-		const DrawItem &item = strategy.draw_items[item_index];
-		if (item.pipeline_key.shader_mode != ClusteredShadingStrategy::SHADER_MODE_BATCHED &&
-				item.pipeline_key.shader_mode != ClusteredShadingStrategy::SHADER_MODE_MATERIAL_PAGE &&
-				item.pipeline_key.shader_mode != ClusteredShadingStrategy::SHADER_MODE_FORWARD_LIT) {
+	for (uint32_t item_index = 0; item_index < uint32_t(resources.draw_items.size()); item_index++) {
+		const DrawItem &item = resources.draw_items[item_index];
+		if (item.pipeline_key.shader_mode != ClusteredSurfaceResources::SHADER_MODE_BATCHED &&
+				item.pipeline_key.shader_mode != ClusteredSurfaceResources::SHADER_MODE_MATERIAL_PAGE &&
+				item.pipeline_key.shader_mode != ClusteredSurfaceResources::SHADER_MODE_FORWARD_LIT) {
 			continue;
 		}
 		const bool forward_pbr_group =
-				item.pipeline_key.shader_mode == ClusteredShadingStrategy::SHADER_MODE_FORWARD_LIT;
+				item.pipeline_key.shader_mode == ClusteredSurfaceResources::SHADER_MODE_FORWARD_LIT;
 		if (!forward_pbr_group) {
 			batch_eligible_surfaces++;
 		}
@@ -1312,11 +1314,11 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 			group_index = existing->value;
 			reuse_group = true;
 		} else if (!forward_pbr_group &&
-				item.pipeline_key.shader_mode == ClusteredShadingStrategy::SHADER_MODE_MATERIAL_PAGE &&
+				item.pipeline_key.shader_mode == ClusteredSurfaceResources::SHADER_MODE_MATERIAL_PAGE &&
 				item.pooled_geometry &&
 				next_group_index > 0) {
 			const BatchGroup &last_group =
-					strategy.batch_groups[next_group_index - 1];
+					resources.batch_groups[next_group_index - 1];
 			if (last_group.pipeline_key == key.pipeline_key &&
 					last_group.geometry_page == key.geometry_page &&
 					last_group.pass_index == key.pass_index &&
@@ -1332,23 +1334,23 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 		}
 		if (!reuse_group) {
 			group_index = next_group_index;
-			if (group_index >= uint32_t(strategy.batch_groups.size())) {
-				strategy.batch_groups.push_back(BatchGroup());
+			if (group_index >= uint32_t(resources.batch_groups.size())) {
+				resources.batch_groups.push_back(BatchGroup());
 			}
-			BatchGroup &group = strategy.batch_groups.write[group_index];
+			BatchGroup &group = resources.batch_groups.write[group_index];
 			group.item_indices.resize(0);
 			group.pipeline_key = item.pipeline_key;
 			group.pipeline = item.pipeline;
 			group.uniform_set = forward_pbr_group
 					? item.material_uniform_set
-					: item.pipeline_key.shader_mode == ClusteredShadingStrategy::SHADER_MODE_MATERIAL_PAGE
+					: item.pipeline_key.shader_mode == ClusteredSurfaceResources::SHADER_MODE_MATERIAL_PAGE
 					? page_uniform_set
 					: batch_uniform_set;
 			group.vertex_array = item.pooled_geometry
-					? strategy.geometry_pool->get_page_vertex_array(item.geometry_page)
+					? resources.geometry_pool->get_page_vertex_array(item.geometry_page)
 					: item.vertex_array;
 			group.index_array = item.pooled_geometry
-					? strategy.geometry_pool->get_page_index_array(item.geometry_page)
+					? resources.geometry_pool->get_page_index_array(item.geometry_page)
 					: item.index_array;
 			group.geometry_page = item.geometry_page;
 			group.pass_index = item.pass_index;
@@ -1361,17 +1363,17 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 				batch_group_indices.insert(key, group_index);
 			}
 		}
-		strategy.batch_groups.write[group_index].item_indices.push_back(
+		resources.batch_groups.write[group_index].item_indices.push_back(
 				item_index);
 	}
-	strategy.batch_groups.resize(next_group_index);
+	resources.batch_groups.resize(next_group_index);
 
-	for (const BatchGroup &group : strategy.batch_groups) {
+	for (const BatchGroup &group : resources.batch_groups) {
 		if (group.item_indices.size() <= 1) {
 			continue;
 		}
 		for (uint32_t member_index : group.item_indices) {
-			const DrawItem &member = strategy.draw_items[member_index];
+			const DrawItem &member = resources.draw_items[member_index];
 			if (!member.pooled_geometry) {
 				ERR_PRINT(vformat(
 						"[CustomRenderer] group of %d items holds an unpooled surface, "
@@ -1383,20 +1385,20 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 	}
 
 	uint32_t batch_command_count = 0;
-	for (BatchGroup &group : strategy.batch_groups) {
-		group.command_offset = strategy.gpu_storage->get_command_count();
+	for (BatchGroup &group : resources.batch_groups) {
+		group.command_offset = resources.gpu_storage->get_command_count();
 		for (uint32_t position = 0;
 				position < uint32_t(group.item_indices.size());
 				position++) {
 			const uint32_t item_index = group.item_indices[position];
-			const DrawItem &item = strategy.draw_items[item_index];
+			const DrawItem &item = resources.draw_items[item_index];
 			GPUBatching::IndirectIndexedCommand command;
 			command.index_count = item.geometry_range.index_count;
 			command.instance_count = 1;
 			command.first_index = item.geometry_range.first_index;
 			command.vertex_offset = 0;
 			command.first_instance = item.instance_index;
-			const uint32_t command_index = strategy.gpu_storage->write_indirect_command(command);
+			const uint32_t command_index = resources.gpu_storage->write_indirect_command(command);
 			if (command_index == BatchingGPUStorage::INVALID_RECORD_INDEX) {
 				batch_eligible_surfaces -=
 						group.item_indices.size() - position;
@@ -1412,7 +1414,7 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 			group.command_count++;
 			batch_command_count++;
 		}
-		if (!strategy.gpu_storage->validate_command_range(
+		if (!resources.gpu_storage->validate_command_range(
 					group.command_offset * sizeof(GPUBatching::IndirectIndexedCommand),
 					group.command_count,
 					0)) {
@@ -1427,15 +1429,15 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 
 	const bool native_multi_draw = rd->has_feature(RD::SUPPORTS_MULTI_DRAW_INDIRECT) &&
 			rd->has_feature(RD::SUPPORTS_DRAW_INDIRECT_FIRST_INSTANCE) &&
-			!strategy.force_single_indirect;
-	const uint32_t indirect_submissions = native_multi_draw ? strategy.batch_groups.size() : batch_command_count;
+			!resources.force_single_indirect;
+	const uint32_t indirect_submissions = native_multi_draw ? resources.batch_groups.size() : batch_command_count;
 	uint32_t deferred_surface_count = 0;
 	uint32_t forward_pbr_surface_count = 0;
 	uint32_t deferred_fallback_surface_count = 0;
-	for (const DrawItem &item : strategy.draw_items) {
+	for (const DrawItem &item : resources.draw_items) {
 		if (item.deferred_eligible) {
 			deferred_surface_count++;
-		} else if (item.pipeline_key.shader_mode == ClusteredShadingStrategy::SHADER_MODE_FORWARD_LIT) {
+		} else if (item.pipeline_key.shader_mode == ClusteredSurfaceResources::SHADER_MODE_FORWARD_LIT) {
 			forward_pbr_surface_count++;
 		} else if (item.transparent) {
 			deferred_fallback_surface_count++;
@@ -1445,33 +1447,33 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 			deferred_surface_count,
 			forward_pbr_surface_count,
 			deferred_fallback_surface_count,
-			strategy.deferred_shadowed_light_count,
-			strategy.clustered_light_builder
-					? strategy.clustered_light_builder->get_cell_count()
+			resources.deferred_shadowed_light_count,
+			resources.clustered_light_builder
+					? resources.clustered_light_builder->get_cell_count()
 					: 0,
-			strategy.cluster_global_light_count,
-			strategy.cluster_overflow,
-			strategy.cluster_reference_count,
-			strategy.cluster_maximum_cell,
-			strategy.clustered_light_builder
-					? strategy.clustered_light_builder->get_resource_bytes()
+			resources.cluster_global_light_count,
+			resources.cluster_overflow,
+			resources.cluster_reference_count,
+			resources.cluster_maximum_cell,
+			resources.clustered_light_builder
+					? resources.clustered_light_builder->get_resource_bytes()
 					: 0);
 	RendererStatistics::get_singleton().set_batch_snapshot(
-			strategy.batch_groups.size(),
+			resources.batch_groups.size(),
 			batch_eligible_surfaces,
 			batch_command_count,
 			indirect_submissions,
 			native_multi_draw ? 0 : batch_command_count,
-			strategy.gpu_storage->get_invalid_command_ranges());
+			resources.gpu_storage->get_invalid_command_ranges());
 
 	CUSTOM_RENDERER_PROFILE_STAGE("Upload Batching Data");
-	strategy.gpu_storage->frame_end();
-	strategy._publish_batching_statistics();
+	resources.gpu_storage->frame_end();
+	resources._publish_batching_statistics();
 	if (OS::get_singleton()->get_environment("CUSTOM_RENDERER_BATCHING_COMMAND_DUMP") == "1" &&
-			strategy.gpu_storage->get_command_count() > 0) {
-		const uint32_t dump_count = MIN(strategy.gpu_storage->get_command_count(), 8u);
+			resources.gpu_storage->get_command_count() > 0) {
+		const uint32_t dump_count = MIN(resources.gpu_storage->get_command_count(), 8u);
 		const Vector<uint8_t> command_data = rd->buffer_get_data(
-				strategy.gpu_storage->get_command_buffer(),
+				resources.gpu_storage->get_command_buffer(),
 				0,
 				dump_count * sizeof(GPUBatching::IndirectIndexedCommand));
 		if (uint32_t(command_data.size()) >= dump_count * sizeof(GPUBatching::IndirectIndexedCommand)) {
@@ -1489,10 +1491,10 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 			}
 		}
 	}
-	const BatchingGPUStorage::Snapshot batching_snapshot = strategy.gpu_storage->get_snapshot();
-	if (!strategy.invalid_indices_diagnostic_printed &&
+	const BatchingGPUStorage::Snapshot batching_snapshot = resources.gpu_storage->get_snapshot();
+	if (!resources.invalid_indices_diagnostic_printed &&
 			(batching_snapshot.invalid_instance_indices > 0 || batching_snapshot.invalid_material_indices > 0)) {
-		strategy.invalid_indices_diagnostic_printed = true;
+		resources.invalid_indices_diagnostic_printed = true;
 		ERR_PRINT(vformat(
 				"[CustomRenderer] rejected invalid batching indices instances=%d materials=%d",
 				int(batching_snapshot.invalid_instance_indices),
@@ -1500,36 +1502,36 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 	}
 
 	const bool statistics_changed =
-			strategy.last_surface_count != strategy.draw_items.size() ||
-			strategy.last_transparent_count != transparent_count ||
-			strategy.last_skinned_count != skinned_count ||
-			strategy.last_deferred_count != deferred_item_count;
+			resources.last_surface_count != resources.draw_items.size() ||
+			resources.last_transparent_count != transparent_count ||
+			resources.last_skinned_count != skinned_count ||
+			resources.last_deferred_count != deferred_item_count;
 	const bool statistics_logging_enabled =
 			OS::get_singleton()->get_environment(
 					"CUSTOM_RENDERER_FRAME_STATISTICS") == "1";
 	const uint64_t statistics_now = OS::get_singleton()->get_ticks_msec();
 	const bool initial_statistics =
-			!strategy.statistics_log_initialized && !strategy.draw_items.is_empty();
+			!resources.statistics_log_initialized && !resources.draw_items.is_empty();
 	const bool periodic_statistics =
 			statistics_logging_enabled && statistics_changed &&
-			statistics_now - strategy.statistics_log_last_msec >= 1000;
+			statistics_now - resources.statistics_log_last_msec >= 1000;
 	if (initial_statistics || periodic_statistics) {
-		const uint32_t first_object_id = strategy.draw_items.is_empty() ? 0 : strategy.draw_items[0].object_id;
-		const uint32_t first_material_id = strategy.draw_items.is_empty() ? 0 : strategy.draw_items[0].material_id;
+		const uint32_t first_object_id = resources.draw_items.is_empty() ? 0 : resources.draw_items[0].object_id;
+		const uint32_t first_material_id = resources.draw_items.is_empty() ? 0 : resources.draw_items[0].material_id;
 		const String first_object_id_text = "0x" + String::num_uint64(first_object_id, 16, false);
 		const String first_material_id_text = "0x" + String::num_uint64(first_material_id, 16, false);
-		const BatchingGeometryPool::Stats geometry_stats = strategy.geometry_pool->get_stats();
+		const BatchingGeometryPool::Stats geometry_stats = resources.geometry_pool->get_stats();
 		print_line(vformat(
 				"[CustomRenderer] backend=%s strategy=%s surfaces=%d transparent=%d skinned=%d pipelines=%d "
 				"batching_instances=%d batching_materials=%d stable_instance_keys=%d stable_material_keys=%d "
 				"invalid_indices=%d geometry_pool=%d geometry_fallbacks=%d geometry_pages=%d geometry_ranges=%d "
 				"deferred=%d deferred_lights=%d first_object_id=%s first_material_id=%s",
 				rd->get_device_api_name(),
-				strategy.get_name(),
-				strategy.draw_items.size(),
+				String("clustered"),
+				resources.draw_items.size(),
 				transparent_count,
 				skinned_count,
-				strategy.pipeline_cache->get_size(),
+				resources.pipeline_cache->get_size(),
 				int(batching_snapshot.instance_record_count),
 				int(batching_snapshot.material_record_count),
 				int(batching_snapshot.stable_instance_keys),
@@ -1540,7 +1542,7 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 				int(geometry_stats.page_count),
 				int(geometry_stats.active_ranges),
 				int(deferred_item_count),
-				int(strategy.deferred_light_count),
+				int(resources.deferred_light_count),
 				first_object_id_text,
 				first_material_id_text));
 		print_line(vformat(
@@ -1550,29 +1552,29 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 				int(deferred_surface_count),
 				int(forward_pbr_surface_count),
 				int(deferred_fallback_surface_count),
-				int(strategy.deferred_light_count),
-				int(strategy.deferred_shadowed_light_count),
-				int(strategy.clustered_light_builder
-								? strategy.clustered_light_builder->get_cell_count()
+				int(resources.deferred_light_count),
+				int(resources.deferred_shadowed_light_count),
+				int(resources.clustered_light_builder
+								? resources.clustered_light_builder->get_cell_count()
 								: 0),
-				int(strategy.cluster_global_light_count),
-				int(strategy.cluster_overflow),
-				int(strategy.cluster_reference_count),
-				int(strategy.cluster_maximum_cell),
-				int64_t(strategy.clustered_light_builder
-								? strategy.clustered_light_builder->get_resource_bytes()
+				int(resources.cluster_global_light_count),
+				int(resources.cluster_overflow),
+				int(resources.cluster_reference_count),
+				int(resources.cluster_maximum_cell),
+				int64_t(resources.clustered_light_builder
+								? resources.clustered_light_builder->get_resource_bytes()
 								: 0)));
-		strategy.last_surface_count = strategy.draw_items.size();
-		strategy.last_deferred_count = deferred_item_count;
-		strategy.last_transparent_count = transparent_count;
-		strategy.last_skinned_count = skinned_count;
-		strategy.statistics_log_initialized = true;
-		strategy.statistics_log_last_msec = statistics_now;
+		resources.last_surface_count = resources.draw_items.size();
+		resources.last_deferred_count = deferred_item_count;
+		resources.last_transparent_count = transparent_count;
+		resources.last_skinned_count = skinned_count;
+		resources.statistics_log_initialized = true;
+		resources.statistics_log_last_msec = statistics_now;
 	}
-	if (strategy.forward_material_compatibility_pass) {
-		if (!strategy.forward_material_compatibility_pass->prepare(
-					p_render_data, p_framebuffer, strategy.forward_material_items) &&
-				!strategy.forward_material_items.is_empty()) {
+	if (resources.forward_material_compatibility_pass) {
+		if (!resources.forward_material_compatibility_pass->prepare(
+					p_render_data, p_framebuffer, resources.forward_material_items) &&
+				!resources.forward_material_items.is_empty()) {
 			WARN_PRINT(
 					"[CustomRendererForwardMaterial] compatibility preparation failed");
 		}
@@ -1581,15 +1583,15 @@ void SurfaceRoutingFeature::collect(RenderDataRD *p_render_data, RID p_framebuff
 }
 
 void SurfaceRoutingFeature::add_passes(FrameGraph &p_graph, SceneContext &p_scene) {
-	// The CPU collection is complete before the graph opens. Import its storage
+	// CPU collection finishes before pass declaration. Import its storage
 	// for this call so recording passes declare the lists they read.
-	lists.draws = p_graph.external_list(SNAME("Routed Draw Items"),
-			{ "DrawItem", sizeof(ClusteredShadingStrategy::DrawItem), uint32_t(strategy.draw_items.size()) },
-			strategy.draw_items.ptr());
-	lists.batches = p_graph.external_list(SNAME("Routed Batch Groups"),
-			{ "BatchGroup", sizeof(ClusteredShadingStrategy::BatchGroup), uint32_t(strategy.batch_groups.size()) },
-			strategy.batch_groups.ptr());
-	lists.scene_instances = p_graph.external_list(SNAME("Routed Scene Instances"),
-			{ "VisibleInstance", sizeof(GPUScene::VisibleInstance), uint32_t(strategy.scene_entries.size()) },
-			strategy.scene_entries.ptr());
+	passes.routed.draws = p_graph.external_list(SNAME("Routed Draw Items"),
+			{ "DrawItem", sizeof(ClusteredSurfaceResources::DrawItem), uint32_t(resources.draw_items.size()) },
+			resources.draw_items.ptr());
+	passes.routed.batches = p_graph.external_list(SNAME("Routed Batch Groups"),
+			{ "BatchGroup", sizeof(ClusteredSurfaceResources::BatchGroup), uint32_t(resources.batch_groups.size()) },
+			resources.batch_groups.ptr());
+	passes.routed.scene_instances = p_graph.external_list(SNAME("Routed Scene Instances"),
+			{ "VisibleInstance", sizeof(GPUScene::VisibleInstance), uint32_t(resources.scene_store->registrations.scene_entries.size()) },
+			resources.scene_store->registrations.scene_entries.ptr());
 }

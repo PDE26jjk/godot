@@ -63,13 +63,13 @@
 class SceneCountReceiver : public RefCounted {
 	GDCLASS(SceneCountReceiver, RefCounted)
 
-	ClusteredShadingStrategy *owner = nullptr;
+	ClusteredSurfaceResources *owner = nullptr;
 
 protected:
 	static void _bind_methods() {}
 
 public:
-	void set_owner(ClusteredShadingStrategy *p_owner) {
+	void set_owner(ClusteredSurfaceResources *p_owner) {
 		owner = p_owner;
 	}
 
@@ -83,13 +83,13 @@ public:
 class ClusterStatisticsReceiver : public RefCounted {
 	GDCLASS(ClusterStatisticsReceiver, RefCounted)
 
-	ClusteredShadingStrategy *owner = nullptr;
+	ClusteredSurfaceResources *owner = nullptr;
 
 protected:
 	static void _bind_methods() {}
 
 public:
-	void set_owner(ClusteredShadingStrategy *p_owner) {
+	void set_owner(ClusteredSurfaceResources *p_owner) {
 		owner = p_owner;
 	}
 
@@ -100,18 +100,7 @@ public:
 	}
 };
 
-ClusteredShadingStrategy::ClusteredShadingStrategy() {
-	String feature_error;
-	ERR_FAIL_COND_MSG(!render_features.add(surface_routing, feature_error), feature_error);
-	ERR_FAIL_COND_MSG(!render_features.add(shadow_maps, feature_error), feature_error);
-	ERR_FAIL_COND_MSG(!render_features.add(light_clusters, feature_error), feature_error);
-	ERR_FAIL_COND_MSG(!render_features.add(gpu_commands, feature_error), feature_error);
-	ERR_FAIL_COND_MSG(!render_features.add(opaque_gbuffer, feature_error), feature_error);
-	ERR_FAIL_COND_MSG(!render_features.add(deferred_lighting, feature_error), feature_error);
-	ERR_FAIL_COND_MSG(!render_features.add(forward_surfaces, feature_error), feature_error);
-	ERR_FAIL_COND_MSG(!render_features.add(fallback_surfaces, feature_error), feature_error);
-	ERR_FAIL_COND_MSG(!render_features.add(compatibility, feature_error), feature_error);
-	ERR_FAIL_COND_MSG(!render_features.add(present, feature_error), feature_error);
+ClusteredSurfaceResources::ClusteredSurfaceResources() {
 	batching_enabled = OS::get_singleton()->get_environment("CUSTOM_RENDERER_BATCHING") != "0";
 	deferred_enabled = OS::get_singleton()->get_environment("CUSTOM_RENDERER_DEFERRED") != "0";
 	force_single_indirect = OS::get_singleton()->get_environment("CUSTOM_RENDERER_FORCE_SINGLE_INDIRECT") == "1";
@@ -129,16 +118,10 @@ ClusteredShadingStrategy::ClusteredShadingStrategy() {
 	force_batch_pipeline_failure = OS::get_singleton()->get_environment("CUSTOM_RENDERER_FORCE_BATCH_PIPELINE_FAILURE") == "1";
 }
 
-ClusteredShadingStrategy::~ClusteredShadingStrategy() {
-	release();
-}
-
-void ClusteredShadingStrategy::_initialize() {
+void ClusteredSurfaceResources::_initialize() {
 	if (initialized) {
 		return;
 	}
-	String feature_error;
-	ERR_FAIL_COND_MSG(!render_features.initialize(feature_error), feature_error);
 	if (!cluster_statistics_receiver.is_valid()) {
 		cluster_statistics_receiver.instantiate();
 		cluster_statistics_receiver->set_owner(this);
@@ -496,7 +479,7 @@ void ClusteredShadingStrategy::_initialize() {
 	}
 }
 
-void ClusteredShadingStrategy::_collect_deferred_shadow_views(
+void ClusteredLightingState::_collect_deferred_shadow_views(
 		RenderDataRD *p_render_data) {
 	RenderingDevice *rd = RD::get_singleton();
 	ERR_FAIL_NULL(rd);
@@ -835,7 +818,7 @@ void ClusteredShadingStrategy::_collect_deferred_shadow_views(
 	}
 }
 
-bool ClusteredShadingStrategy::_begin_scene(RenderDataRD *p_render_data) {
+bool ClusteredSurfaceResources::_begin_scene(RenderDataRD *p_render_data) {
 	CUSTOM_RENDERER_PROFILE_STAGE("Initialize Shading Strategy");
 	RendererStatistics::get_singleton().begin_frame();
 	material_resolution_check_serial++;
@@ -882,7 +865,7 @@ bool ClusteredShadingStrategy::_begin_scene(RenderDataRD *p_render_data) {
 	return true;
 }
 
-void ClusteredShadingStrategy::_read_scene_command_counts(Span<GPUScene::VisibleInstance> p_instances) {
+void ClusteredSurfaceResources::_read_scene_command_counts(Span<GPUScene::VisibleInstance> p_instances) {
 	RenderingDevice *rd = RD::get_singleton();
 	const uint32_t scene_groups = scene_culling->get_group_count();
 	// Snapshot what the CPU expects for the frame whose counts
@@ -909,7 +892,7 @@ void ClusteredShadingStrategy::_read_scene_command_counts(Span<GPUScene::Visible
 				// A record whose material index is no longer owned by
 				// the material set would sample the material of
 				// another surface.
-				if (!scene_material_keys_by_index.has(record->material_index)) {
+				if (!scene_store->registrations.scene_material_keys_by_index.has(record->material_index)) {
 					stale_materials++;
 				}
 			}
@@ -940,7 +923,7 @@ void ClusteredShadingStrategy::_read_scene_command_counts(Span<GPUScene::Visible
 	}
 }
 
-void ClusteredShadingStrategy::release() {
+void ClusteredSurfaceResources::release() {
 	if (cluster_statistics_receiver.is_valid()) {
 		cluster_statistics_receiver->set_owner(nullptr);
 	}
@@ -1069,8 +1052,6 @@ void ClusteredShadingStrategy::release() {
 		scene_store = nullptr;
 	}
 	GPUScene::active_store = nullptr;
-	scene_materials.clear();
-	scene_material_keys_by_index.clear();
 	if (scene_count_receiver.is_valid()) {
 		scene_count_receiver->set_owner(nullptr);
 	}
@@ -1078,12 +1059,6 @@ void ClusteredShadingStrategy::release() {
 	scene_count_receiver.unref();
 	scene_drawn_records = 0;
 	scene_cpu_frames = 0;
-	scene_live_instances = 0;
-	scene_entries.clear();
-	scene_mesh_release_serial.clear();
-	scene_release_serial_seen = 0;
-	scene_release_epoch = 0;
-	scene_released_range_count = 0;
 	if (geometry_pool) {
 		geometry_pool->release();
 		memdelete(geometry_pool);
@@ -1174,7 +1149,7 @@ void ClusteredShadingStrategy::release() {
 	initialized = false;
 }
 
-void ClusteredShadingStrategy::_on_scene_counts_readback(
+void ClusteredSurfaceResources::_on_scene_counts_readback(
 		const PackedByteArray &p_data) {
 	scene_count_read_pending = false;
 	if (p_data.size() < int(sizeof(uint32_t))) {
@@ -1219,7 +1194,7 @@ void ClusteredShadingStrategy::_on_scene_counts_readback(
 	}
 }
 
-void ClusteredShadingStrategy::_on_cluster_statistics_readback(
+void ClusteredSurfaceResources::_on_cluster_statistics_readback(
 		const PackedByteArray &p_data) {
 	cluster_statistics_read_in_flight = false;
 	if (p_data.size() < int(4 * sizeof(uint32_t))) {

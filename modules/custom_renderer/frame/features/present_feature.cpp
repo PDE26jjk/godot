@@ -34,7 +34,7 @@
 #include "frame/clustered_shading_strategy.h"
 
 void PresentFeature::add_passes(FrameGraph &p_graph, SceneContext &p_scene) {
-	add_host_pass(*strategy.frame_passes.frame, strategy.frame_passes.scene_color, true);
+	add_host_pass(*passes.frame, passes.scene_color, true);
 }
 
 void PresentFeature::add_host_pass(CustomShadingStrategy::Frame &p_frame, ResourceHandle p_scene_color,

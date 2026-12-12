@@ -54,7 +54,7 @@
 #include "servers/rendering/rendering_server_globals.h"
 
 
-void ClusteredShadingStrategy::_publish_batching_statistics() const {
+void ClusteredSurfaceResources::_publish_batching_statistics() const {
 	if (!gpu_storage) {
 		return;
 	}
@@ -72,7 +72,7 @@ void ClusteredShadingStrategy::_publish_batching_statistics() const {
 			snapshot.stable_material_keys);
 }
 
-void ClusteredShadingStrategy::_publish_geometry_statistics() const {
+void ClusteredSurfaceResources::_publish_geometry_statistics() const {
 	if (!geometry_pool) {
 		return;
 	}
@@ -95,7 +95,7 @@ void ClusteredShadingStrategy::_publish_geometry_statistics() const {
 			stats.failed_conversions);
 }
 
-void ClusteredShadingStrategy::_publish_material_page_statistics() const {
+void ClusteredSurfaceResources::_publish_material_page_statistics() const {
 	if (!material_page_pool) {
 		return;
 	}
@@ -112,21 +112,21 @@ void ClusteredShadingStrategy::_publish_material_page_statistics() const {
 			stats.upload_usec);
 }
 
-uint32_t ClusteredShadingStrategy::_get_material_id(RID p_material) const {
+uint32_t ClusteredSurfaceResources::_get_material_id(RID p_material) const {
 	if (p_material.is_null()) {
 		return 0;
 	}
 	return hash_murmur3_one_64(p_material.get_id());
 }
 
-uint32_t ClusteredShadingStrategy::_get_object_id(const CustomGeometryInstance *p_instance) const {
+uint32_t ClusteredSurfaceResources::_get_object_id(const CustomGeometryInstance *p_instance) const {
 	if (!p_instance) {
 		return 0;
 	}
 	return hash_murmur3_one_64(uint64_t(reinterpret_cast<uintptr_t>(p_instance)));
 }
 
-uint32_t ClusteredShadingStrategy::get_surface_pass_index(
+uint32_t ClusteredSurfaceResources::get_surface_pass_index(
 		const RenderDataRD *p_render_data,
 		const CustomGeometryInstance *p_instance,
 		uint32_t p_surface_index) const {
@@ -136,7 +136,7 @@ uint32_t ClusteredShadingStrategy::get_surface_pass_index(
 	return (_get_object_id(p_instance) + p_surface_index) & 1;
 }
 
-int32_t ClusteredShadingStrategy::get_surface_order_priority(
+int32_t ClusteredSurfaceResources::get_surface_order_priority(
 		const RenderDataRD *p_render_data,
 		const CustomGeometryInstance *p_instance,
 		uint32_t p_surface_index) const {

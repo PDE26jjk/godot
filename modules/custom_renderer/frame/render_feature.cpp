@@ -132,6 +132,11 @@ void RenderFeatureRegistry::build(SceneContext &p_scene) {
 		}
 	}
 	p_scene.apply_frame_wide_inputs();
+	const uint64_t start_prepare = OS::get_singleton()->get_ticks_usec();
+	for (RenderFeature *feature : ordered) {
+		feature->prepare_resources(p_scene);
+	}
+	graph.account_preparation(OS::get_singleton()->get_ticks_usec() - start_prepare);
 	auto &frame_bindings = p_scene.get_shading_bindings();
 	frame_bindings._begin(bindings, p_scene.get_graph());
 	if (!bindings.entries.is_empty() || p_scene.get_graph().is_validation_enabled()) {

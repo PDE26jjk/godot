@@ -861,6 +861,7 @@ void GPUSceneStore::_free_buffers() {
 }
 
 void GPUSceneStore::release() {
+	registrations = Registrations();
 	_free_buffers();
 	records.clear();
 	record_used.clear();

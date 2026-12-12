@@ -56,55 +56,25 @@ class CustomGeometryInstance;
 class ClusterStatisticsReceiver;
 class SceneCountReceiver;
 
-class ClusteredShadingStrategy : public CustomShadingStrategy {
-	friend class ClusterStatisticsReceiver;
-	friend class SceneCountReceiver;
-	friend class SurfaceRoutingFeature;
-	friend class DeferredLightingFeature;
-	friend class FallbackSurfaceFeature;
-	friend class ForwardSurfaceFeature;
-	friend class GPUSceneCommandFeature;
-	friend class LightClusterFeature;
-	friend class MaterialCompatibilityFeature;
-	friend class OpaqueGBufferFeature;
-	friend class PresentFeature;
-	friend class ShadowMapFeature;
+struct ClusteredFramePasses {
+	CustomShadingStrategy::Frame *frame = nullptr;
+	uint32_t deferred_draws = 0;
+	Vector<ResourceHandle> clusters;
+	Vector<ResourceHandle> gbuffer;
+	ResourceHandle depth;
+	ResourceHandle lit_color;
+	ResourceHandle scene_color;
+	ResourceHandle scene_records;
+	ResourceHandle scene_commands;
+	ResourceHandle scene_counts;
+	ResourceHandle batch_commands;
+	RID scene_surface_set;
+	RID scene_cull_set;
+	bool scene_draw_active = false;
+	SurfaceRoutingFeature::Lists routed;
+};
 
-	static constexpr uint32_t SAMPLER_CLASS_COUNT = 12;
-
-	ForwardSceneMaterialPass *forward_material_compatibility_pass = nullptr;
-	RenderFeatureRegistry render_features;
-	SurfaceRoutingFeature surface_routing{ *this };
-	ShadowMapFeature shadow_maps{ *this };
-	LightClusterFeature light_clusters{ *this };
-	GPUSceneCommandFeature gpu_commands{ *this };
-	OpaqueGBufferFeature opaque_gbuffer{ *this };
-	DeferredLightingFeature deferred_lighting{ *this };
-	ForwardSurfaceFeature forward_surfaces{ *this };
-	FallbackSurfaceFeature fallback_surfaces{ *this };
-	MaterialCompatibilityFeature compatibility{ *this };
-	PresentFeature present{ *this };
-	struct FramePasses {
-		Frame *frame = nullptr;
-		uint32_t deferred_draws = 0;
-		Vector<ResourceHandle> clusters;
-		Vector<ResourceHandle> gbuffer;
-		ResourceHandle depth;
-		ResourceHandle lit_color;
-		ResourceHandle scene_color;
-		ResourceHandle scene_records;
-		ResourceHandle scene_commands;
-		ResourceHandle scene_counts;
-		ResourceHandle batch_commands;
-		RID scene_surface_set;
-		RID scene_cull_set;
-		bool scene_draw_active = false;
-	} frame_passes;
-	void _end_graph_frame(Frame &p_frame);
-	bool _begin_scene(RenderDataRD *p_render_data);
-	void _read_scene_command_counts(Span<GPUScene::VisibleInstance> p_instances);
-	LocalVector<ForwardSceneMaterialPass::DrawItem> forward_material_items;
-
+struct ClusteredDrawState {
 	enum ShaderMode {
 		SHADER_MODE_FALLBACK,
 		SHADER_MODE_MATERIAL_PAGE,
@@ -257,6 +227,62 @@ class ClusteredShadingStrategy : public CustomShadingStrategy {
 		}
 	};
 
+	Vector<DrawItem> draw_items;
+	Vector<BatchGroup> batch_groups;
+	BatchingGPUStorage *gpu_storage = nullptr;
+	bool force_single_indirect = false;
+	bool deferred_active = false;
+};
+
+struct ClusteredLightingState {
+	uint32_t deferred_light_count = 0;
+	uint32_t deferred_unsupported_light_count = 0;
+	uint32_t deferred_shadowed_light_count = 0;
+	uint32_t cluster_global_light_count = 0;
+	uint32_t cluster_overflow = 0;
+	uint32_t cluster_reference_count = 0;
+	uint32_t cluster_maximum_cell = 0;
+	bool cluster_statistics_read_pending = false;
+	bool cluster_statistics_read_in_flight = false;
+	Ref<ClusterStatisticsReceiver> cluster_statistics_receiver;
+	uint32_t light_frame_serial = 1;
+	uint32_t light_records_recycled = 0;
+	uint32_t light_records_updated = 0;
+	uint32_t deferred_shadow_record_count = 0;
+	HashMap<RID, uint32_t> light_record_slots;
+	Vector<ClusteredDeferred::LightRecord> light_record_cache;
+	Vector<uint32_t> light_record_last_used;
+	Vector<uint8_t> light_record_present;
+	Vector<uint8_t> light_record_valid;
+	Vector<uint32_t> free_light_record_slots;
+	Vector<uint32_t> deferred_visible_light_indices;
+	ClusteredLightBuilder *clustered_light_builder = nullptr;
+	RID camera_uniform_buffer;
+	RID deferred_light_buffer;
+	RID deferred_visible_light_buffer;
+	RID deferred_shadow_view_buffer;
+	RID deferred_lighting_shader;
+	uint64_t deferred_lighting_framebuffer_format = UINT64_MAX;
+	RID deferred_lighting_pipeline;
+	RID deferred_lighting_uniform_set;
+	RID deferred_framebuffer;
+	bool deferred_missing_shadow_diagnostic_printed = false;
+	bool deferred_shadow_mapping_diagnostic_printed = false;
+	void _collect_deferred_shadow_views(RenderDataRD *p_render_data);
+};
+
+// Owns the material, surface and scene pipelines, independently of the adapter.
+struct ClusteredSurfaceResources : ClusteredDrawState, ClusteredLightingState {
+	using SceneMaterialEntry = GPUSceneStore::Registrations::SceneMaterialEntry;
+	ClusteredSurfaceResources();
+	void release();
+	static constexpr uint32_t SAMPLER_CLASS_COUNT = 12;
+
+	ForwardSceneMaterialPass *forward_material_compatibility_pass = nullptr;
+	bool _begin_scene(RenderDataRD *p_render_data);
+	void _read_scene_command_counts(Span<GPUScene::VisibleInstance> p_instances);
+	LocalVector<ForwardSceneMaterialPass::DrawItem> forward_material_items;
+
 	struct TextureUniformSetKey {
 		RID texture;
 		uint32_t frame_slot = 0;
@@ -295,15 +321,10 @@ class ClusteredShadingStrategy : public CustomShadingStrategy {
 	RID scene_uniform_sets[GPUBatching::Budgets::FRAMES_IN_FLIGHT];
 	uint32_t scene_uniform_set_page_counts[GPUBatching::Budgets::FRAMES_IN_FLIGHT] = {};
 	RID scene_uniform_set_record_buffers[GPUBatching::Budgets::FRAMES_IN_FLIGHT];
-	RID deferred_lighting_shader;
 	RID deferred_dfg_shader;
 	RID deferred_dfg_pipeline;
 	RID deferred_dfg_texture;
 	RID deferred_dfg_uniform_set;
-	RID camera_uniform_buffer;
-	RID deferred_light_buffer;
-	RID deferred_visible_light_buffer;
-	RID deferred_shadow_view_buffer;
 	RID samplers[SAMPLER_CLASS_COUNT];
 	RID white_texture;
 	RID deferred_dfg_sampler;
@@ -335,39 +356,14 @@ class ClusteredShadingStrategy : public CustomShadingStrategy {
 	RID deferred_material_texture;
 	RID deferred_emission_texture;
 	RID deferred_depth_texture;
-	RID deferred_framebuffer;
-	RID deferred_lighting_uniform_set;
-	RID deferred_lighting_pipeline;
 	RID deferred_directional_shadow_texture;
 	RID deferred_positional_shadow_texture;
 	uint32_t deferred_lighting_uniform_generation = UINT32_MAX;
 	CustomPipelineCache *pipeline_cache = nullptr;
-	BatchingGPUStorage *gpu_storage = nullptr;
 	BatchingGeometryPool *geometry_pool = nullptr;
 	BatchingMaterialPagePool *material_page_pool = nullptr;
 	GPUSceneStore *scene_store = nullptr;
 	GPUSceneCulling *scene_culling = nullptr;
-	// One entry per material key a registration uses. The entry keeps the frame
-	// record so that it can be written again on later frames, including for
-	// instances that are not visible.
-	struct SceneMaterialEntry {
-		uint32_t material_index = BatchingGPUStorage::INVALID_RECORD_INDEX;
-		GPUBatching::MaterialRecord record;
-		uint32_t reference_count = 0;
-		uint32_t last_refreshed_frame = 0;
-	};
-	HashMap<BatchingGPUStorage::MaterialKey, SceneMaterialEntry, BatchingGPUStorage::MaterialKey> scene_materials;
-	// Reverse of the material index of an entry, used to release a reference from
-	// the records of an instance that is being dropped.
-	HashMap<uint32_t, BatchingGPUStorage::MaterialKey> scene_material_keys_by_index;
-	// Serial of the last geometry-pool release seen for a mesh. A registration
-	// keeps the value it was created with and is dropped when the mesh moved on.
-	HashMap<uint64_t, uint64_t> scene_mesh_release_serial;
-	Vector<GPUScene::VisibleInstance> scene_entries;
-	uint64_t scene_release_serial_seen = 0;
-	uint64_t scene_release_epoch = 0;
-	uint32_t scene_released_range_count = 0;
-	uint32_t scene_material_frame = 0;
 	Ref<SceneCountReceiver> scene_count_receiver;
 	bool scene_count_read_pending = false;
 	uint32_t scene_count_request_frame = 0;
@@ -384,20 +380,9 @@ class ClusteredShadingStrategy : public CustomShadingStrategy {
 	const char *scene_gate_reason = "not evaluated";
 	// Stable code of scene_gate_reason for the statistics counters.
 	uint32_t scene_gate_reason_code = 255;
-	// Materials withdrawn on the current frame. The index ownership check only
-	// runs when this is non zero, which keeps the scan at constant cost.
-	uint32_t scene_material_withdrawals = 0;
 	uint32_t scene_record_capacity = GPUSceneStore::DEFAULT_RECORD_CAPACITY;
-	uint64_t scene_working_set_bytes = 0;
 	uint64_t scene_working_set_budget = 64ULL * 1024ULL * 1024ULL;
-	uint32_t scene_registered_instances = 0;
-	uint32_t scene_registered_records = 0;
-	uint32_t scene_live_instances = 0;
-	uint32_t scene_overflow_count = 0;
 	bool scene_gate_diagnostic_printed = false;
-	ClusteredLightBuilder *clustered_light_builder = nullptr;
-	Vector<DrawItem> draw_items;
-	Vector<BatchGroup> batch_groups;
 	uint64_t shader_semantic_hash = 0;
 	uint64_t page_shader_semantic_hash = 0;
 	uint64_t batch_shader_semantic_hash = 0;
@@ -411,8 +396,6 @@ class ClusteredShadingStrategy : public CustomShadingStrategy {
 	bool batching_enabled = true;
 	bool deferred_enabled = true;
 	bool deferred_capable = true;
-	bool deferred_active = false;
-	bool force_single_indirect = false;
 	bool force_first_instance_unavailable = false;
 	bool force_multi_draw_indirect_unavailable = false;
 	bool force_order_split = false;
@@ -430,9 +413,7 @@ class ClusteredShadingStrategy : public CustomShadingStrategy {
 	bool deferred_fallback_diagnostic_printed = false;
 	bool deferred_material_fallback_diagnostic_printed = false;
 	bool deferred_unsupported_light_diagnostic_printed = false;
-	bool deferred_missing_shadow_diagnostic_printed = false;
 	bool deferred_cluster_fallback_diagnostic_printed = false;
-	bool deferred_shadow_mapping_diagnostic_printed = false;
 	HashSet<uint64_t> dynamic_input_diagnostic_keys;
 	HashSet<uint64_t> dynamic_fallback_diagnostic_keys;
 
@@ -443,29 +424,7 @@ class ClusteredShadingStrategy : public CustomShadingStrategy {
 	uint32_t last_skinned_count = 0;
 	bool statistics_log_initialized = false;
 	uint64_t statistics_log_last_msec = 0;
-	uint32_t deferred_light_count = 0;
-	uint32_t deferred_unsupported_light_count = 0;
-	uint32_t deferred_shadowed_light_count = 0;
-	uint32_t cluster_global_light_count = 0;
-	uint32_t cluster_overflow = 0;
-	uint32_t cluster_reference_count = 0;
-	uint32_t cluster_maximum_cell = 0;
-	bool cluster_statistics_read_pending = false;
-	bool cluster_statistics_read_in_flight = false;
-	Ref<ClusterStatisticsReceiver> cluster_statistics_receiver;
-	uint32_t light_frame_serial = 1;
-	uint32_t light_records_recycled = 0;
-	uint32_t light_records_updated = 0;
-	uint32_t deferred_shadow_record_count = 0;
-	HashMap<RID, uint32_t> light_record_slots;
-	Vector<ClusteredDeferred::LightRecord> light_record_cache;
-	Vector<uint32_t> light_record_last_used;
-	Vector<uint8_t> light_record_present;
-	Vector<uint8_t> light_record_valid;
-	Vector<uint32_t> free_light_record_slots;
-	Vector<uint32_t> deferred_visible_light_indices;
 	Vector2i deferred_size;
-	uint64_t deferred_lighting_framebuffer_format = UINT64_MAX;
 
 	void _initialize();
 	void _free_resources();
@@ -523,7 +482,6 @@ class ClusteredShadingStrategy : public CustomShadingStrategy {
 	bool _ensure_deferred_targets(RenderDataRD *p_render_data);
 	void _free_deferred_targets();
 	void _collect_deferred_lights(RenderDataRD *p_render_data);
-	void _collect_deferred_shadow_views(RenderDataRD *p_render_data);
 	uint32_t _get_material_id(RID p_material) const;
 	uint32_t _get_object_id(const CustomGeometryInstance *p_instance) const;
 	void _publish_batching_statistics() const;
@@ -548,6 +506,33 @@ class ClusteredShadingStrategy : public CustomShadingStrategy {
 			bool p_depth_test = true,
 			bool p_depth_write = true) const;
 
+	uint32_t get_surface_pass_index(
+			const RenderDataRD *p_render_data,
+			const CustomGeometryInstance *p_instance,
+			uint32_t p_surface_index) const;
+	int32_t get_surface_order_priority(
+			const RenderDataRD *p_render_data,
+			const CustomGeometryInstance *p_instance,
+			uint32_t p_surface_index) const;
+};
+
+// One composition root. Features receive only the frame and their resource owners.
+class ClusteredShadingStrategy : public CustomShadingStrategy {
+	ClusteredSurfaceResources resources;
+	ClusteredFramePasses frame_passes;
+	RenderFeatureRegistry render_features;
+	SurfaceRoutingFeature surface_routing{ frame_passes, resources };
+	ShadowMapFeature shadow_maps{ frame_passes };
+	LightClusterFeature light_clusters{ frame_passes, resources, resources.deferred_active };
+	GPUSceneCommandFeature gpu_commands{ frame_passes, resources };
+	OpaqueGBufferFeature opaque_gbuffer{ frame_passes, resources };
+	DeferredLightingFeature deferred_lighting{ frame_passes, resources, resources.deferred_active };
+	ForwardSurfaceFeature forward_surfaces{ frame_passes, resources };
+	FallbackSurfaceFeature fallback_surfaces{ frame_passes, resources };
+	MaterialCompatibilityFeature compatibility{ frame_passes, resources.forward_material_compatibility_pass };
+	PresentFeature present{ frame_passes };
+
+	void _end_graph_frame(Frame &p_frame);
 public:
 	ClusteredShadingStrategy();
 	virtual ~ClusteredShadingStrategy() override;
@@ -558,17 +543,21 @@ public:
 	virtual void release() override;
 	virtual void set_forward_material_compatibility_pass(
 			ForwardSceneMaterialPass *p_pass) override {
-		forward_material_compatibility_pass = p_pass;
+		resources.forward_material_compatibility_pass = p_pass;
 	}
-	virtual BatchingGeometryPool *get_geometry_pool() override { return geometry_pool; }
+	virtual BatchingGeometryPool *get_geometry_pool() override { return resources.geometry_pool; }
 	virtual uint32_t get_surface_pass_index(
 			const RenderDataRD *p_render_data,
 			const CustomGeometryInstance *p_instance,
-			uint32_t p_surface_index) const override;
+			uint32_t p_surface_index) const override {
+		return resources.get_surface_pass_index(p_render_data, p_instance, p_surface_index);
+	}
 	virtual int32_t get_surface_order_priority(
 			const RenderDataRD *p_render_data,
 			const CustomGeometryInstance *p_instance,
-			uint32_t p_surface_index) const override;
+			uint32_t p_surface_index) const override {
+		return resources.get_surface_order_priority(p_render_data, p_instance, p_surface_index);
+	}
 };
 
 #endif // CLUSTERED_SHADING_STRATEGY_H

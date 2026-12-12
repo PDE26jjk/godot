@@ -47,25 +47,45 @@ RID CustomShadingStrategy::Frame::get_depth_texture() const {
 			buffers->get_depth_texture() : buffers->get_depth_msaa();
 }
 
+ClusteredShadingStrategy::ClusteredShadingStrategy() {
+	String feature_error;
+	ERR_FAIL_COND_MSG(!render_features.add(surface_routing, feature_error), feature_error);
+	ERR_FAIL_COND_MSG(!render_features.add(shadow_maps, feature_error), feature_error);
+	ERR_FAIL_COND_MSG(!render_features.add(light_clusters, feature_error), feature_error);
+	ERR_FAIL_COND_MSG(!render_features.add(gpu_commands, feature_error), feature_error);
+	ERR_FAIL_COND_MSG(!render_features.add(opaque_gbuffer, feature_error), feature_error);
+	ERR_FAIL_COND_MSG(!render_features.add(deferred_lighting, feature_error), feature_error);
+	ERR_FAIL_COND_MSG(!render_features.add(forward_surfaces, feature_error), feature_error);
+	ERR_FAIL_COND_MSG(!render_features.add(fallback_surfaces, feature_error), feature_error);
+	ERR_FAIL_COND_MSG(!render_features.add(compatibility, feature_error), feature_error);
+	ERR_FAIL_COND_MSG(!render_features.add(present, feature_error), feature_error);
+}
+
+ClusteredShadingStrategy::~ClusteredShadingStrategy() {
+	release();
+}
+
+void ClusteredShadingStrategy::release() {
+	resources.release();
+}
+
 bool ClusteredShadingStrategy::prepare(Frame &p_frame) {
 	p_frame.host = scene_host;
 	ERR_FAIL_NULL_V(p_frame.host, false);
-	frame_passes = FramePasses();
+	frame_passes = ClusteredFramePasses();
 #ifdef DEV_ENABLED
 	const String test_failure = OS::get_singleton()->get_environment("CUSTOM_RENDERER_GRAPH_TEST_FAILURE");
 	if (test_failure == "prepare") {
 		return false;
 	}
 #endif
-	if (!_begin_scene(p_frame.render_data)) {
+	String error;
+	ERR_FAIL_COND_V_MSG(!render_features.initialize(error), false, error);
+	if (!resources._begin_scene(p_frame.render_data)) {
 		return false;
 	}
 	p_frame.scene_owners_closed = false;
-	surface_routing.collect(p_frame.render_data, p_frame.framebuffer);
-	deferred_active = deferred_lighting.prepare(p_frame.framebuffer);
-	forward_surfaces.prepare();
-	const uint32_t frame_slot = gpu_storage->get_current_slot();
-	gpu_commands.prepare(frame_slot);
+	const uint32_t frame_slot = resources.gpu_storage->get_current_slot();
 	p_frame.begin(frame_slot);
 	frame_passes.frame = &p_frame;
 	render_features.build(p_frame.context);
@@ -79,7 +99,6 @@ bool ClusteredShadingStrategy::prepare(Frame &p_frame) {
 		second.depends_on(first.get_handle());
 	}
 #endif
-	String error;
 	if (!p_frame.graph.compile(error)) {
 		frame_passes.frame = nullptr;
 		_end_graph_frame(p_frame);
@@ -97,8 +116,8 @@ void ClusteredShadingStrategy::_end_graph_frame(Frame &p_frame) {
 	if (p_frame.scene_owners_closed) {
 		return;
 	}
-	clustered_light_builder->frame_end();
-	pipeline_cache->frame_end();
+	resources.clustered_light_builder->frame_end();
+	resources.pipeline_cache->frame_end();
 	p_frame.scene_owners_closed = true;
 }
 

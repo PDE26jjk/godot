@@ -54,7 +54,7 @@
 #include "servers/rendering/rendering_server_globals.h"
 
 
-RID ClusteredShadingStrategy::_get_texture_uniform_set(
+RID ClusteredSurfaceResources::_get_texture_uniform_set(
 		RID p_texture,
 		uint32_t p_frame_slot) {
 	RenderingDevice *rd = RD::get_singleton();
@@ -97,7 +97,7 @@ RID ClusteredShadingStrategy::_get_texture_uniform_set(
 	return uniform_set;
 }
 
-RID ClusteredShadingStrategy::_get_deferred_page_uniform_set(uint32_t p_frame_slot) {
+RID ClusteredSurfaceResources::_get_deferred_page_uniform_set(uint32_t p_frame_slot) {
 	RenderingDevice *rd = RD::get_singleton();
 	ERR_FAIL_NULL_V(rd, RID());
 	ERR_FAIL_COND_V(p_frame_slot >= GPUBatching::Budgets::FRAMES_IN_FLIGHT, RID());
@@ -154,7 +154,7 @@ RID ClusteredShadingStrategy::_get_deferred_page_uniform_set(uint32_t p_frame_sl
 	return deferred_page_uniform_sets[p_frame_slot];
 }
 
-RID ClusteredShadingStrategy::_get_scene_uniform_set(uint32_t p_frame_slot) {
+RID ClusteredSurfaceResources::_get_scene_uniform_set(uint32_t p_frame_slot) {
 	RenderingDevice *rd = RD::get_singleton();
 	ERR_FAIL_NULL_V(rd, RID());
 	ERR_FAIL_COND_V(p_frame_slot >= GPUBatching::Budgets::FRAMES_IN_FLIGHT, RID());
@@ -223,7 +223,7 @@ RID ClusteredShadingStrategy::_get_scene_uniform_set(uint32_t p_frame_slot) {
 	return scene_uniform_sets[p_frame_slot];
 }
 
-bool ClusteredShadingStrategy::_ensure_scene_pipelines(
+bool ClusteredSurfaceResources::_ensure_scene_pipelines(
 		RD::FramebufferFormatID p_framebuffer_format,
 		RD::VertexFormatID p_vertex_format,
 		uint64_t p_input_mask) {
@@ -274,7 +274,7 @@ bool ClusteredShadingStrategy::_ensure_scene_pipelines(
 	return true;
 }
 
-RID ClusteredShadingStrategy::_get_page_uniform_set(uint32_t p_frame_slot) {
+RID ClusteredSurfaceResources::_get_page_uniform_set(uint32_t p_frame_slot) {
 	RenderingDevice *rd = RD::get_singleton();
 	ERR_FAIL_NULL_V(rd, RID());
 	ERR_FAIL_COND_V(p_frame_slot >= GPUBatching::Budgets::FRAMES_IN_FLIGHT, RID());
@@ -329,7 +329,7 @@ RID ClusteredShadingStrategy::_get_page_uniform_set(uint32_t p_frame_slot) {
 	return page_uniform_sets[p_frame_slot];
 }
 
-RID ClusteredShadingStrategy::_get_forward_pbr_uniform_set(
+RID ClusteredSurfaceResources::_get_forward_pbr_uniform_set(
 		uint32_t p_frame_slot, bool p_packed) {
 	RenderingDevice *rd = RD::get_singleton();
 	ERR_FAIL_NULL_V(rd, RID());
@@ -477,7 +477,7 @@ RID ClusteredShadingStrategy::_get_forward_pbr_uniform_set(
 	return (p_packed ? forward_pbr_packed_uniform_sets : forward_pbr_uniform_sets)[p_frame_slot];
 }
 
-RID ClusteredShadingStrategy::_get_batch_uniform_set(uint32_t p_frame_slot) {
+RID ClusteredSurfaceResources::_get_batch_uniform_set(uint32_t p_frame_slot) {
 	RenderingDevice *rd = RD::get_singleton();
 	ERR_FAIL_NULL_V(rd, RID());
 	ERR_FAIL_COND_V(p_frame_slot >= GPUBatching::Budgets::FRAMES_IN_FLIGHT, RID());
@@ -532,7 +532,7 @@ RID ClusteredShadingStrategy::_get_batch_uniform_set(uint32_t p_frame_slot) {
 	return batch_uniform_sets[p_frame_slot];
 }
 
-CustomPipelineCache::Identity ClusteredShadingStrategy::_build_pipeline_identity(
+CustomPipelineCache::Identity ClusteredSurfaceResources::_build_pipeline_identity(
 		RID p_shader,
 		uint64_t p_shader_semantic_hash,
 		RD::VertexFormatID p_vertex_format,

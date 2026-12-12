@@ -59,12 +59,12 @@
 // can be read in one place.
 
 
-Color ClusteredShadingStrategy::_get_material_color(RID p_material) const {
+Color ClusteredSurfaceResources::_get_material_color(RID p_material) const {
 	return _get_material_color_param(
 			p_material, SNAME("albedo"), Color(0.75f, 0.75f, 0.75f));
 }
 
-Color ClusteredShadingStrategy::_get_material_color_param(
+Color ClusteredSurfaceResources::_get_material_color_param(
 		RID p_material,
 		const StringName &p_name,
 		const Color &p_default) const {
@@ -80,7 +80,7 @@ Color ClusteredShadingStrategy::_get_material_color_param(
 	return p_default;
 }
 
-float ClusteredShadingStrategy::_get_material_float_param(
+float ClusteredSurfaceResources::_get_material_float_param(
 		RID p_material,
 		const StringName &p_name,
 		float p_default) const {
@@ -98,7 +98,7 @@ float ClusteredShadingStrategy::_get_material_float_param(
 	return p_default;
 }
 
-bool ClusteredShadingStrategy::_get_material_bool_param(
+bool ClusteredSurfaceResources::_get_material_bool_param(
 		RID p_material,
 		const StringName &p_name,
 		bool p_default) const {
@@ -116,7 +116,7 @@ bool ClusteredShadingStrategy::_get_material_bool_param(
 	return p_default;
 }
 
-uint32_t ClusteredShadingStrategy::_get_material_texture_channel(
+uint32_t ClusteredSurfaceResources::_get_material_texture_channel(
 		RID p_material,
 		const StringName &p_channel_name,
 		const StringName &p_texture_name) const {
@@ -163,7 +163,7 @@ uint32_t ClusteredShadingStrategy::_get_material_texture_channel(
 	return texture_channel <= 4 ? texture_channel : 0;
 }
 
-RID ClusteredShadingStrategy::_get_material_texture(
+RID ClusteredSurfaceResources::_get_material_texture(
 		RID p_material,
 		const StringName &p_name,
 		bool p_srgb,
@@ -192,7 +192,7 @@ RID ClusteredShadingStrategy::_get_material_texture(
 			texture, p_srgb);
 }
 
-bool ClusteredShadingStrategy::_material_textures_changed(
+bool ClusteredSurfaceResources::_material_textures_changed(
 		RID p_material,
 		const MaterialResolution &p_resolution) const {
 	if (RendererRD::MaterialStorage::get_singleton()->material_is_standard_shader(
@@ -241,7 +241,7 @@ bool ClusteredShadingStrategy::_material_textures_changed(
 			revision != p_resolution.ao_revision;
 }
 
-void ClusteredShadingStrategy::_set_material_texture_placement(
+void ClusteredSurfaceResources::_set_material_texture_placement(
 		GPUBatching::MaterialRecord &r_record,
 		uint32_t p_channel,
 		const BatchingMaterialPagePool::Placement &p_placement) const {
@@ -260,7 +260,7 @@ void ClusteredShadingStrategy::_set_material_texture_placement(
 			((packed & GPUBatching::MATERIAL_TEXTURE_PLACEMENT_MASK) << shift);
 }
 
-GPUBatching::MaterialRecord ClusteredShadingStrategy::_build_material_record(
+GPUBatching::MaterialRecord ClusteredSurfaceResources::_build_material_record(
 		const MaterialResolution &p_resolution, float p_alpha) const {
 	// Value-initialized so that the padding bytes are stable for the comparison
 	// that decides whether a material record has to be written again.
@@ -304,7 +304,7 @@ GPUBatching::MaterialRecord ClusteredShadingStrategy::_build_material_record(
 	return record;
 }
 
-uint32_t ClusteredShadingStrategy::_scene_cull_class(RD::PolygonCullMode p_cull_mode) {
+uint32_t ClusteredSurfaceResources::_scene_cull_class(RD::PolygonCullMode p_cull_mode) {
 	switch (p_cull_mode) {
 		case RD::POLYGON_CULL_FRONT:
 			return GPUScene::CULL_CLASS_FRONT;
@@ -315,39 +315,39 @@ uint32_t ClusteredShadingStrategy::_scene_cull_class(RD::PolygonCullMode p_cull_
 	}
 }
 
-void ClusteredShadingStrategy::_consume_scene_releases() {
+void ClusteredSurfaceResources::_consume_scene_releases() {
 	if (!geometry_pool) {
 		return;
 	}
 	const uint64_t serial = geometry_pool->get_release_serial();
-	if (serial == scene_release_serial_seen) {
+	if (serial == scene_store->registrations.scene_release_serial_seen) {
 		return;
 	}
 	const uint64_t first_serial = geometry_pool->get_recent_release_first_serial();
 	const Vector<BatchingGeometryPool::ReleasedRange> &releases =
 			geometry_pool->get_recent_releases();
-	if (scene_release_serial_seen < first_serial) {
+	if (scene_store->registrations.scene_release_serial_seen < first_serial) {
 		// The window of the pool moved past the last consumed entry, so the
 		// released meshes are unknown. Every registration is dropped instead of
 		// keeping records that may point into a reused range.
-		scene_release_epoch++;
-		scene_released_range_count += uint32_t(serial - scene_release_serial_seen);
-		scene_release_serial_seen = serial;
+		scene_store->registrations.scene_release_epoch++;
+		scene_store->registrations.scene_released_range_count += uint32_t(serial - scene_store->registrations.scene_release_serial_seen);
+		scene_store->registrations.scene_release_serial_seen = serial;
 		return;
 	}
-	for (uint64_t entry_serial = scene_release_serial_seen; entry_serial < serial;
+	for (uint64_t entry_serial = scene_store->registrations.scene_release_serial_seen; entry_serial < serial;
 			entry_serial++) {
 		const int index = int(entry_serial - first_serial);
 		if (index < 0 || index >= releases.size()) {
 			break;
 		}
-		scene_mesh_release_serial.insert(releases[index].mesh_id, entry_serial + 1);
-		scene_released_range_count++;
+		scene_store->registrations.scene_mesh_release_serial.insert(releases[index].mesh_id, entry_serial + 1);
+		scene_store->registrations.scene_released_range_count++;
 	}
-	scene_release_serial_seen = serial;
+	scene_store->registrations.scene_release_serial_seen = serial;
 }
 
-void ClusteredShadingStrategy::_rewrite_scene_material_index(
+void ClusteredSurfaceResources::_rewrite_scene_material_index(
 		uint32_t p_previous, uint32_t p_current) {
 	if (!scene_store || p_previous == BatchingGPUStorage::INVALID_RECORD_INDEX ||
 			p_previous == p_current) {
@@ -368,19 +368,19 @@ void ClusteredShadingStrategy::_rewrite_scene_material_index(
 	}
 }
 
-void ClusteredShadingStrategy::_refresh_scene_materials() {
-	if (!scene_store || !gpu_storage || scene_materials.is_empty()) {
+void ClusteredSurfaceResources::_refresh_scene_materials() {
+	if (!scene_store || !gpu_storage || scene_store->registrations.scene_materials.is_empty()) {
 		return;
 	}
-	scene_material_frame++;
+	scene_store->registrations.scene_material_frame++;
 	for (KeyValue<BatchingGPUStorage::MaterialKey, SceneMaterialEntry> &iteration :
-			scene_materials) {
+			scene_store->registrations.scene_materials) {
 		const BatchingGPUStorage::MaterialKey &key = iteration.key;
 		SceneMaterialEntry &material_entry = iteration.value;
-		if (material_entry.last_refreshed_frame == scene_material_frame) {
+		if (material_entry.last_refreshed_frame == scene_store->registrations.scene_material_frame) {
 			continue;
 		}
-		material_entry.last_refreshed_frame = scene_material_frame;
+		material_entry.last_refreshed_frame = scene_store->registrations.scene_material_frame;
 
 		// Every entry is visited, including the entries of instances that are not
 		// visible in this frame: BatchingGPUStorage recycles a material index that
@@ -408,17 +408,17 @@ void ClusteredShadingStrategy::_refresh_scene_materials() {
 		if (index != material_entry.material_index) {
 			if (material_entry.material_index !=
 					BatchingGPUStorage::INVALID_RECORD_INDEX) {
-				scene_material_keys_by_index.erase(material_entry.material_index);
+				scene_store->registrations.scene_material_keys_by_index.erase(material_entry.material_index);
 			}
 			_rewrite_scene_material_index(material_entry.material_index, index);
-			scene_material_keys_by_index.insert(index, key);
+			scene_store->registrations.scene_material_keys_by_index.insert(index, key);
 			material_entry.material_index = index;
 		}
 		material_entry.record = record;
 	}
 }
 
-uint64_t ClusteredShadingStrategy::_scene_working_set_bytes(
+uint64_t ClusteredSurfaceResources::_scene_working_set_bytes(
 		uint32_t p_records, uint32_t p_groups) const {
 	// One record buffer and one command per record per slot, one entry per
 	// record, and one count plus one table pair per group.
@@ -429,13 +429,13 @@ uint64_t ClusteredShadingStrategy::_scene_working_set_bytes(
 	return per_slot * GPUBatching::Budgets::FRAMES_IN_FLIGHT;
 }
 
-void ClusteredShadingStrategy::_withdraw_ineligible_scene_materials() {
-	if (scene_materials.is_empty() || !scene_store) {
+void ClusteredSurfaceResources::_withdraw_ineligible_scene_materials() {
+	if (scene_store->registrations.scene_materials.is_empty() || !scene_store) {
 		return;
 	}
-	scene_material_withdrawals = 0;
+	scene_store->registrations.scene_material_withdrawals = 0;
 	for (KeyValue<BatchingGPUStorage::MaterialKey, SceneMaterialEntry> &iteration :
-			scene_materials) {
+			scene_store->registrations.scene_materials) {
 		SceneMaterialEntry &material_entry = iteration.value;
 		if (material_entry.material_index ==
 				BatchingGPUStorage::INVALID_RECORD_INDEX) {
@@ -450,14 +450,14 @@ void ClusteredShadingStrategy::_withdraw_ineligible_scene_materials() {
 		// Dropping the index makes the scan of this same frame reject the records
 		// that reference it, so the surfaces fall back to the CPU path immediately
 		// instead of drawing in the opaque pass with a recycled material.
-		scene_material_keys_by_index.erase(material_entry.material_index);
+		scene_store->registrations.scene_material_keys_by_index.erase(material_entry.material_index);
 		material_entry.material_index = BatchingGPUStorage::INVALID_RECORD_INDEX;
 		material_entry.record = GPUBatching::MaterialRecord();
-		scene_material_withdrawals++;
+		scene_store->registrations.scene_material_withdrawals++;
 	}
 }
 
-bool ClusteredShadingStrategy::_scene_gpu_gate() {
+bool ClusteredSurfaceResources::_scene_gpu_gate() {
 	scene_gate_reason = "active";
 	scene_gate_reason_code = 0;
 	if (!scene_gpu_requested) {
@@ -518,9 +518,9 @@ bool ClusteredShadingStrategy::_scene_gpu_gate() {
 		return false;
 	}
 	const uint32_t pages = MAX(1u, geometry_pool->get_page_count());
-	scene_working_set_bytes = _scene_working_set_bytes(
+	scene_store->registrations.scene_working_set_bytes = _scene_working_set_bytes(
 			scene_record_capacity, pages * GPUScene::CULL_CLASS_COUNT);
-	if (scene_working_set_bytes > scene_working_set_budget) {
+	if (scene_store->registrations.scene_working_set_bytes > scene_working_set_budget) {
 		scene_gate_reason = "working set exceeds the budget";
 	scene_gate_reason_code = 10;
 		return false;
@@ -528,7 +528,7 @@ bool ClusteredShadingStrategy::_scene_gpu_gate() {
 	return true;
 }
 
-void ClusteredShadingStrategy::_release_scene_registration(
+void ClusteredSurfaceResources::_release_scene_registration(
 		CustomGeometryInstance *p_instance) {
 	CustomGeometryInstance::SceneRegistration &registration =
 			p_instance->get_scene_registration();
@@ -552,30 +552,30 @@ void ClusteredShadingStrategy::_release_scene_registration(
 				continue;
 			}
 			HashMap<uint32_t, BatchingGPUStorage::MaterialKey>::Iterator key =
-					scene_material_keys_by_index.find(record->material_index);
-			if (key == scene_material_keys_by_index.end()) {
+					scene_store->registrations.scene_material_keys_by_index.find(record->material_index);
+			if (key == scene_store->registrations.scene_material_keys_by_index.end()) {
 				continue;
 			}
 			HashMap<BatchingGPUStorage::MaterialKey, SceneMaterialEntry,
 					BatchingGPUStorage::MaterialKey>::Iterator entry =
-					scene_materials.find(key->value);
-			if (entry == scene_materials.end()) {
+					scene_store->registrations.scene_materials.find(key->value);
+			if (entry == scene_store->registrations.scene_materials.end()) {
 				continue;
 			}
 			if (entry->value.reference_count > 1) {
 				entry->value.reference_count--;
 			} else {
-				scene_material_keys_by_index.remove(key);
-				scene_materials.remove(entry);
+				scene_store->registrations.scene_material_keys_by_index.remove(key);
+				scene_store->registrations.scene_materials.remove(entry);
 			}
 		}
 		scene_store->free_records(registration.first_record, registration.record_count);
 	}
 	registration = CustomGeometryInstance::SceneRegistration();
-	scene_live_instances = scene_live_instances > 0 ? scene_live_instances - 1 : 0;
+	scene_store->registrations.scene_live_instances = scene_store->registrations.scene_live_instances > 0 ? scene_store->registrations.scene_live_instances - 1 : 0;
 }
 
-bool ClusteredShadingStrategy::_validate_scene_registration(
+bool ClusteredSurfaceResources::_validate_scene_registration(
 		CustomGeometryInstance *p_instance, uint64_t p_mesh_revision,
 		const RID *p_mesh_materials, uint32_t p_surface_count) {
 	CustomGeometryInstance::SceneRegistration &registration =
@@ -597,12 +597,12 @@ bool ClusteredShadingStrategy::_validate_scene_registration(
 	}
 	// The pool releases a range when the generation of its surface changes, which
 	// the mesh revision does not report.
-	if (registration.release_epoch != scene_release_epoch) {
+	if (registration.release_epoch != scene_store->registrations.scene_release_epoch) {
 		return false;
 	}
 	const HashMap<uint64_t, uint64_t>::ConstIterator release_entry =
-			scene_mesh_release_serial.find(registration.mesh_id);
-	if (release_entry != scene_mesh_release_serial.end() &&
+			scene_store->registrations.scene_mesh_release_serial.find(registration.mesh_id);
+	if (release_entry != scene_store->registrations.scene_mesh_release_serial.end() &&
 			release_entry->value > registration.mesh_release_serial) {
 		return false;
 	}
@@ -610,7 +610,7 @@ bool ClusteredShadingStrategy::_validate_scene_registration(
 	// before the scan, so the records of this registration no longer own one.
 	// The check only runs in a frame that withdrew something: otherwise the set
 	// is the one the records were built against.
-	if (scene_material_withdrawals > 0) {
+	if (scene_store->registrations.scene_material_withdrawals > 0) {
 		if (!scene_store) {
 			return false;
 		}
@@ -618,7 +618,7 @@ bool ClusteredShadingStrategy::_validate_scene_registration(
 			const GPUScene::SceneRecord *existing =
 					scene_store->get_record(registration.first_record + offset);
 			if (!existing ||
-					!scene_material_keys_by_index.has(existing->material_index)) {
+					!scene_store->registrations.scene_material_keys_by_index.has(existing->material_index)) {
 				return false;
 			}
 		}
@@ -664,7 +664,7 @@ bool ClusteredShadingStrategy::_validate_scene_registration(
 	return true;
 }
 
-bool ClusteredShadingStrategy::_register_scene_instance(
+bool ClusteredSurfaceResources::_register_scene_instance(
 		CustomGeometryInstance *p_instance,
 		uint64_t p_mesh_revision,
 		const Vector<uint8_t> &p_surface_covered,
@@ -682,7 +682,7 @@ bool ClusteredShadingStrategy::_register_scene_instance(
 
 	uint32_t first_record = GPUSceneStore::INVALID_RECORD_INDEX;
 	if (!scene_store->allocate_records(p_records.size(), first_record)) {
-		scene_overflow_count++;
+		scene_store->registrations.scene_overflow_count++;
 		return false;
 	}
 
@@ -695,22 +695,22 @@ bool ClusteredShadingStrategy::_register_scene_instance(
 		const BatchingGPUStorage::MaterialKey &key = p_keys[index];
 		HashMap<BatchingGPUStorage::MaterialKey, SceneMaterialEntry,
 				BatchingGPUStorage::MaterialKey>::Iterator entry =
-				scene_materials.find(key);
-		if (entry == scene_materials.end()) {
+				scene_store->registrations.scene_materials.find(key);
+		if (entry == scene_store->registrations.scene_materials.end()) {
 			const uint32_t material_index = gpu_storage->write_material(
 					key, p_material_records[index]);
 			if (material_index == BatchingGPUStorage::INVALID_RECORD_INDEX) {
 				scene_store->free_records(first_record, p_records.size());
-				scene_overflow_count++;
+				scene_store->registrations.scene_overflow_count++;
 				return false;
 			}
 			SceneMaterialEntry created;
 			created.material_index = material_index;
 			created.record = p_material_records[index];
 			created.reference_count = 1;
-			scene_materials.insert(key, created);
-			scene_material_keys_by_index.insert(material_index, key);
-			entry = scene_materials.find(key);
+			scene_store->registrations.scene_materials.insert(key, created);
+			scene_store->registrations.scene_material_keys_by_index.insert(material_index, key);
+			entry = scene_store->registrations.scene_materials.find(key);
 		} else {
 			entry->value.reference_count++;
 		}
@@ -761,23 +761,23 @@ bool ClusteredShadingStrategy::_register_scene_instance(
 	registration.record_count = p_records.size();
 	registration.mesh_id = p_instance->data->base.get_id();
 	registration.mesh_revision = p_mesh_revision;
-	registration.release_epoch = scene_release_epoch;
+	registration.release_epoch = scene_store->registrations.scene_release_epoch;
 	const HashMap<uint64_t, uint64_t>::ConstIterator release_entry =
-			scene_mesh_release_serial.find(registration.mesh_id);
-	registration.mesh_release_serial = release_entry != scene_mesh_release_serial.end()
+			scene_store->registrations.scene_mesh_release_serial.find(registration.mesh_id);
+	registration.mesh_release_serial = release_entry != scene_store->registrations.scene_mesh_release_serial.end()
 			? release_entry->value
 			: 0;
 	registration.force_alpha = p_instance->force_alpha;
 	registration.surface_covered = p_surface_covered;
 	p_instance->take_scene_change_mask();
-	scene_registered_instances++;
-	scene_live_instances++;
-	scene_registered_records += p_records.size();
+	scene_store->registrations.scene_registered_instances++;
+	scene_store->registrations.scene_live_instances++;
+	scene_store->registrations.scene_registered_records += p_records.size();
 	r_first_record = first_record;
 	return true;
 }
 
-const ClusteredShadingStrategy::MaterialResolution &ClusteredShadingStrategy::_resolve_material(RID p_material) {
+const ClusteredSurfaceResources::MaterialResolution &ClusteredSurfaceResources::_resolve_material(RID p_material) {
 	BatchingMaterialPagePool::Resolution *existing = material_page_pool->find_resolution(p_material);
 	if (existing != nullptr) {
 		existing->last_used_frame = material_resolution_frame;

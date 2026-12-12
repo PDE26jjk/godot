@@ -104,6 +104,7 @@ public:
 		uint64_t compile_usec = 0;
 		// The cost of the declarations of the call, from begin_frame() to compile().
 		uint64_t declare_usec = 0;
+		uint64_t prepare_usec = 0;
 
 		uint64_t transient_texture_bytes = 0;
 	};
@@ -295,6 +296,11 @@ public:
 	// The number the dump knows this call by. The adapter sets it to the frame the
 	// engine is drawing, because CUSTOM_RENDERER_GRAPH_DUMP_FRAMES selects frames by
 	// number; until it does, the count of calls of the process stands in.
+	// Uploading the scene is measured separately from declaring the graph.
+	void account_preparation(uint64_t p_usec) {
+		statistics.prepare_usec += p_usec;
+		declare_started_usec += p_usec;
+	}
 	void set_frame_number(uint64_t p_frame_number) { frame_number = p_frame_number; }
 	// The sizes of the call. The frame-wide inputs of a feature are applied before the
 	// first pass is declared, so nothing has resolved a size against the old ones yet.
