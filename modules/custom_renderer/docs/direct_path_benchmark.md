@@ -1,7 +1,8 @@
 # Direct Path Performance Benchmark
 
-This benchmark measures the accepted custom base-color direct path before
-pipeline caching, batching or warmup changes.
+The benchmark measures the current clustered renderer. The original 4x MSAA
+measurements below are historical. The frame architecture baseline uses
+single-sample deferred shading and the fixed Bistro camera.
 
 ## Configuration
 
@@ -10,7 +11,7 @@ The default configuration is in
 
 - Vulkan with `custom_clustered`
 - 1280x720
-- MSAA 4x
+- MSAA disabled for the deferred path
 - 300 warmup frames
 - 120 measured frames
 - Three repeated process runs
@@ -24,6 +25,12 @@ The current benchmark includes the `CR: Resolve Pipelines` stage and pipeline
 cache identity, wait, eviction, failure, device-cache and draw-list violation
 counters. It also includes `CR: Upload Batching Data` plus frame-ring record,
 dirty-update, stable-key and invalid-index counters.
+
+The aggregate reports declaration plus compilation for each paired frame
+sample. Its graph budget is a separate check from stability and exact
+structural equality. A successful runner status alone does not establish the
+100 microsecond maximum. Timing fields are retained in raw samples and
+excluded from structural comparison.
 
 ## Command
 
@@ -40,6 +47,7 @@ node .\benchmarks\run_direct_path_benchmark.mjs `
   --output R:\Temp\direct_path_run `
   --warmup 300 `
   --frames 120 `
+  --msaa 0 `
   --runs 3
 ```
 

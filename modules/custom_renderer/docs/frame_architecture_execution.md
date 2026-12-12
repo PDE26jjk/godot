@@ -10,6 +10,10 @@ implementation has to follow on this machine, the complete file manifest that is
 created in one pass, and the frame graph algorithm that is agreed before any of
 it is written.
 
+For the current implementation, validation results and unresolved review points,
+see [the integration report](benchmarks/frame_architecture_validation.md).
+Section 7 is a historical log. Earlier entries describe intermediate states.
+
 ## 1. Decisions
 
 | Id | Decision |
@@ -173,11 +177,25 @@ Task 3.1 and the frame graph move large member sets between objects. After a
 public header changes, verify that the target recorded its dependencies:
 
 ```powershell
-R:\git\godot\run_ninja_env.bat -t deps `
-  'bin\obj\modules\custom_renderer\render_base_color.windows.editor.dev.x86_64.obj'
+& R:\git\godot\run_ninja_env.bat -t deps `
+  'bin\obj\modules\custom_renderer\frame\clustered_shading_adapter.windows.editor.dev.x86_64.obj'
 ```
 
-If the output reports `#deps 0`, do not run or debug that binary. Stop the
+For a translation unit with includes, `#deps 0` means the binary is unsafe to run or debug.
+The intentionally empty `frame/gpu_work_list.cpp` has no includes. Its work-list
+implementation lives in the graph kernel. Check every module object using a
+continuation-aware target list. A single-line match misses long paths.
+
+```powershell
+Set-Location R:\git\godot
+$graph = (Get-Content -Raw -LiteralPath .\build.ninja) -replace '\$\r?\n\s*', ' '
+$targets = [regex]::Matches($graph, '(?m)^build\s+(bin\\obj\\modules\\custom_renderer\\[^ :]+\.obj):') |
+    ForEach-Object { $_.Groups[1].Value }
+& .\run_ninja_env.bat -t deps @targets |
+    Select-String 'custom_renderer.*#deps|not found'
+```
+
+If an object with includes has lost its dependencies, follow this recovery procedure. Stop the
 daemon, delete only the module objects listed in `build.ninja` under
 `bin\obj\modules\custom_renderer\`, and rebuild through the wrapper. Never use
 `run_ninja_env.bat -t clean <target>`: the transitive clean removes the shared

@@ -47,14 +47,17 @@ The module does not yet implement:
 
 ## Main Classes
 
-- `CustomSceneRenderer` (`core/`): the scene implementation of the
-  `custom_clustered` renderer method. It owns the strategy, runs the shadow
-  renderer, resolves MSAA and hands the frame to the engine post-process step.
-- `CustomShadingStrategy` (`core/`): the replaceable boundary the renderer
-  drives. It names `prepare()`, `render()` and the compatibility pass only.
-- `ClusteredShadingStrategy` (`frame/`): the strategy of the renderer method.
-  It collects the surfaces of the scene, resolves the material records and
-  records the deferred, forward and fallback passes.
+- `CustomSceneRenderer` owns scene setup and implements the `SceneHost`
+  operations for shadow rendering and presentation.
+- `CustomShadingStrategy` is the replaceable strategy boundary. The clustered
+  adapter opens the view, invokes the feature registry and executes its graph.
+- `RenderFeatureRegistry` validates dependencies and bindings at startup. It
+  collects frame inputs, prepares GPU resources, publishes bindings and declares
+  passes in separate phases. Extension factories register at server startup.
+- `SceneContext` carries one call's camera, history and feature bindings. The
+  viewport keeps the graph allocation pool across calls.
+- `FrameGraph` orders passes by anchor and explicit edges, culls unused work,
+  allocates transients and records each scheduled pass.
 - `CustomShadowRenderer` (`shadow/`): directional, point and spot shadow views
   with the CPU fallback and the GPU caster path.
 - `GPUSceneStore`, `GPUSceneCulling` (`gpu/`): persistent scene records, the
@@ -101,10 +104,20 @@ classes, the renderer factory and the generated shader headers.
 - `core/forward_material_compatibility.h/.cpp`: compatibility pass.
 - `core/custom_shadow_state.h`, `core/custom_renderer_diagnostics.h`: shared
   shadow state and the one-time diagnostics.
-- `frame/clustered_shading_strategy.h/.cpp`: the strategy. Collection,
-  lighting setup, batching and the non-deferred path.
-- `frame/clustered_shading_strategy_deferred.cpp`: the deferred G-buffer,
-  scene-command and lighting passes.
+- `frame/clustered_shading_adapter.cpp` composes the built-in features,
+  drives the registry and closes the scene owners before presentation.
+- `frame/clustered_shading_strategy.h/.cpp` contains draw state, lighting
+  resources, surface pipelines and their lifetime management.
+- `frame/clustered_shading_strategy_deferred.cpp` manages deferred targets,
+  shading bindings and light records.
+- `frame/features/` contains surface routing, GPU command generation, cluster
+  construction, raster passes, shading, compatibility and the two host steps.
+- `frame/frame_graph*.{h,cpp}` contains declarations, compilation, execution,
+  validation, dump writers and CPU and device tests.
+- `frame/scene_context.*`, `frame/history_resource.*`, `frame/async_readback.*`
+  and `frame/simulation.*` manage per-call and cross-frame state.
+- `frame/render_feature.*`, `frame/shading_bindings.*` and
+  `frame/surface_outputs.*` define the extension interfaces.
 - `frame/clustered_shading_strategy_materials.cpp`: material resolution.
 - `frame/clustered_shading_strategy_uniforms.cpp`: uniform set creation and the
   texture uniform set cache.
@@ -278,10 +291,33 @@ Full SCons graph regeneration:
 
 ## Regenerate Visual Studio Files
 
-Visual Studio project files are generated and ignored by Git. Regenerate them after adding C++ files:
+Ninja and Rider consume different generated files. After adding or removing
+translation units, stop the daemon, regenerate the graph with the complete
+arguments above, then regenerate the Visual Studio project before building.
+Use the same isolated SCons version and project-local dependencies.
 
 ```powershell
-scons platform=windows target=editor dev_build=yes vsproj=yes vsproj_gen_only=yes vsproj_name=godot
+& R:\Tools\scons481\Scripts\scons.exe `
+  --directory=R:\git\godot `
+  progress=no `
+  platform=windows `
+  target=editor `
+  arch=x86_64 `
+  dev_build=yes `
+  d3d12=yes `
+  accesskit=no `
+  angle=no `
+  mesa_libs=R:\git\godot\bin\build_deps\mesa `
+  agility_sdk_path=R:\git\godot\bin\build_deps\agility_sdk `
+  vsproj=yes `
+  vsproj_gen_only=yes `
+  vsproj_name=godot
 ```
 
-Reload the solution after regeneration.
+Verify the new sources in `godot.vcxproj`, `godot.vcxproj.filters` and
+`godot.windows.editor.x86_64.generated.props`. Preserve `Directory.Build.props`.
+Restore the three NMake commands in the generated props before reloading
+the solution. [The build procedure](docs/frame_architecture_execution.md#2-build-procedure)
+lists the commands, daemon recovery and header dependency checks. Run the
+wrapper until an idle build has zero compilations and links. Shader changes
+can require a generation pass followed by a compilation pass.
