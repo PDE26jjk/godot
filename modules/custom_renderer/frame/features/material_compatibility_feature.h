@@ -44,7 +44,7 @@ class MaterialCompatibilityFeature : public RenderFeature {
 public:
 	explicit MaterialCompatibilityFeature(ClusteredFramePasses &p_passes, ForwardSceneMaterialPass *&p_compatibility_pass) :
 			passes(p_passes), compatibility_pass(p_compatibility_pass) {}
-	StringName get_name() const override { return "material_compatibility"; }
+	StringName get_name() const override { return SNAME("material_compatibility"); }
 	Vector<StringName> get_requirements() const override { return { StringName("fallback_surface") }; }
 	void add_passes(FrameGraph &p_graph, SceneContext &p_scene) override;
 };

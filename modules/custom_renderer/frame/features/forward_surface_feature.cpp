@@ -36,6 +36,21 @@
 #include "tools/direct_path_statistics.h"
 
 
+void ClusteredDrawState::declare_draw_bindings(FrameGraph::PassBuilder &p_pass) const {
+	for (const DrawItem &draw : draw_items) {
+		p_pass.read_binding(draw.pipeline);
+		p_pass.read_binding(draw.material_uniform_set);
+		p_pass.read_binding(draw.vertex_array);
+		p_pass.read_binding(draw.index_array);
+	}
+	for (const BatchGroup &group : batch_groups) {
+		p_pass.read_binding(group.pipeline);
+		p_pass.read_binding(group.uniform_set);
+		p_pass.read_binding(group.vertex_array);
+		p_pass.read_binding(group.index_array);
+	}
+}
+
 bool ClusteredDrawState::LightingSets::bind(bool p_packed) {
 	RID &set = sets[p_packed];
 	if (set.is_null()) {
@@ -118,6 +133,9 @@ void ForwardSurfaceFeature::add_passes(FrameGraph &p_graph, SceneContext &p_scen
 				transparent ? SNAME("Transparent Draw Order") : SNAME("Forward Opaque Draw Order"),
 				{ "ForwardDrawCommand", sizeof(DrawCommand), commands.size() }, commands.ptr());
 		pass.read(commands_by_pass[transparent]);
+		if (p_graph.audits_bindings()) {
+			resources.declare_draw_bindings(pass);
+		}
 		pass.read(lists.draws);
 		pass.read(lists.batches);
 		pass.read(state.batch_commands);
@@ -175,6 +193,11 @@ void ForwardSurfaceFeature::_record(FrameGraph::PassContext &p_pass, bool p_tran
 				group.vertex_array.is_null() ||
 				group.index_array.is_null() ||
 				group.command_count == 0) {
+			return;
+		}
+		if (p_pass.graph->audits_bindings() && (!p_pass.check_binding(group.pipeline, "pipeline") ||
+					!p_pass.check_binding(group.uniform_set, "batch set") || !p_pass.check_binding(group.vertex_array, "vertex array") ||
+					!p_pass.check_binding(group.index_array, "index array"))) {
 			return;
 		}
 		RendererStatistics::get_singleton().record_pipeline_bind();
@@ -243,6 +266,11 @@ void ForwardSurfaceFeature::_record(FrameGraph::PassContext &p_pass, bool p_tran
 			continue;
 		}
 		const DrawItem &item = routed_draws[command.index];
+		if (p_pass.graph->audits_bindings() && (!p_pass.check_binding(item.pipeline, "pipeline") ||
+					!p_pass.check_binding(item.material_uniform_set, "material set") || !p_pass.check_binding(item.vertex_array, "vertex array") ||
+					(item.index_array.is_valid() && !p_pass.check_binding(item.index_array, "index array")))) {
+			break;
+		}
 		if (previous_pipeline != item.pipeline) {
 			RendererStatistics::get_singleton().record_pipeline_bind();
 			rd->draw_list_bind_render_pipeline(

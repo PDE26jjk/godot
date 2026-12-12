@@ -54,7 +54,7 @@ public:
 	explicit SurfaceRoutingFeature(ClusteredFramePasses &p_passes, ClusteredSurfaceResources &p_resources) :
 			passes(p_passes), resources(p_resources) {}
 
-	StringName get_name() const override { return "surface_routing"; }
+	StringName get_name() const override { return SNAME("surface_routing"); }
 	void prepare_resources(SceneContext &p_scene) override;
 	void add_passes(FrameGraph &p_graph, SceneContext &p_scene) override;
 };

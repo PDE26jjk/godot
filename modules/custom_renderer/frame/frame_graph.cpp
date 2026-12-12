@@ -233,13 +233,15 @@ RID FrameGraph::PassContext::uniform_set(RID p_shader, uint32_t p_index, const V
 		}
 		key.push_back(generation(handle));
 	}
-	const RID cached = graph->_find_binding(key, false);
-	if (cached.is_valid()) {
-		return cached;
+	RID set = graph->_find_binding(key, false);
+	if (set.is_null()) {
+		set = RD::get_singleton()->uniform_set_create(p_uniforms, p_shader, p_index);
+		if (set.is_valid()) {
+			graph->bindings.push_back({ set, key, false, graph->stand_in_number });
+		}
 	}
-	const RID set = RD::get_singleton()->uniform_set_create(p_uniforms, p_shader, p_index);
-	if (set.is_valid()) {
-		graph->bindings.push_back({ set, key, false, graph->stand_in_number });
+	if (graph->should_dump()) {
+		graph->set_pass_detail(pass, vformat("set_%d", p_index), vformat("%016x", set.get_id()));
 	}
 	return set;
 }
@@ -516,6 +518,33 @@ PassHandle FrameGraph::PassBuilder::get_handle() const {
 		handle.index = index;
 	}
 	return handle;
+}
+
+void FrameGraph::PassBuilder::read_binding(RID p_rid) {
+	if (p_rid.is_valid() && graph && graph->audits_bindings()) {
+		graph->passes[index].external_bindings.insert(p_rid);
+	}
+}
+
+void FrameGraph::PassContext::publish_binding(PassHandle p_consumer, RID p_set) {
+	if (graph->audits_bindings() && p_set.is_valid() && graph->get_pass(p_consumer)) {
+		graph->passes[p_consumer.index].external_bindings.insert(p_set);
+	}
+}
+
+bool FrameGraph::PassContext::check_binding(RID p_rid, const char *p_role) {
+	if (!graph->audits_bindings()) {
+		return true;
+	}
+	const PassRecord *record = graph->get_pass(pass);
+	if (!record || !p_rid.is_valid() || !record->external_bindings.has(p_rid)) {
+		error = vformat("%s used undeclared %s RID %016x", name, p_role, p_rid.get_id());
+		if (graph->validation_enabled) {
+			graph->_report(ValidationReport::UNDECLARED_ACCESS, pass, {}, {}, error);
+		}
+		return false;
+	}
+	return true;
 }
 
 void FrameGraph::PassBuilder::read(ResourceHandle p_resource) {
@@ -904,6 +933,9 @@ ResourceHandle FrameGraph::external_texture(const StringName &p_name, RID p_text
 	record.lifetime = LIFETIME_EXTERNAL;
 	record.external_rid = p_texture;
 	record.resolved_rid = p_texture;
+	if (should_dump() && p_texture.is_valid()) {
+		_name_resource(p_name, p_texture);
+	}
 	_count_resource(record);
 	return handle;
 }
@@ -915,6 +947,9 @@ ResourceHandle FrameGraph::external_buffer(const StringName &p_name, RID p_buffe
 	record.buffer.size = p_bytes;
 	record.external_rid = p_buffer;
 	record.resolved_rid = p_buffer;
+	if (should_dump() && p_buffer.is_valid()) {
+		_name_resource(p_name, p_buffer);
+	}
 	_count_resource(record);
 	return handle;
 }

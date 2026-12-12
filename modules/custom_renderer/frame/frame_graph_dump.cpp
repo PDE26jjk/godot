@@ -76,6 +76,7 @@ String json_escape(const String &p_text) {
 	String escaped = p_text;
 	escaped = escaped.replace("\\", "\\\\");
 	escaped = escaped.replace("\"", "\\\"");
+	escaped = escaped.replace("\r", "\\r");
 	escaped = escaped.replace("\n", "\\n");
 	escaped = escaped.replace("\t", "\\t");
 	return escaped;
@@ -513,6 +514,11 @@ String FrameGraph::get_dump_json() const {
 						: String("null"),
 				json_string(pass.feature), json_string(pass.reason),
 				schedule[index].executed ? "true" : "false", String(", ").join(effects), pass.counters.get_type() == Variant::DICTIONARY ? JSON::stringify(pass.counters) : String("{}"));
+		Vector<String> bindings_used;
+		for (const RID binding : pass.external_bindings) {
+			bindings_used.push_back(json_string(rid_text(binding)));
+		}
+		out += ", \"external_bindings\": [" + String(", ").join(bindings_used) + "]";
 		out += vformat(", \"record_usec\": %d, \"details\": %s}", schedule[index].record_usec,
 				pass.diagnostics.get_type() == Variant::DICTIONARY ? JSON::stringify(pass.diagnostics) : String("{}"));
 		out += int(index) + 1 == schedule.size() ? "\n" : ",\n";

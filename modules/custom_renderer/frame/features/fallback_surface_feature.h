@@ -45,7 +45,7 @@ class FallbackSurfaceFeature : public RenderFeature {
 public:
 	explicit FallbackSurfaceFeature(ClusteredFramePasses &p_passes, ClusteredDrawState &p_resources) :
 			passes(p_passes), resources(p_resources) {}
-	StringName get_name() const override { return "fallback_surface"; }
+	StringName get_name() const override { return SNAME("fallback_surface"); }
 	Vector<StringName> get_requirements() const override { return { StringName("forward_surface") }; }
 	void add_passes(FrameGraph &p_graph, SceneContext &p_scene) override;
 };

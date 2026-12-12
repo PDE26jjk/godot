@@ -64,6 +64,7 @@ class RenderFeatureRegistry {
 	Vector<RenderFeature *> owned;
 	HashMap<StringName, int> indices;
 	Vector<RenderFeature *> ordered;
+	Vector<RenderFeature *> publishers;
 	Vector<StringName> active;
 	ShadingFeatureMask feature_mask = 0;
 	ShadingBindings bindings;

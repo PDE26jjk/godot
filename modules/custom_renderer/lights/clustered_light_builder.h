@@ -119,6 +119,10 @@ public:
 	void frame_end();
 	void release();
 
+	RID get_pipeline() const { return pipeline; }
+	RID get_uniform_set() const { return uniform_set; }
+	RID get_sums_buffer() const { return sums_buffer; }
+	RID get_light_state_buffer() const { return light_state_buffer; }
 	RID get_offsets_buffer() const { return offsets_buffer; }
 	RID get_counts_buffer() const { return counts_buffer; }
 	RID get_local_index_buffer() const { return local_index_buffer; }

@@ -78,13 +78,14 @@ void DeferredLightingFeature::add_passes(FrameGraph &p_graph, SceneContext &p_sc
 		shadows.describe(get_name(), "Refresh shadow view data after shadow-map rendering");
 	}
 	shadows.write(shadow_views);
+	passes.lighting_camera = camera;
 	shadows.write(camera);
 	for (ResourceHandle atlas : frame.shadow_atlases) {
 		if (atlas.is_valid()) {
 			shadows.read(atlas);
 		}
 	}
-	shadows.record([](FrameGraph::PassContext &, void *p_data) {
+	shadows.record([](FrameGraph::PassContext &p_pass, void *p_data) {
 		auto &self = *static_cast<DeferredLightingFeature *>(p_data);
 		auto &frame = *self.passes.frame;
 		self.resources._collect_deferred_shadow_views(frame.render_data);
@@ -93,7 +94,7 @@ void DeferredLightingFeature::add_passes(FrameGraph &p_graph, SceneContext &p_sc
 		}
 		const Color &color = frame.clear_color;
 		const float data[4] = { color.r, color.g, color.b, color.a };
-		RD::get_singleton()->buffer_update(self.resources.camera_uniform_buffer, offsetof(CameraData, clear_color),
+		RD::get_singleton()->buffer_update(p_pass.buffer(self.passes.lighting_camera), offsetof(CameraData, clear_color),
 				sizeof(data), data);
 	}, this);
 
@@ -102,6 +103,8 @@ void DeferredLightingFeature::add_passes(FrameGraph &p_graph, SceneContext &p_sc
 	if (p_graph.should_dump()) {
 		lighting.describe(get_name(), "Composite the G-buffer using clustered lights and shadow views");
 	}
+	lighting.read_binding(resources.deferred_lighting_pipeline);
+	lighting.read_binding(resources.deferred_lighting_uniform_set);
 	lighting.read(shadow_views);
 	lighting.read(camera);
 	for (ResourceHandle atlas : frame.shadow_atlases) {
@@ -121,6 +124,10 @@ void DeferredLightingFeature::add_passes(FrameGraph &p_graph, SceneContext &p_sc
 	lighting.record([](FrameGraph::PassContext &p_pass, void *p_data) {
 		auto &self = *static_cast<DeferredLightingFeature *>(p_data);
 		RenderingDevice *rd = RD::get_singleton();
+		if (!p_pass.check_binding(self.resources.deferred_lighting_pipeline, "pipeline") ||
+				!p_pass.check_binding(self.resources.deferred_lighting_uniform_set, "lighting set")) {
+			return;
+		}
 		const auto &inputs = self.passes.deferred_inputs;
 		const RID set = inputs.create(p_pass, self.resources.deferred_lighting_shader, self.resources.deferred_dfg_sampler);
 		if (set.is_null()) {

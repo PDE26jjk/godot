@@ -62,6 +62,8 @@ struct ClusteredFramePasses {
 	Vector<ResourceHandle> clusters;
 	Vector<ResourceHandle> gbuffer;
 	ResourceHandle depth;
+	ResourceHandle lighting_camera;
+	PassHandle command_pass;
 	ResourceHandle lit_color;
 	ResourceHandle scene_color;
 	ResourceHandle scene_records;
@@ -233,6 +235,7 @@ struct ClusteredDrawState {
 	RID forward_pbr_packed_shader;
 	RID indirect_sampler;
 
+	void declare_draw_bindings(FrameGraph::PassBuilder &p_pass) const;
 	struct LightingSets {
 		ClusteredDrawState &resources;
 		FrameGraph::PassContext &pass;

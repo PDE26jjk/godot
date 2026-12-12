@@ -48,7 +48,7 @@ class OpaqueGBufferFeature : public RenderFeature {
 public:
 	explicit OpaqueGBufferFeature(ClusteredFramePasses &p_passes, ClusteredSurfaceResources &p_resources) :
 			passes(p_passes), resources(p_resources) {}
-	StringName get_name() const override { return "opaque_gbuffer"; }
+	StringName get_name() const override { return SNAME("opaque_gbuffer"); }
 	Vector<StringName> get_requirements() const override {
 		return { StringName("surface_routing"), StringName("gpu_scene_command") };
 	}

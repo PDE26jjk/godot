@@ -35,6 +35,7 @@
 
 #include "core/string/ustring.h"
 #include "core/templates/hash_map.h"
+#include "core/templates/hash_set.h"
 #include "core/templates/local_vector.h"
 #include "core/templates/vector.h"
 
@@ -164,6 +165,9 @@ public:
 		}
 		bool publish_external_texture(ResourceHandle p_handle, RID p_texture);
 		void set_counters(const Dictionary &p_counters);
+		// External draw state has no transient lifetime, but still needs provenance.
+		bool check_binding(RID p_rid, const char *p_role);
+		void publish_binding(PassHandle p_consumer, RID p_set);
 		// The returned set is borrowed from the viewport graph.
 		RID uniform_set(RID p_shader, uint32_t p_index, const Vector<RD::Uniform> &p_uniforms,
 				const Vector<ResourceHandle> &p_resources, const Vector<uint32_t> &p_history_frames = {});
@@ -182,6 +186,7 @@ public:
 		Vector<String> side_effects;
 		Variant counters;
 		Variant diagnostics;
+		HashSet<RID> external_bindings;
 		PassKind kind = PASS_RASTER;
 		StageAnchor anchor = ANCHOR_UPDATE;
 		uint32_t insertion_index = 0;
@@ -245,6 +250,7 @@ public:
 		bool is_valid() const { return graph != nullptr; }
 
 		void read(ResourceHandle p_resource);
+		void read_binding(RID p_rid);
 		void read_optional(ResourceHandle p_resource);
 		void read_optional(const StringName &p_binding, ResourceHandle p_resource);
 		// Reads the value this resource has at this point of the frame, even if a
@@ -418,6 +424,7 @@ public:
 
 	void set_validation_enabled(bool p_enabled) { validation_enabled = p_enabled; }
 	bool is_validation_enabled() const { return validation_enabled; }
+	bool audits_bindings() const { return validation_enabled || should_dump(); }
 
 	// The report of one call: the schedule in order, the passes that were removed
 	// with their reason, the lifetime of every resource, the pooled slot of each

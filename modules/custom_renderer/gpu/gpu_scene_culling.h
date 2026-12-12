@@ -270,6 +270,7 @@ public:
 	void record_cull(RD::ComputeListID p_list, RID p_uniform_set, uint32_t p_entry_count);
 	void release();
 
+	RID get_pipeline() const { return pipeline; }
 	RID get_entry_buffer() const;
 	RID get_command_buffer() const;
 	RID get_count_buffer() const;

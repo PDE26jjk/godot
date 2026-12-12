@@ -54,7 +54,7 @@ class ForwardSurfaceFeature : public RenderFeature {
 public:
 	explicit ForwardSurfaceFeature(ClusteredFramePasses &p_passes, ClusteredDrawState &p_resources) :
 			passes(p_passes), resources(p_resources) {}
-	StringName get_name() const override { return "forward_surface"; }
+	StringName get_name() const override { return SNAME("forward_surface"); }
 	Vector<StringName> get_requirements() const override { return { StringName("deferred_lighting") }; }
 	void prepare_resources(SceneContext &p_scene) override;
 	void declare_bindings(ShadingBindings &p_bindings) override {

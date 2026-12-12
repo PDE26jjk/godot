@@ -58,6 +58,10 @@ void LightClusterFeature::add_passes(FrameGraph &p_graph, SceneContext &p_scene)
 		pass.describe(get_name(), "Deferred shading and forward lighting use clustered lights");
 	}
 	pass.depends_on(clear.get_handle());
+	pass.read_binding(builder.get_pipeline());
+	pass.read_binding(builder.get_uniform_set());
+	pass.write(p_graph.external_buffer(SNAME("Cluster Scan Sums"), builder.get_sums_buffer()));
+	pass.write(p_graph.external_buffer(SNAME("Cluster Light State"), builder.get_light_state_buffer()));
 	pass.read(counts_cleared);
 	pass.read(runtime_cleared);
 	pass.read(p_graph.external_buffer(SNAME("Cluster Camera"), resources.camera_uniform_buffer));
@@ -75,6 +79,9 @@ void LightClusterFeature::add_passes(FrameGraph &p_graph, SceneContext &p_scene)
 	}
 	pass.record([](FrameGraph::PassContext &p_pass, void *p_data) {
 		auto &self = *static_cast<LightClusterFeature *>(p_data);
-		self.resources.clustered_light_builder->record(p_pass.compute_list, self.resources.deferred_light_count);
+		ClusteredLightBuilder &lights = *self.resources.clustered_light_builder;
+		if (p_pass.check_binding(lights.get_pipeline(), "cluster pipeline") && p_pass.check_binding(lights.get_uniform_set(), "cluster set")) {
+			lights.record(p_pass.compute_list, self.resources.deferred_light_count);
+		}
 	}, this);
 }

@@ -56,6 +56,9 @@ void FallbackSurfaceFeature::add_passes(FrameGraph &p_graph, SceneContext &p_sce
 	// Before the first scene conversion, a forward pipeline may already be
 	// ready even though this frame has no G-buffer or lighting producer.
 	state.forward_inputs[0] = p_scene.get_shading_bindings().read_set(pass, SNAME("forward_surface"), true);
+	if (p_graph.audits_bindings()) {
+		resources.declare_draw_bindings(pass);
+	}
 	pass.read(lists.draws);
 	pass.read(lists.batches);
 	pass.read(state.batch_commands);
@@ -104,6 +107,11 @@ void FallbackSurfaceFeature::_record(FrameGraph::PassContext &p_pass) {
 					0)) {
 			return;
 		}
+		if (p_pass.graph->audits_bindings() && (!p_pass.check_binding(group.pipeline, "pipeline") ||
+					!p_pass.check_binding(group.uniform_set, "batch set") || !p_pass.check_binding(group.vertex_array, "vertex array") ||
+					!p_pass.check_binding(group.index_array, "index array"))) {
+			return;
+		}
 		RendererStatistics::get_singleton().record_pipeline_bind();
 		rd->draw_list_bind_render_pipeline(draw_list, group.pipeline);
 		RendererStatistics::get_singleton().record_material_bind();
@@ -143,6 +151,11 @@ void FallbackSurfaceFeature::_record(FrameGraph::PassContext &p_pass) {
 
 	auto draw_direct_item = [&](const DrawItem &item, RD::DrawListID p_draw_list) {
 		if (item.pipeline.is_null() || item.material_uniform_set.is_null()) {
+			return;
+		}
+		if (p_pass.graph->audits_bindings() && (!p_pass.check_binding(item.pipeline, "pipeline") ||
+					!p_pass.check_binding(item.material_uniform_set, "material set") || !p_pass.check_binding(item.vertex_array, "vertex array") ||
+					(item.index_array.is_valid() && !p_pass.check_binding(item.index_array, "index array")))) {
 			return;
 		}
 		RendererStatistics::get_singleton().record_pipeline_bind();

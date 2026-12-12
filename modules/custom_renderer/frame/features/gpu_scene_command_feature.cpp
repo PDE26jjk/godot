@@ -77,6 +77,7 @@ void GPUSceneCommandFeature::add_passes(FrameGraph &p_graph, SceneContext &p_sce
 		auto &state = self.passes;
 		state.scene_cull_set = self.resources.scene_culling->prepare_cull(p_pass.buffer(state.scene_records),
 				p_pass.read_list<GPUScene::VisibleInstance>(self.passes.routed.scene_instances));
+		p_pass.publish_binding(state.command_pass, state.scene_cull_set);
 		if (!state.scene_cull_set.is_valid()) {
 			p_pass.error = "GPU scene visibility upload or bindings failed";
 		}
@@ -86,6 +87,8 @@ void GPUSceneCommandFeature::add_passes(FrameGraph &p_graph, SceneContext &p_sce
 	if (p_graph.should_dump()) {
 		commands.describe(get_name(), vformat("%d visible GPU scene instances", resources.scene_store->registrations.scene_entries.size()));
 	}
+	frame.command_pass = commands.get_handle();
+	commands.read_binding(resources.scene_culling->get_pipeline());
 	commands.depends_on(upload.get_handle());
 	commands.read(entries);
 	commands.read(frame.scene_records);
@@ -98,6 +101,10 @@ void GPUSceneCommandFeature::add_passes(FrameGraph &p_graph, SceneContext &p_sce
 		RenderingDevice *device = RD::get_singleton();
 		if (self.resources.scene_statistics_enabled) {
 			device->capture_timestamp("CR: Scene Commands GPU Begin");
+		}
+		if (!p_pass.check_binding(state.scene_cull_set, "scene culling set") ||
+				!p_pass.check_binding(self.resources.scene_culling->get_pipeline(), "scene culling pipeline")) {
+			return;
 		}
 		self.resources.scene_culling->record_cull(p_pass.compute_list, state.scene_cull_set, self.resources.scene_store->registrations.scene_entries.size());
 		if (self.resources.scene_statistics_enabled) {

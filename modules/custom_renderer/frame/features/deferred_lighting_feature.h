@@ -45,7 +45,7 @@ class DeferredLightingFeature : public RenderFeature {
 public:
 	explicit DeferredLightingFeature(ClusteredFramePasses &p_passes, ClusteredLightingState &p_resources, bool &p_deferred_active) :
 			passes(p_passes), resources(p_resources), deferred_active(p_deferred_active) {}
-	StringName get_name() const override { return "deferred_lighting"; }
+	StringName get_name() const override { return SNAME("deferred_lighting"); }
 	Vector<StringName> get_requirements() const override {
 		return { StringName("opaque_gbuffer"), StringName("light_cluster") };
 	}

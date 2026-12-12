@@ -43,7 +43,7 @@ class ShadowMapFeature : public RenderFeature {
 public:
 	explicit ShadowMapFeature(ClusteredFramePasses &p_passes) :
 			passes(p_passes) {}
-	StringName get_name() const override { return "shadow_map"; }
+	StringName get_name() const override { return SNAME("shadow_map"); }
 	void add_passes(FrameGraph &p_graph, SceneContext &p_scene) override;
 
 	static void add_host_pass(CustomShadingStrategy::Frame &p_frame);

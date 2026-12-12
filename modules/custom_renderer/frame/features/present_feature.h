@@ -43,7 +43,7 @@ class PresentFeature : public RenderFeature {
 public:
 	explicit PresentFeature(ClusteredFramePasses &p_passes) :
 			passes(p_passes) {}
-	StringName get_name() const override { return "present"; }
+	StringName get_name() const override { return SNAME("present"); }
 	void add_passes(FrameGraph &p_graph, SceneContext &p_scene) override;
 
 	Vector<StringName> get_requirements() const override { return { StringName("material_compatibility") }; }

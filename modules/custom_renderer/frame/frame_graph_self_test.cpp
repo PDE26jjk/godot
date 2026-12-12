@@ -820,6 +820,10 @@ bool undeclared_access_self_test(String &r_error) {
 				(report.kind == FrameGraph::ValidationReport::UNDECLARED_ACCESS &&
 						report.message.contains("undeclared"));
 	}
+	if (!check(!context.check_binding(RID::from_uint64(42), "test binding") && !context.error.is_empty() &&
+						graph.get_reports().size() >= 2, "a raw undeclared binding escaped validation", r_error)) {
+		return false;
+	}
 	if (!check(reported, "the undeclared access was not reported", r_error)) {
 		return false;
 	}

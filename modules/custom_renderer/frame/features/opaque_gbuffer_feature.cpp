@@ -449,6 +449,26 @@ void OpaqueGBufferFeature::add_passes(FrameGraph &p_graph, SceneContext &p_scene
 		pass.describe(get_name(), vformat("%d deferred draw items, %d GPU scene instances",
 				frame.deferred_draws, resources.scene_store->registrations.scene_entries.size()));
 	}
+	if (p_graph.audits_bindings()) {
+		for (const auto &item : resources.draw_items) {
+			if (item.deferred_eligible) {
+				pass.read_binding(item.deferred_pipeline);
+				pass.read_binding(item.deferred_uniform_set);
+				pass.read_binding(item.vertex_array);
+				pass.read_binding(item.index_array);
+			}
+		}
+		if (frame.scene_commands.is_valid()) {
+			pass.read_binding(frame.scene_surface_set);
+			for (RID pipeline : resources.scene_group_pipelines) {
+				pass.read_binding(pipeline);
+			}
+			for (uint32_t i = 0; i < resources.geometry_pool->get_page_count(); ++i) {
+				pass.read_binding(resources.geometry_pool->get_page_vertex_array(i));
+				pass.read_binding(resources.geometry_pool->get_page_index_array(i));
+			}
+		}
+	}
 	pass.read(passes.routed.draws);
 	if (frame.scene_commands.is_valid()) {
 		pass.read(frame.scene_records);
@@ -502,6 +522,11 @@ void OpaqueGBufferFeature::_record(FrameGraph::PassContext &p_pass) {
 					scene_vertex_array.is_null() || scene_index_array.is_null()) {
 				continue;
 			}
+			if (p_pass.graph->audits_bindings() && (!p_pass.check_binding(resources.scene_group_pipelines[scene_cull_class], "scene pipeline") ||
+						!p_pass.check_binding(passes.scene_surface_set, "scene set") || !p_pass.check_binding(scene_vertex_array, "vertex array") ||
+						!p_pass.check_binding(scene_index_array, "index array"))) {
+				break;
+			}
 			rd->draw_list_bind_render_pipeline(surface_draw_list,
 					resources.scene_group_pipelines[scene_cull_class]);
 			rd->draw_list_bind_uniform_set(surface_draw_list,
@@ -526,6 +551,11 @@ void OpaqueGBufferFeature::_record(FrameGraph::PassContext &p_pass) {
 			continue;
 		}
 		RendererStatistics::get_singleton().record_pipeline_bind();
+		if (p_pass.graph->audits_bindings() && (!p_pass.check_binding(item.deferred_pipeline, "pipeline") ||
+					!p_pass.check_binding(item.deferred_uniform_set, "surface set") || !p_pass.check_binding(item.vertex_array, "vertex array") ||
+					(item.index_array.is_valid() && !p_pass.check_binding(item.index_array, "index array")))) {
+			break;
+		}
 		rd->draw_list_bind_render_pipeline(surface_draw_list, item.deferred_pipeline);
 		RendererStatistics::get_singleton().record_material_bind();
 		rd->draw_list_bind_uniform_set(surface_draw_list, item.deferred_uniform_set, 0);

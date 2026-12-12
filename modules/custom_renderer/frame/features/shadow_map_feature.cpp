@@ -40,7 +40,8 @@ void ShadowMapFeature::add_passes(FrameGraph &p_graph, SceneContext &p_scene) {
 
 void ShadowMapFeature::add_host_pass(CustomShadingStrategy::Frame &p_frame) {
 	FrameGraph &graph = p_frame.graph;
-	if (OS::get_singleton()->get_environment("CUSTOM_RENDERER_DISABLE_SHADOWS") == "1") {
+	static const bool disabled = OS::get_singleton()->get_environment("CUSTOM_RENDERER_DISABLE_SHADOWS") == "1";
+	if (disabled) {
 		graph.skip_pass("Shadow Maps", ANCHOR_SHADOWS, "Shadow-map feature disabled");
 		return;
 	}

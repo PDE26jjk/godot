@@ -155,13 +155,18 @@ bool RenderFeatureRegistry::initialize(String &r_error) {
 		return false;
 	}
 	active.clear();
+	publishers.clear();
 	feature_mask = 0;
 	for (RenderFeature *feature : ordered) {
 		const StringName name = feature->get_name();
 		active.push_back(name);
 		bool shading = bindings.layouts.has(name);
 		for (const auto &entry : bindings.entries) {
-			shading |= entry.value.producer == name;
+			if (entry.value.producer == name) {
+				shading = true;
+				publishers.push_back(feature);
+				break;
+			}
 		}
 		for (const auto &entry : surface_outputs.registrations) {
 			shading |= entry.feature == name;
@@ -199,8 +204,8 @@ void RenderFeatureRegistry::build(SceneContext &p_scene) {
 	graph.account_preparation(OS::get_singleton()->get_ticks_usec() - start_prepare);
 	auto &frame_bindings = p_scene.get_shading_bindings();
 	frame_bindings._begin(bindings, p_scene.get_graph());
-	if (!bindings.entries.is_empty() || p_scene.get_graph().is_validation_enabled()) {
-		for (RenderFeature *feature : ordered) {
+	if (!publishers.is_empty() || graph.is_validation_enabled()) {
+		for (RenderFeature *feature : (graph.is_validation_enabled() ? ordered : publishers)) {
 			frame_bindings.publisher = feature->get_name();
 			feature->publish_bindings(p_scene);
 		}
