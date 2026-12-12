@@ -197,6 +197,7 @@ void SurfaceRoutingFeature::prepare_resources(SceneContext &p_scene) {
 		const uint64_t object_identity = uint64_t(reinterpret_cast<uintptr_t>(instance));
 		const float instance_depth = (instance->transform.origin - camera_origin).dot(camera_forward);
 
+		bool conversion_pending = false;
 		bool scene_registerable = resources.scene_gpu_active &&
 				base_type == RSE::INSTANCE_MESH && !skinned && !blend_shape &&
 				!editor_overlay && !multimesh.is_valid();
@@ -391,6 +392,7 @@ void SurfaceRoutingFeature::prepare_resources(SceneContext &p_scene) {
 						geometry_range = allocation.range;
 						pooled_surface_count++;
 					} else {
+						conversion_pending |= reason == "geometry_pending";
 						unsupported_layout_count += reason == "unsupported_geometry_layout" ? 1 : 0;
 					}
 				} else {
@@ -718,7 +720,10 @@ void SurfaceRoutingFeature::prepare_resources(SceneContext &p_scene) {
 			}
 		}
 
-		if (scene_registerable && !pending_scene_records.is_empty()) {
+		// Partial registrations are persistent. Keep drawing this instance on
+		// the CPU until its outstanding conversions have settled, or the timing
+		// of worker completion permanently determines its covered surfaces.
+		if (scene_registerable && !conversion_pending && !pending_scene_records.is_empty()) {
 			Vector<uint8_t> surface_covered;
 			surface_covered.resize(surface_count);
 			surface_covered.fill(0);

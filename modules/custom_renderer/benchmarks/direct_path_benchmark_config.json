@@ -9,7 +9,7 @@
   "renderer_method": "custom_clustered",
   "rendering_driver": "vulkan",
   "viewport": [1280, 720],
-  "msaa": 4,
+  "msaa": 0,
   "warmup_frames": 300,
   "measured_frames": 120,
   "repeat_count": 3,

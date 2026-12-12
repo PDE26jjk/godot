@@ -110,6 +110,8 @@ const char *const COUNTER_KEYS[] = {
 	"pipeline_pre_draw_wait_usec",
 	"active_pipeline_cache_size",
 	"live_surface_variants",
+	"frame_graph_declare_usec",
+	"frame_graph_compile_usec",
 	"batching_frame_slot",
 	"batching_instance_records",
 	"batching_material_records",
@@ -792,6 +794,13 @@ bool DirectPathBenchmark::_collect_frame_sample(double p_frame_msec, String &r_e
 	sample.structural_counters.erase("geometry_conversion_usec");
 	sample.structural_counters.erase("geometry_upload_usec");
 	sample.structural_counters.erase("material_page_upload_usec");
+	// Timing varies with scheduling, even when every submitted command is identical.
+	sample.structural_counters.erase("shadow_view_build_usec");
+	sample.structural_counters.erase("shadow_primary_view_usec");
+	sample.structural_counters.erase("shadow_reuse_view_usec");
+	sample.structural_counters.erase("shadow_gpu_setup_usec");
+	sample.structural_counters.erase("shadow_submit_usec");
+	sample.structural_counters.erase("shadow_cpu_usec");
 	samples.push_back(sample);
 	measured_frame_count++;
 	return true;

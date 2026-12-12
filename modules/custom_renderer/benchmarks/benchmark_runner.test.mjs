@@ -6,6 +6,7 @@ import {
   buildComparableSignature,
   buildMarkdownSummary,
   buildProcessArguments,
+  graphBudget,
   mean,
   median,
   normalizeConfig,
@@ -118,6 +119,20 @@ test("comparability includes environment and benchmark configuration", () => {
   const mismatch = createRun(12, 6);
   mismatch.config.msaa = 8;
   assert.notEqual(buildComparableSignature(first), buildComparableSignature(mismatch));
+});
+
+test("graph budget pairs declaration and compilation on each individual frame", () => {
+  const sample = (declare, compile) => ({
+    counters: { frame_graph_declare_usec: declare, frame_graph_compile_usec: compile },
+  });
+  assert.equal(graphBudget([{ samples: [{ counters: {} }] }]), null);
+  const runs = [{ samples: [sample(90, 10), sample(10, 90)] }];
+  assert.equal(graphBudget(runs).passed, true);
+  runs.push({ samples: [sample(99, 2)] });
+  assert.deepEqual(graphBudget(runs), {
+    samples: 3, median_usec: 100, p95_usec: 101, max_usec: 101,
+    budget_usec: 100, over_budget_frames: 1, passed: false,
+  });
 });
 
 test("structural counters must match exactly", () => {

@@ -241,6 +241,29 @@ export function findDominantStage(runs, metric) {
   return dominant;
 }
 
+export function graphBudget(runs) {
+  const samples = runs.flatMap((run) => run.samples ?? []);
+  if (!samples.length) return null;
+  const times = [];
+  for (const { counters } of samples) {
+    const declare = counters?.frame_graph_declare_usec;
+    const compile = counters?.frame_graph_compile_usec;
+    if (!Number.isFinite(declare) || !Number.isFinite(compile)) return null;
+    times.push(declare + compile);
+  }
+  const limit = 100;
+  const over = times.filter((time) => time > limit).length;
+  return {
+    samples: times.length,
+    median_usec: median(times),
+    p95_usec: percentile(times, 0.95),
+    max_usec: Math.max(...times),
+    budget_usec: limit,
+    over_budget_frames: over,
+    passed: over === 0,
+  };
+}
+
 export function buildAggregate(runs, config, comparable, countersEqual, stability) {
   const status = comparable && countersEqual
     ? (stability.state === "stable" ? "success" : "unstable")
@@ -255,6 +278,7 @@ export function buildAggregate(runs, config, comparable, countersEqual, stabilit
       signatures: runs.map(buildComparableSignature),
     },
     structural_counters_identical: countersEqual,
+    frame_graph_budget: graphBudget(runs),
     stability,
     dominant: {
       cpu: findDominantStage(runs, "cpu"),
@@ -295,6 +319,17 @@ export function buildMarkdownSummary(aggregate) {
       `${run.summary.total_cpu.p95_msec.toFixed(3)} ms | ` +
       `${run.summary.total_gpu.median_msec.toFixed(3)} ms | ` +
       `${run.summary.total_gpu.p95_msec.toFixed(3)} ms |`,
+    );
+  }
+  const graph = aggregate.frame_graph_budget;
+  if (graph) {
+    lines.push(
+      "",
+      "## Frame Graph Declaration and Compilation",
+      "",
+      "- Median " + graph.median_usec + " us, p95 " + graph.p95_usec + " us, maximum " + graph.max_usec + " us.",
+      "- " + graph.over_budget_frames + " of " + graph.samples + " frames exceeded " + graph.budget_usec + " us.",
+      "- Per-frame budget " + (graph.passed ? "passed" : "failed") + ".",
     );
   }
   lines.push(
