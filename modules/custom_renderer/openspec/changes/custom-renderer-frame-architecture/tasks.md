@@ -60,7 +60,7 @@
 
 ## 8. Engine Capabilities
 
-- [ ] 8.1 Add a public way to advance a subpass from a draw list to `RenderingDevice`, record the attachment set of a pass in the pass record, and let the frame graph merge adjacent raster passes that share attachments into one multipass framebuffer; verify that a merged frame records the same images as the unmerged one. Until this task runs, every pass records its own list (design decision 2).
+- [x] 8.1 Add a public way to advance a subpass from a draw list to `RenderingDevice`, record the attachment set of a pass in the pass record, and let the frame graph merge adjacent raster passes that share attachments into one multipass framebuffer; verify that a merged frame records the same images as the unmerged one. Until this task runs, every pass records its own list (design decision 2).
 - [ ] 8.2 Add a queue assignment to the frame graph: a pass kind for asynchronous compute, the fences at the synchronization points and the report in the dump; verify on a device with a second queue family that the pass overlaps, and that a device without one runs it on the graphics queue.
 - [ ] 8.3 Record frame graph passes on worker threads with `draw_list_begin_split()` and the secondary command buffers of the device graph; verify that the recorded order and the images are unchanged.
 - [ ] 8.4 Add placed resource creation to `RenderingDeviceDriver` and the three backends, and let the frame graph alias transient storage with disjoint lifetimes; verify that an aliased frame matches the non-aliased one.

@@ -137,6 +137,7 @@ public:
 		// or a copy pass none: the engine post process opens its own, and a copy is
 		// forbidden inside a list of any kind.
 		RD::DrawListID draw_list = 0;
+		uint32_t subpass = 0;
 		RD::ComputeListID compute_list = 0;
 		RD::RaytracingListID raytracing_list = 0;
 
@@ -208,6 +209,9 @@ public:
 		RID framebuffer;
 		Vector<ResourceHandle> attachments;
 		bool has_render_target = false;
+		bool merge_colors = false;
+		uint32_t subpass = 0;
+		uint32_t subpass_count = 1;
 		RD::DrawFlags draw_flags = RD::DRAW_DEFAULT_ALL;
 		Vector<Color> clear_colors;
 		float clear_depth = 1.0f;
@@ -291,6 +295,8 @@ public:
 		// A statement about this pass, not about a resource: it runs even when
 		// nothing reads what it writes. The dump marks it.
 		void keep();
+		// Opt in only when the callback selects its pipeline for the compiled subpass.
+		void allow_color_subpasses();
 	};
 
 	FrameGraph();
@@ -608,6 +614,7 @@ private:
 	bool _order_passes(String &r_error);
 	void _cull_passes();
 	void _assign_lifetimes();
+	void _merge_color_passes();
 	void _assign_pool();
 	// Fills a slot with the identity of one resource. The RID is created later, on
 	// the first use, so a slot no pass touches allocates nothing.

@@ -269,7 +269,7 @@ RID FrameGraph::get_pass_framebuffer(PassHandle p_handle) {
 		return pass->framebuffer;
 	}
 	Vector<RID> textures;
-	Vector<uint64_t> key{ frame_size.view_count };
+	Vector<uint64_t> key{ frame_size.view_count, pass->subpass_count };
 	for (ResourceHandle attachment : pass->attachments) {
 		if (!_check_declared_access(p_handle, attachment, "framebuffer attachment")) {
 			return RID();
@@ -284,7 +284,19 @@ RID FrameGraph::get_pass_framebuffer(PassHandle p_handle) {
 	if (cached.is_valid()) {
 		return cached;
 	}
-	const RID fb = RD::get_singleton()->framebuffer_create(textures, RD::INVALID_ID, frame_size.view_count);
+	RID fb;
+	if (pass->subpass_count > 1) {
+		RD::FramebufferPass colors;
+		for (int i = 0; i < textures.size(); ++i) {
+			colors.color_attachments.push_back(i);
+		}
+		Vector<RD::FramebufferPass> subpasses;
+		subpasses.resize(pass->subpass_count);
+		subpasses.fill(colors);
+		fb = RD::get_singleton()->framebuffer_create_multipass(textures, subpasses, RD::INVALID_ID, frame_size.view_count);
+	} else {
+		fb = RD::get_singleton()->framebuffer_create(textures, RD::INVALID_ID, frame_size.view_count);
+	}
 	if (fb.is_valid()) {
 		bindings.push_back({ fb, key, true, stand_in_number });
 	}
@@ -316,10 +328,10 @@ bool FrameGraph::execute(String &r_error) {
 
 		// A pass states where it draws when the frame has more than one target; a pass
 		// that states none uses the target of the call.
-		const RID target = pass.kind == PASS_RASTER ? get_pass_framebuffer(entry.pass) : RID();
+		const RID target = pass.kind == PASS_RASTER && !pass.subpass ? get_pass_framebuffer(entry.pass) : RID();
 		const RD::DrawFlags flags = pass.has_render_target ? pass.draw_flags : render_flags;
 		const Vector<Color> &clears = pass.has_render_target ? pass.clear_colors : render_clear_colors;
-		if (pass.kind == PASS_RASTER && !target.is_valid()) {
+		if (pass.kind == PASS_RASTER && !pass.subpass && !target.is_valid()) {
 			r_error = vformat("execute: the raster pass %s has no render target.", pass.name);
 			return false;
 		}
@@ -329,8 +341,10 @@ bool FrameGraph::execute(String &r_error) {
 			continue;
 		}
 
-		// One marker per pass, so the profiler shows the graph and not a block.
-		RENDER_TIMESTAMP("CR: " + pass.name);
+		// RenderingDevice cannot emit timestamps inside an active draw list.
+		if (!pass.subpass) {
+			RENDER_TIMESTAMP("CR: " + pass.name);
+		}
 
 		PassContext context;
 		context.graph = this;
@@ -343,13 +357,20 @@ bool FrameGraph::execute(String &r_error) {
 		const uint64_t started = timing ? OS::get_singleton()->get_ticks_usec() : 0;
 		switch (pass.kind) {
 			case PASS_RASTER: {
-				context.draw_list = rd->draw_list_begin(target, flags, clears, pass.clear_depth, pass.clear_stencil);
+				context.subpass = pass.subpass;
+				context.draw_list = pass.subpass ? rd->draw_list_switch_to_next_pass() :
+						rd->draw_list_begin(target, flags, clears, pass.clear_depth, pass.clear_stencil);
 				if (context.draw_list == RD::INVALID_ID) {
+					if (pass.subpass) {
+						rd->draw_list_end();
+					}
 					r_error = vformat("execute: the raster pass %s cannot open its draw list.", pass.name);
 					return false;
 				}
 				pass.record(context, pass.record_userdata);
-				rd->draw_list_end();
+				if (pass.subpass + 1 == pass.subpass_count || !context.error.is_empty()) {
+					rd->draw_list_end();
+				}
 			} break;
 			case PASS_COMPUTE: {
 				context.compute_list = rd->compute_list_begin();
@@ -714,6 +735,13 @@ void FrameGraph::PassBuilder::record(PassRecordFunction p_callback, void *p_user
 	ERR_FAIL_NULL(record);
 	record->record = p_callback;
 	record->record_userdata = p_userdata;
+}
+
+void FrameGraph::PassBuilder::allow_color_subpasses() {
+	ERR_FAIL_NULL(graph);
+	PassRecord *pass = graph->_get_pass(get_handle(), "allow_color_subpasses");
+	ERR_FAIL_COND(!pass || pass->kind != PASS_RASTER);
+	pass->merge_colors = true;
 }
 
 void FrameGraph::PassBuilder::keep() {

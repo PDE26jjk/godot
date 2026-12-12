@@ -1713,6 +1713,94 @@ struct SnapshotProbe {
 	RID snapshot;
 };
 
+bool device_subpass_test(String &r_error) {
+	RenderingDevice *rd = RD::get_singleton();
+	Ref<RDShaderFile> file;
+	file.instantiate();
+	if (file->parse_versions_from_text(R"glsl(#[vertex]
+#version 450
+void main() {
+	const vec2 vertices[3] = vec2[](vec2(-1,-1), vec2(3,-1), vec2(-1,3));
+	gl_Position = vec4(vertices[gl_VertexIndex], 0, 1);
+}
+#[fragment]
+#version 450
+layout(location = 0) out vec4 color;
+layout(push_constant, std430) uniform Parameters { uint layer; };
+void main() {
+	if (layer == 1u && gl_FragCoord.x < 4.0) discard;
+	color = layer == 0u ? vec4(1,0,0,1) : vec4(0,1,0,1);
+}
+)glsl") != OK) {
+		r_error = "Subpass test shader failed to compile.";
+		return false;
+	}
+	const RID shader = rd->shader_create_from_spirv(file->get_spirv_stages(), "SubpassParity");
+	Vector<uint8_t> reference;
+	bool valid = shader.is_valid();
+	for (int merged = 0; merged <= 1 && valid; ++merged) {
+		FrameGraph graph;
+		graph.begin_frame(make_frame(Vector2i(8, 8)));
+		TextureDesc desc;
+		desc.usage_bits |= RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT;
+		const auto color = graph.create_texture("Subpass color", desc);
+		graph.export_resource(color);
+		struct Draw {
+			uint32_t layer;
+			RID pipeline;
+		} draws[2];
+		PassHandle handles[2];
+		for (uint32_t i = 0; i < 2; ++i) {
+			auto pass = graph.add_pass(i ? "Green half" : "Red base", PASS_RASTER, ANCHOR_OPAQUE);
+			handles[i] = pass.get_handle();
+			pass.write(color);
+			pass.render_target(Vector<ResourceHandle>{ color }, i ? RD::DRAW_DEFAULT_ALL : RD::DRAW_CLEAR_COLOR_0, { Color() });
+			if (merged) {
+				pass.allow_color_subpasses();
+			}
+			if (i) {
+				pass.depends_on(handles[0]);
+			}
+			draws[i].layer = i;
+			pass.record([](FrameGraph::PassContext &p, void *p_data) {
+				const Draw &draw = *static_cast<Draw *>(p_data);
+				RenderingDevice *device = RD::get_singleton();
+				device->draw_list_bind_render_pipeline(p.draw_list, draw.pipeline);
+				device->draw_list_set_push_constant(p.draw_list, &draw.layer, sizeof(uint32_t));
+				device->draw_list_draw(p.draw_list, false, 1, 3);
+			}, &draws[i]);
+		}
+		valid = graph.compile(r_error);
+		for (int i = 0; i < 2 && valid; ++i) {
+			const auto *pass = graph.get_pass(handles[i]);
+			const RID fb = graph.get_pass_framebuffer(handles[i]);
+			valid = fb.is_valid() && pass->subpass == uint32_t(i * merged) && pass->subpass_count == uint32_t(merged + 1);
+			if (valid) {
+				draws[i].pipeline = rd->render_pipeline_create(shader, rd->framebuffer_get_format(fb), RD::INVALID_FORMAT_ID,
+						RD::RENDER_PRIMITIVE_TRIANGLES, RD::PipelineRasterizationState(), RD::PipelineMultisampleState(),
+						RD::PipelineDepthStencilState(), RD::PipelineColorBlendState::create_disabled(1), 0, pass->subpass);
+				valid = draws[i].pipeline.is_valid();
+			}
+		}
+		valid = valid && graph.execute(r_error);
+		if (valid) {
+			const Vector<uint8_t> pixels = rd->texture_get_data(graph.get_texture_rid(color), 0);
+			valid = pixels.size() == 256 && pixels[0] == 255 && pixels[29] == 255 && (!merged || pixels == reference);
+			reference = pixels;
+		}
+		for (const Draw &draw : draws) {
+			if (draw.pipeline.is_valid()) {
+				rd->free_rid(draw.pipeline);
+			}
+		}
+		graph.end_frame();
+	}
+	if (shader.is_valid()) {
+		rd->free_rid(shader);
+	}
+	return check(valid, "merged and unmerged color passes produced different pixels", r_error);
+}
+
 bool device_external_snapshot_test(String &r_error) {
 	RenderingDevice *rd = RD::get_singleton();
 	RD::TextureFormat format;
@@ -2010,7 +2098,7 @@ bool run_frame_graph_device_self_test(String &r_error) {
 		return false;
 	}
 	graph.end_frame();
-	return device_external_snapshot_test(r_error) && device_snapshot_self_test(r_error) && device_simulation_self_test(r_error) &&
+	return device_subpass_test(r_error) && device_external_snapshot_test(r_error) && device_snapshot_self_test(r_error) && device_simulation_self_test(r_error) &&
 			device_history_self_test(r_error) && device_indirect_self_test(r_error) &&
 			ShadingBindings::run_device_self_test(r_error) &&
 			ShadingBindings::run_descriptor_self_test(r_error) &&

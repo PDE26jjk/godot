@@ -439,7 +439,10 @@ void FrameGraph::_cull_passes() {
 					if (!live[reader]) {
 						continue;
 					}
-					if (_pass_reads(pass_order[reader].index, write.resource)) {
+					const PassRecord &consumer = passes[pass_order[reader].index];
+					// A load preserves pixels not covered by the next raster draw.
+					if (_pass_reads(pass_order[reader].index, write.resource) ||
+							(consumer.draw_flags == RD::DRAW_DEFAULT_ALL && consumer.attachments.has(write.resource))) {
 						keep_pass = true;
 						break;
 					}
@@ -464,6 +467,48 @@ void FrameGraph::_cull_passes() {
 			removed.reason = "nothing reads what it writes";
 			removed_passes.push_back(removed);
 		}
+	}
+}
+
+void FrameGraph::_merge_color_passes() {
+	// Merge only explicitly compatible passes. Never cross a hook, perform a
+	// mid-group clear or turn a sampled read into a framebuffer feedback loop.
+	for (const ScheduleEntry &entry : schedule) {
+		PassRecord &pass = passes[entry.pass.index];
+		pass.subpass = 0;
+		pass.subpass_count = 1;
+	}
+	for (uint32_t i = 0; i < schedule.size();) {
+		PassRecord &first = passes[schedule[i].pass.index];
+		if (!first.merge_colors || !first.record || first.attachments.is_empty()) {
+			++i;
+			continue;
+		}
+		uint32_t end = i;
+		while (end < schedule.size()) {
+			const PassRecord &pass = passes[schedule[end].pass.index];
+			if (!pass.merge_colors || !pass.record || pass.anchor != first.anchor ||
+					pass.attachments != first.attachments || (end > i && pass.draw_flags != RD::DRAW_DEFAULT_ALL)) {
+				break;
+			}
+			bool compatible = pass.writes.size() == uint32_t(first.attachments.size());
+			for (ResourceHandle attachment : first.attachments) {
+				const ResourceRecord *resource = get_resource(attachment);
+				compatible &= resource && resource->kind == RESOURCE_TEXTURE &&
+						resource->lifetime == LIFETIME_TRANSIENT && (resource->texture.usage_bits & RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT) &&
+						_pass_writes(schedule[end].pass.index, attachment) && !_pass_reads(schedule[end].pass.index, attachment);
+			}
+			if (!compatible) {
+				break;
+			}
+			++end;
+		}
+		for (uint32_t j = i; j < end; ++j) {
+			PassRecord &pass = passes[schedule[j].pass.index];
+			pass.subpass = j - i;
+			pass.subpass_count = end - i;
+		}
+		i = MAX(end, i + 1);
 	}
 }
 
@@ -730,6 +775,7 @@ bool FrameGraph::compile(String &r_error) {
 		pass_order = std::move(expanded);
 	}
 	_cull_passes();
+	_merge_color_passes();
 	// The scan runs after the removal so that it can tell a pass that will run from
 	// one the compilation dropped.
 	if (validation_enabled) {

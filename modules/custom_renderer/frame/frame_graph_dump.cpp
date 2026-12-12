@@ -514,6 +514,7 @@ String FrameGraph::get_dump_json() const {
 						: String("null"),
 				json_string(pass.feature), json_string(pass.reason),
 				schedule[index].executed ? "true" : "false", String(", ").join(effects), pass.counters.get_type() == Variant::DICTIONARY ? JSON::stringify(pass.counters) : String("{}"));
+		out += vformat(", \"subpass\": %d, \"subpass_count\": %d", pass.subpass, pass.subpass_count);
 		Vector<String> bindings_used;
 		for (const RID binding : pass.external_bindings) {
 			bindings_used.push_back(json_string(rid_text(binding)));
