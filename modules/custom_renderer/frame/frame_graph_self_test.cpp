@@ -1713,6 +1713,138 @@ struct SnapshotProbe {
 	RID snapshot;
 };
 
+struct RayProbe {
+	RID shader;
+	RID pipeline;
+	RID sbt;
+	RID vertices;
+	RID blas;
+	RID tlas[2];
+	RID sets[2];
+	RID results[2];
+
+	~RayProbe() {
+		RenderingDevice *rd = RD::get_singleton();
+		for (RID rid : { sets[0], sets[1], results[0], results[1], tlas[0], tlas[1], blas, vertices, sbt, pipeline, shader }) {
+			if (rid.is_valid()) {
+				rd->free_rid(rid);
+			}
+		}
+	}
+
+	bool draw(String &r_error) {
+		RenderingDevice *rd = RD::get_singleton();
+		Ref<RDShaderFile> file;
+		file.instantiate();
+		if (file->parse_versions_from_text(R"glsl(#[raygen]
+#version 460
+#extension GL_EXT_ray_tracing : require
+layout(set = 0, binding = 0) uniform accelerationStructureEXT scene;
+layout(set = 0, binding = 1, std430) buffer Result { uint value; };
+layout(push_constant, std430) uniform Params { uint mask; uint flags; };
+layout(location = 0) rayPayloadEXT uint payload;
+void main() {
+	payload = 0u;
+	traceRayEXT(scene, flags, mask, 0, 0, 0, vec3(0, 0, 1), 0.001, vec3(0, 0, -1), 10.0, 0);
+	value = payload;
+}
+#[miss]
+#version 460
+#extension GL_EXT_ray_tracing : require
+layout(location = 0) rayPayloadInEXT uint payload;
+void main() { payload = 17u; }
+#[closest_hit]
+#version 460
+#extension GL_EXT_ray_tracing : require
+layout(location = 0) rayPayloadInEXT uint payload;
+void main() { payload = 42u; }
+)glsl") != OK) {
+			file->print_errors("GraphRayProbe");
+			return false;
+		}
+		shader = rd->shader_create_from_spirv(file->get_spirv_stages(), "GraphRayProbe");
+		if (shader.is_null()) {
+			return false;
+		}
+		RD::PipelineShader stage;
+		stage.shader = shader;
+		RD::HitGroup hit;
+		hit.closest_hit_shader = stage;
+		pipeline = rd->raytracing_pipeline_create(Span(&stage, 1), Span(&stage, 1), Span(&hit, 1), 1);
+		if (pipeline.is_null()) {
+			return false;
+		}
+		sbt = rd->hit_sbt_create(pipeline, 1);
+		if (sbt.is_null()) {
+			return false;
+		}
+		const auto range = rd->hit_sbt_range_alloc(sbt, 1);
+		const uint32_t group = 0;
+		if (!range || rd->hit_sbt_range_update(sbt, range, 0, Span(&group, 1)) != OK) {
+			return false;
+		}
+		const float triangle[] = { -1, -1, 0, 1, -1, 0, 0, 1, 0 };
+		vertices = rd->vertex_buffer_create(sizeof(triangle), Span(reinterpret_cast<const uint8_t *>(triangle), sizeof(triangle)),
+				RD::BUFFER_CREATION_DEVICE_ADDRESS_BIT | RD::BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT);
+		RD::AccelerationStructureGeometry geometry;
+		geometry.vertex_buffer = vertices;
+		geometry.vertex_format = RD::DATA_FORMAT_R32G32B32_SFLOAT;
+		geometry.vertex_stride = 3 * sizeof(float);
+		geometry.vertex_count = 3;
+		blas = rd->blas_create(Span(&geometry, 1), {});
+		if (blas.is_null() || rd->blas_build(blas) != OK) {
+			return false;
+		}
+		FrameGraph graph;
+		graph.begin_frame(make_frame(Vector2i(1, 1)));
+		graph.set_validation_enabled(true);
+		for (int i = 0; i < 2; ++i) {
+			RD::AccelerationStructureInstance instance;
+			instance.blas = blas;
+			instance.mask = 1;
+			instance.hit_sbt_range = range;
+			tlas[i] = rd->tlas_create(1, {});
+			if (tlas[i].is_null() || rd->tlas_build(tlas[i], Span(&instance, 1)) != OK) {
+				return false;
+			}
+			results[i] = rd->storage_buffer_create(4);
+			const auto structure = graph.external_acceleration_structure(i ? "Second TLAS" : "First TLAS", tlas[i]);
+			const auto output = graph.external_buffer(i ? "Miss" : "Hit", results[i], 4);
+			auto pass = graph.add_pass(i ? "Masked ray" : "Visible ray", PASS_RAYTRACE, ANCHOR_LIGHTING);
+			pass.trace(structure, 1u << i, RAY_FLAG_OPAQUE);
+			pass.write(output);
+			pass.read_binding(pipeline);
+			pass.read_binding(sbt);
+			pass.record([](FrameGraph::PassContext &p, void *p_data) {
+				auto &probe = *static_cast<RayProbe *>(p_data);
+				const auto *record = p.graph->get_pass(p.pass);
+				const uint32_t params[] = { record->trace_instance_mask, record->trace_flags };
+				const int index = params[0] == 1 ? 0 : 1;
+				RenderingDevice *device = RD::get_singleton();
+				Vector<RD::Uniform> uniforms;
+				uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_ACCELERATION_STRUCTURE, 0, p.acceleration_structure(record->trace_structure)));
+				uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, p.buffer(record->writes[0].resource)));
+				probe.sets[index] = device->uniform_set_create(uniforms, probe.shader, 0);
+				if (probe.sets[index].is_null() || !p.check_binding(probe.pipeline, "ray pipeline") || !p.check_binding(probe.sbt, "SBT")) {
+					p.error = "Ray probe binding failure.";
+					return;
+				}
+				device->raytracing_list_bind_raytracing_pipeline(p.raytracing_list, probe.pipeline);
+				device->raytracing_list_bind_uniform_set(p.raytracing_list, probe.sets[index], 0);
+				device->raytracing_list_set_push_constant(p.raytracing_list, params, sizeof(params));
+				device->raytracing_list_trace_rays(p.raytracing_list, 0, probe.sbt, 1, 1, 1);
+			}, this);
+		}
+		if (!graph.compile(r_error) || !graph.execute(r_error) || !graph.get_reports().is_empty()) {
+			return false;
+		}
+		const auto visible = rd->buffer_get_data(results[0]);
+		const auto masked = rd->buffer_get_data(results[1]);
+		graph.end_frame();
+		return visible.size() == 4 && masked.size() == 4 && visible[0] == 42 && masked[0] == 17;
+	}
+};
+
 bool device_subpass_test(String &r_error) {
 	RenderingDevice *rd = RD::get_singleton();
 	Ref<RDShaderFile> file;
@@ -2098,6 +2230,15 @@ bool run_frame_graph_device_self_test(String &r_error) {
 		return false;
 	}
 	graph.end_frame();
+	if (trace_supported) {
+		RayProbe probe;
+		if (!check(probe.draw(r_error), "graph ray query did not return a hit and a masked miss", r_error)) {
+			return false;
+		}
+		print_line("[FrameGraph] traced hit and masked miss passed");
+	} else {
+		print_line("[FrameGraph] ray pipeline unavailable, skipped trace probe");
+	}
 	return device_subpass_test(r_error) && device_external_snapshot_test(r_error) && device_snapshot_self_test(r_error) && device_simulation_self_test(r_error) &&
 			device_history_self_test(r_error) && device_indirect_self_test(r_error) &&
 			ShadingBindings::run_device_self_test(r_error) &&

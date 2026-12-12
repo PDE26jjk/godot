@@ -92,6 +92,11 @@ bool FrameGraph::_validate_static() {
 					vformat("%s assumes other frame conventions: %s", pass.name,
 							differences.is_empty() ? String("-") : String(", ").join(differences)));
 		}
+		if (pass.kind == PASS_RAYTRACE && pass.trace_structure.is_valid() &&
+				pass.trace_instance_mask > 0xff && is_pass_live(pass_order[order])) {
+			_report(ValidationReport::TRACE_INVALID_MASK, pass_order[order], pass.trace_structure, {},
+					vformat("%s needs an explicit eight-bit instance mask", pass.name));
+		}
 		// A traced pass with no structure has nothing to trace.
 		if (pass.kind == PASS_RAYTRACE && !pass.trace_structure.is_valid() &&
 				is_pass_live(pass_order[order])) {

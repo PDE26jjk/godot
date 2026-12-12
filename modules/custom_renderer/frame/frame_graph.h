@@ -267,7 +267,7 @@ public:
 		void assume_conventions(const FrameConventions &p_conventions);
 		// A traced pass declares the structure it traces, the instance mask it may hit
 		// and how it traverses. The structure is recorded as a read as well.
-		void trace(ResourceHandle p_structure, uint32_t p_instance_mask = 0xFF,
+		void trace(ResourceHandle p_structure, uint32_t p_instance_mask = UINT32_MAX,
 				uint32_t p_ray_flags = RAY_FLAG_NONE);
 		void write(ResourceHandle p_resource);
 		// A history read names how many frames back it looks; a history write names the
@@ -397,6 +397,7 @@ public:
 			CONVENTION_MISMATCH,
 			// A traced pass that names no structure, so it has nothing to trace.
 			TRACE_WITHOUT_STRUCTURE,
+			TRACE_INVALID_MASK,
 			// A history read at record time that names another frame than the one the
 			// pass declared, so the order the graph built does not hold for it.
 			HISTORY_FRAME_MISMATCH,

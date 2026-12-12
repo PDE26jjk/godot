@@ -72,10 +72,10 @@ enum RayFlag {
 	RAY_FLAG_OPAQUE = 1 << 0,
 	RAY_FLAG_NO_OPAQUE = 1 << 1,
 	RAY_FLAG_TERMINATE_ON_FIRST_HIT = 1 << 2,
-	RAY_FLAG_CULL_FRONT_FACING = 1 << 3,
+	RAY_FLAG_CULL_FRONT_FACING = 1 << 5,
 	RAY_FLAG_CULL_BACK_FACING = 1 << 4,
-	RAY_FLAG_SKIP_TRIANGLES = 1 << 5,
-	RAY_FLAG_SKIP_AABBS = 1 << 6,
+	RAY_FLAG_SKIP_TRIANGLES = 1 << 8,
+	RAY_FLAG_SKIP_AABBS = 1 << 9,
 };
 
 // The anchors of design decision 5, in the position of the engine callback they
