@@ -946,7 +946,8 @@ public:
 		DriverCallback alias_barrier = nullptr;
 		bool (*sampled_image_indexing)(const RenderingDeviceDriver *) = nullptr;
 		bool (*mesh_shading)(const RenderingDeviceDriver *) = nullptr;
-		void (*draw_mesh)(RenderingDeviceDriver *, CommandBufferID, uint32_t, uint32_t, uint32_t) = nullptr;
+		void (*draw_mesh_indirect_count)(RenderingDeviceDriver *, CommandBufferID, BufferID, uint32_t,
+				BufferID, uint32_t, uint32_t, uint32_t) = nullptr;
 	};
 
 	static OptionalOperations &backend_operations(DeviceFamily p_family) {

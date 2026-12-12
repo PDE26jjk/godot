@@ -45,6 +45,10 @@ layout(set = 0, binding = 4, std430) readonly buffer GroupTable {
 }
 groups;
 
+#ifdef CR_MESH_SCENE
+layout(set = 0, binding = 5, std430) writeonly buffer DrawRecords { uint ids[]; } visible;
+#endif
+
 layout(push_constant, std430) uniform Params {
 	uint entry_count;
 	uint cull_class_count;
@@ -72,9 +76,18 @@ void main() {
 			continue;
 		}
 		const uint command_base = (groups.data[group_index].x + slot) * 5u;
+#ifdef CR_MESH_SCENE
+		// Keep the existing command stride. One group expands 32 triangles.
+		const uint task_count = (record.index_count / 3u + 31u) / 32u;
+		commands.data[command_base + 0u] = min(task_count, 65535u);
+		commands.data[command_base + 1u] = (task_count + 65534u) / 65535u;
+		commands.data[command_base + 2u] = 1u;
+		visible.ids[command_base / 5u] = record_index;
+#else
 		commands.data[command_base + 0u] = record.index_count;
 		commands.data[command_base + 1u] = 1u;
 		commands.data[command_base + 2u] = record.first_index;
+#endif
 		// The pooled index buffer already carries the vertex offset, so the base
 		// vertex of the draw stays zero, as on the CPU path.
 		commands.data[command_base + 3u] = 0u;

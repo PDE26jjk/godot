@@ -279,6 +279,11 @@ Vector<uint8_t> RenderingDevice::shader_compile_spirv_from_source(ShaderStage p_
 	switch (p_language) {
 #ifdef MODULE_GLSLANG_ENABLED
 		case ShaderLanguage::SHADER_LANGUAGE_GLSL: {
+			if (p_stage == SHADER_STAGE_MESH) {
+				ERR_FAIL_COND_V(!supports_mesh_shading(), Vector<uint8_t>());
+				return compile_glslang_shader(p_stage, ShaderIncludeDB::parse_include_files(p_source_code),
+						SHADER_LANGUAGE_VULKAN_VERSION_1_2, SHADER_SPIRV_VERSION_1_5, r_error);
+			}
 			ShaderLanguageVersion language_version = driver->get_shader_container_format().get_shader_language_version();
 			ShaderSpirvVersion spirv_version = driver->get_shader_container_format().get_shader_spirv_version(p_stage);
 			return compile_glslang_shader(p_stage, ShaderIncludeDB::parse_include_files(p_source_code), language_version, spirv_version, r_error);
@@ -4356,6 +4361,14 @@ String RenderingDevice::_shader_uniform_debug(RID p_shader, int p_set) {
 }
 
 Vector<uint8_t> RenderingDevice::shader_compile_binary_from_spirv(const Vector<ShaderStageSPIRVData> &p_spirv, const String &p_shader_name) {
+	for (const ShaderStageSPIRVData &stage : p_spirv) {
+		if (stage.shader_stage == SHADER_STAGE_MESH) {
+			ERR_FAIL_COND_V(!supports_mesh_shading(), Vector<uint8_t>());
+			for (const ShaderStageSPIRVData &other : p_spirv) {
+				ERR_FAIL_COND_V(other.shader_stage != SHADER_STAGE_FRAGMENT && other.shader_stage != SHADER_STAGE_MESH, Vector<uint8_t>());
+			}
+		}
+	}
 	const RenderingShaderContainerFormat &container_format = driver->get_shader_container_format();
 	Ref<RenderingShaderContainer> shader_container = container_format.create_container();
 	ERR_FAIL_COND_V(shader_container.is_null(), Vector<uint8_t>());
@@ -4396,6 +4409,11 @@ RID RenderingDevice::shader_create_from_bytecode_with_samplers(const Vector<uint
 		driver_immutable_samplers.append(driver_sampler);
 	}
 
+	for (const auto &stage : shader_container->shaders) {
+		if (stage.shader_stage == SHADER_STAGE_MESH) {
+			ERR_FAIL_COND_V(!supports_mesh_shading(), RID());
+		}
+	}
 	RDD::ShaderID shader_id = driver->shader_create_from_container(shader_container, driver_immutable_samplers);
 	ERR_FAIL_COND_V(!shader_id, RID());
 
@@ -4443,6 +4461,9 @@ RID RenderingDevice::shader_create_from_bytecode_with_samplers(const Vector<uint
 
 	for (ShaderStage stage : shader->stages_vector) {
 		switch (stage) {
+			case SHADER_STAGE_MESH:
+				shader->stage_bits.set_flag(RDD::PIPELINE_STAGE_ALL_GRAPHICS_BIT);
+				break;
 			case SHADER_STAGE_VERTEX:
 				shader->stage_bits.set_flag(RDD::PIPELINE_STAGE_VERTEX_SHADER_BIT);
 				break;
@@ -5057,8 +5078,9 @@ RID RenderingDevice::render_pipeline_create(RID p_shader, FramebufferFormatID p_
 	ERR_FAIL_COND_V_MSG(shader->pipeline_type != PIPELINE_TYPE_RASTERIZATION, RID(),
 			"Only render shaders can be used in render pipelines");
 
-	// Validate pre-raster shader. One of stages must be vertex shader or mesh shader (not implemented yet).
-	ERR_FAIL_COND_V_MSG(!shader->stage_bits.has_flag(RDD::PIPELINE_STAGE_VERTEX_SHADER_BIT), RID(), "Pre-raster shader (vertex shader) is not provided for pipeline creation.");
+	const bool mesh_stage = shader->stages_bits.has_flag(SHADER_STAGE_MESH_BIT);
+	ERR_FAIL_COND_V_MSG(shader->stages_bits.has_flag(SHADER_STAGE_VERTEX_BIT) == mesh_stage,
+			RID(), "A raster pipeline must have exactly one vertex or mesh stage.");
 
 	FramebufferFormat fb_format;
 	{
@@ -5086,6 +5108,8 @@ RID RenderingDevice::render_pipeline_create(RID p_shader, FramebufferFormatID p_
 				"Mismatch fragment shader output mask (" + itos(shader->fragment_output_mask) + ") and framebuffer color output mask (" + itos(output_mask) + ") when binding both in render pipeline.");
 	}
 
+	ERR_FAIL_COND_V_MSG(shader->stages_bits.has_flag(SHADER_STAGE_MESH_BIT) && p_vertex_format != INVALID_ID,
+			RID(), "A mesh pipeline must not have fixed vertex input.");
 	RDD::VertexFormatID driver_vertex_format;
 	if (p_vertex_format != INVALID_ID) {
 		// Uses vertices, else it does not.
@@ -6495,6 +6519,21 @@ void RenderingDevice::draw_list_draw_indirect(DrawListID p_list, bool p_use_indi
 }
 
 void RenderingDevice::draw_list_draw_indirect_count(DrawListID p_list, bool p_use_indices, RID p_buffer, uint32_t p_offset, RID p_count_buffer, uint32_t p_count_offset, uint32_t p_max_draw_count, uint32_t p_stride) {
+	_draw_indirect_count(p_list, p_use_indices, p_buffer, p_offset, p_count_buffer, p_count_offset, p_max_draw_count, p_stride, false);
+}
+
+bool RenderingDevice::supports_mesh_shading() const {
+	const auto &ops = driver->optional_operations();
+	return ops.mesh_shading && ops.draw_mesh_indirect_count && ops.mesh_shading(driver);
+}
+
+void RenderingDevice::draw_list_draw_mesh_tasks_indirect_count(DrawListID p_list, RID p_buffer, uint32_t p_offset,
+		RID p_count_buffer, uint32_t p_count_offset, uint32_t p_max_draw_count, uint32_t p_stride) {
+	_draw_indirect_count(p_list, false, p_buffer, p_offset, p_count_buffer, p_count_offset, p_max_draw_count, p_stride, true);
+}
+
+void RenderingDevice::_draw_indirect_count(DrawListID p_list, bool p_use_indices, RID p_buffer, uint32_t p_offset, RID p_count_buffer,
+		uint32_t p_count_offset, uint32_t p_max_draw_count, uint32_t p_stride, bool p_mesh) {
 	ERR_RENDER_THREAD_GUARD();
 
 	ERR_FAIL_COND(!draw_list.active);
@@ -6514,7 +6553,9 @@ void RenderingDevice::draw_list_draw_indirect_count(DrawListID p_list, bool p_us
 	ERR_FAIL_COND_MSG(!count_buffer->usage.has_flag(RDD::BUFFER_USAGE_INDIRECT_BIT), "Count buffer was not created to do indirect dispatch.");
 	ERR_FAIL_COND_MSG(uint64_t(p_count_offset) + sizeof(uint32_t) > count_buffer->size, "Count range is past the end of the count buffer.");
 
-	const uint32_t command_size = p_use_indices ? 20 : 16;
+	const Shader *bound_shader = shader_owner.get_or_null(draw_list.state.pipeline_shader);
+	ERR_FAIL_COND(!bound_shader || bound_shader->stages_bits.has_flag(SHADER_STAGE_MESH_BIT) != p_mesh);
+	const uint32_t command_size = p_mesh ? 12 : (p_use_indices ? 20 : 16);
 	ERR_FAIL_COND_MSG(p_stride != 0 && p_stride < command_size, "Indirect command stride is smaller than one command.");
 	const uint64_t command_stride = p_stride == 0 ? command_size : p_stride;
 	ERR_FAIL_COND_MSG(p_stride != 0 && p_stride != command_size &&
@@ -6604,7 +6645,7 @@ void RenderingDevice::draw_list_draw_indirect_count(DrawListID p_list, bool p_us
 				count_buffer->driver_id,
 				p_count_offset,
 				p_max_draw_count,
-				uint32_t(command_stride));
+				uint32_t(command_stride), p_mesh);
 	}
 
 	draw_list.state.draw_count++;
@@ -10843,4 +10884,6 @@ static_assert(ENUM_MEMBERS_EQUAL(RD::CALLBACK_RESOURCE_USAGE_STORAGE_IMAGE_READ_
 static_assert(ENUM_MEMBERS_EQUAL(RD::CALLBACK_RESOURCE_USAGE_ATTACHMENT_COLOR_READ_WRITE, RDG::RESOURCE_USAGE_ATTACHMENT_COLOR_READ_WRITE));
 static_assert(ENUM_MEMBERS_EQUAL(RD::CALLBACK_RESOURCE_USAGE_ATTACHMENT_DEPTH_STENCIL_READ_WRITE, RDG::RESOURCE_USAGE_ATTACHMENT_DEPTH_STENCIL_READ_WRITE));
 static_assert(ENUM_MEMBERS_EQUAL(RD::CALLBACK_RESOURCE_USAGE_GENERAL, RDG::RESOURCE_USAGE_GENERAL));
+static_assert(ENUM_MEMBERS_EQUAL(RD::CALLBACK_RESOURCE_USAGE_VERTEX_STORAGE_READ, RDG::RESOURCE_USAGE_VERTEX_STORAGE_READ));
+static_assert(ENUM_MEMBERS_EQUAL(RD::CALLBACK_RESOURCE_USAGE_INDEX_STORAGE_READ, RDG::RESOURCE_USAGE_INDEX_STORAGE_READ));
 static_assert(ENUM_MEMBERS_EQUAL(RD::CALLBACK_RESOURCE_USAGE_MAX, RDG::RESOURCE_USAGE_MAX));

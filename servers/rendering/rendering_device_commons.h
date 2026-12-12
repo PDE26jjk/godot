@@ -597,7 +597,13 @@ public:
 		SHADER_STAGE_CLOSEST_HIT,
 		SHADER_STAGE_MISS,
 		SHADER_STAGE_INTERSECTION,
+		// Keep the script-facing stage count and serialized RDShaderSource /
+		// RDShaderSPIRV arrays stable. Native-only stages use the low-level
+		// ShaderStageSPIRVData API and leave the invalid sentinel reserved.
 		SHADER_STAGE_MAX,
+		SHADER_STAGE_MESH,
+		SHADER_STAGE_NATIVE_MAX,
+		SHADER_STAGE_MESH_BIT = (1 << SHADER_STAGE_MESH),
 		SHADER_STAGE_VERTEX_BIT = (1 << SHADER_STAGE_VERTEX),
 		SHADER_STAGE_FRAGMENT_BIT = (1 << SHADER_STAGE_FRAGMENT),
 		SHADER_STAGE_TESSELATION_CONTROL_BIT = (1 << SHADER_STAGE_TESSELATION_CONTROL),
@@ -1121,7 +1127,7 @@ public:
 	/**** SHADER ****/
 	/****************/
 
-	static const char *SHADER_STAGE_NAMES[SHADER_STAGE_MAX];
+	static const char *SHADER_STAGE_NAMES[SHADER_STAGE_NATIVE_MAX];
 
 	struct ShaderUniform {
 		UniformType type = UniformType::UNIFORM_TYPE_MAX;

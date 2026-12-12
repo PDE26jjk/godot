@@ -598,6 +598,9 @@ Error RenderingDeviceDriverVulkan::_initialize_device_extensions() {
 	_register_requested_device_extension(VK_KHR_SYNCHRONIZATION_2_EXTENSION_NAME, false);
 	_register_requested_device_extension(VK_KHR_RAY_QUERY_EXTENSION_NAME, false);
 	_register_requested_device_extension(VK_KHR_SPIRV_1_4_EXTENSION_NAME, false);
+	if (OS::get_singleton()->get_environment("GODOT_RD_MESH_SHADER") == "1") {
+		_register_requested_device_extension(VK_EXT_MESH_SHADER_EXTENSION_NAME, false);
+	}
 
 	// We don't actually use this extension, but some runtime components on some platforms
 	// can and will fill the validation layers with useless info otherwise if not enabled.
@@ -1489,6 +1492,14 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 		ray_query_features.pNext = create_info_next;
 		ray_query_features.rayQuery = ray_query_support;
 		create_info_next = &ray_query_features;
+	}
+
+	VkPhysicalDeviceMeshShaderFeaturesEXT mesh_features = {};
+	if (_supports_mesh_stage()) {
+		mesh_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT;
+		mesh_features.pNext = create_info_next;
+		mesh_features.meshShader = VK_TRUE;
+		create_info_next = &mesh_features;
 	}
 
 	VkPhysicalDeviceVulkan12Features vulkan_1_2_features = {};
@@ -4375,7 +4386,7 @@ void RenderingDeviceDriverVulkan::framebuffer_free(FramebufferID p_framebuffer) 
 /**** SHADER ****/
 /****************/
 
-static VkShaderStageFlagBits RD_STAGE_TO_VK_SHADER_STAGE_BITS[RDD::SHADER_STAGE_MAX] = {
+static VkShaderStageFlagBits RD_STAGE_TO_VK_SHADER_STAGE_BITS[RDD::SHADER_STAGE_NATIVE_MAX] = {
 	VK_SHADER_STAGE_VERTEX_BIT,
 	VK_SHADER_STAGE_FRAGMENT_BIT,
 	VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT,
@@ -4386,6 +4397,8 @@ static VkShaderStageFlagBits RD_STAGE_TO_VK_SHADER_STAGE_BITS[RDD::SHADER_STAGE_
 	VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR,
 	VK_SHADER_STAGE_MISS_BIT_KHR,
 	VK_SHADER_STAGE_INTERSECTION_BIT_KHR,
+	VkShaderStageFlagBits(0), // Reserved sentinel.
+	VK_SHADER_STAGE_MESH_BIT_EXT,
 };
 
 RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Ref<RenderingShaderContainer> &p_shader_container, const Vector<ImmutableSampler> &p_immutable_samplers) {
@@ -4393,7 +4406,7 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 	ShaderInfo shader_info;
 	shader_info.name = p_shader_container->shader_name.get_data();
 
-	for (uint32_t i = 0; i < SHADER_STAGE_MAX; i++) {
+	for (uint32_t i = 0; i < SHADER_STAGE_NATIVE_MAX; i++) {
 		if (shader_refl.push_constant_stages.has_flag((ShaderStage)(1 << i))) {
 			shader_info.vk_push_constant_stages |= RD_STAGE_TO_VK_SHADER_STAGE_BITS[i];
 		}
@@ -4408,7 +4421,7 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 			VkDescriptorSetLayoutBinding layout_binding = {};
 			layout_binding.binding = uniform.binding;
 			layout_binding.descriptorCount = 1;
-			for (uint32_t k = 0; k < SHADER_STAGE_MAX; k++) {
+			for (uint32_t k = 0; k < SHADER_STAGE_NATIVE_MAX; k++) {
 				if ((uniform.stages.has_flag(ShaderStage(1U << k)))) {
 					layout_binding.stageFlags |= RD_STAGE_TO_VK_SHADER_STAGE_BITS[k];
 				}
@@ -4484,7 +4497,9 @@ RDD::ShaderID RenderingDeviceDriverVulkan::shader_create_from_container(const Re
 	Vector<uint8_t> decompressed_code;
 	VkShaderModule vk_module;
 	PackedByteArray decoded_spirv;
-	const bool use_respv = (RESPV_ENABLED == 1) && !shader_container_format.get_debug_info_enabled();
+	// The optional re-spirv optimizer cannot decode OpSetMeshOutputsEXT.
+	const bool use_respv = (RESPV_ENABLED == 1) && !shader_container_format.get_debug_info_enabled() &&
+			!shader_refl.stages_bits.has_flag(SHADER_STAGE_MESH_BIT);
 	const bool store_respv = use_respv && !shader_refl.specialization_constants.is_empty();
 	const int64_t stage_count = shader_refl.stages_vector.size();
 	shader_info.vk_stages_create_info.reserve(stage_count);
@@ -6368,9 +6383,13 @@ RDD::PipelineID RenderingDeviceDriverVulkan::render_pipeline_create(
 
 	const RenderPassInfo *render_pass = (const RenderPassInfo *)(p_render_pass.id);
 	pipeline_create_info.pStages = vk_pipeline_stages;
-	pipeline_create_info.pVertexInputState = vertex_input_state_create_info;
-	pipeline_create_info.pInputAssemblyState = &input_assembly_create_info;
-	pipeline_create_info.pTessellationState = &tessellation_create_info;
+	bool mesh = false;
+	for (uint32_t i = 0; i < pipeline_create_info.stageCount; ++i) {
+		mesh |= vk_pipeline_stages[i].stage == VK_SHADER_STAGE_MESH_BIT_EXT;
+	}
+	pipeline_create_info.pVertexInputState = mesh ? nullptr : vertex_input_state_create_info;
+	pipeline_create_info.pInputAssemblyState = mesh ? nullptr : &input_assembly_create_info;
+	pipeline_create_info.pTessellationState = mesh ? nullptr : &tessellation_create_info;
 	pipeline_create_info.pViewportState = &viewport_state_create_info;
 	pipeline_create_info.pRasterizationState = &rasterization_state_create_info;
 	pipeline_create_info.pMultisampleState = &multisample_state_create_info;
@@ -7636,6 +7655,21 @@ String RenderingDeviceDriverVulkan::get_pipeline_cache_uuid() const {
 	return pipeline_cache_id;
 }
 
+bool RenderingDeviceDriverVulkan::_supports_mesh_stage() const {
+	const auto query = context_driver->functions_get().GetPhysicalDeviceFeatures2;
+	if (!query || !enabled_device_extension_names.has(VK_EXT_MESH_SHADER_EXTENSION_NAME) ||
+			!shader_draw_parameters_support || !draw_indirect_count_support || physical_device_properties.apiVersion < VK_API_VERSION_1_2) {
+		return false;
+	}
+	VkPhysicalDeviceMeshShaderFeaturesEXT mesh = {};
+	mesh.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT;
+	VkPhysicalDeviceFeatures2 supported = {};
+	supported.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+	supported.pNext = &mesh;
+	query(physical_device, &supported);
+	return mesh.meshShader && supported.features.multiDrawIndirect;
+}
+
 bool RenderingDeviceDriverVulkan::_supports_sampled_image_indexing() const {
 	const auto query = context_driver->functions_get().GetPhysicalDeviceFeatures2;
 	if (!query || physical_device_properties.apiVersion < VK_API_VERSION_1_2) {
@@ -7653,6 +7687,20 @@ bool RenderingDeviceDriverVulkan::_supports_sampled_image_indexing() const {
 const RDD::Capabilities &RenderingDeviceDriverVulkan::get_capabilities() const {
 	static const bool installed = []() {
 		OptionalOperations &ops = backend_operations(DEVICE_VULKAN);
+		ops.mesh_shading = [](const RenderingDeviceDriver *p_device) {
+			const auto *vk = static_cast<const RenderingDeviceDriverVulkan *>(p_device);
+			const auto get_proc = vk->context_driver->functions_get().GetDeviceProcAddr;
+			return vk->_supports_mesh_stage() && get_proc && get_proc(vk->vk_device, "vkCmdDrawMeshTasksIndirectCountEXT") != nullptr;
+		};
+		ops.draw_mesh_indirect_count = [](RenderingDeviceDriver *p_device, CommandBufferID p_command, BufferID p_commands,
+											  uint32_t p_offset, BufferID p_counts, uint32_t p_count_offset, uint32_t p_limit, uint32_t p_stride) {
+			auto *vk = static_cast<RenderingDeviceDriverVulkan *>(p_device);
+			const auto draw = reinterpret_cast<PFN_vkCmdDrawMeshTasksIndirectCountEXT>(
+					vk->context_driver->functions_get().GetDeviceProcAddr(vk->vk_device, "vkCmdDrawMeshTasksIndirectCountEXT"));
+			draw(reinterpret_cast<CommandBufferInfo *>(p_command.id)->vk_command_buffer,
+					reinterpret_cast<BufferInfo *>(p_commands.id)->vk_buffer, p_offset,
+					reinterpret_cast<BufferInfo *>(p_counts.id)->vk_buffer, p_count_offset, p_limit, p_stride);
+		};
 		ops.sampled_image_indexing = [](const RenderingDeviceDriver *p_device) {
 			return static_cast<const RenderingDeviceDriverVulkan *>(p_device)->_supports_sampled_image_indexing();
 		};

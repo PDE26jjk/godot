@@ -48,7 +48,8 @@ GODOT_GCC_WARNING_POP
 
 Vector<uint8_t> compile_glslang_shader(RenderingDeviceCommons::ShaderStage p_stage, const String &p_source_code, RenderingDeviceCommons::ShaderLanguageVersion p_language_version, RenderingDeviceCommons::ShaderSpirvVersion p_spirv_version, String *r_error) {
 	Vector<uint8_t> ret;
-	EShLanguage stages[RenderingDeviceCommons::SHADER_STAGE_MAX] = {
+	ERR_FAIL_COND_V(p_stage == RenderingDeviceCommons::SHADER_STAGE_MAX || uint32_t(p_stage) >= RenderingDeviceCommons::SHADER_STAGE_NATIVE_MAX, ret);
+	EShLanguage stages[RenderingDeviceCommons::SHADER_STAGE_NATIVE_MAX] = {
 		EShLangVertex,
 		EShLangFragment,
 		EShLangTessControl,
@@ -59,6 +60,8 @@ Vector<uint8_t> compile_glslang_shader(RenderingDeviceCommons::ShaderStage p_sta
 		EShLangClosestHit,
 		EShLangMiss,
 		EShLangIntersect,
+		EShLangCount,
+		EShLangMesh,
 	};
 
 	int ClientInputSemanticsVersion = 100; // maps to, say, #define VULKAN 100

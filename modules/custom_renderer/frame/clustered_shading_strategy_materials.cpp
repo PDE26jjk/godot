@@ -425,12 +425,13 @@ uint64_t ClusteredSurfaceResources::_scene_working_set_bytes(
 	const uint64_t per_slot = uint64_t(p_records) * sizeof(GPUScene::SceneRecord) +
 			uint64_t(p_records) * sizeof(GPUBatching::IndirectIndexedCommand) +
 			uint64_t(p_records) * sizeof(GPUScene::VisibleInstance) +
+			(mesh_surfaces ? uint64_t(p_records) * sizeof(uint32_t) : 0) +
 			uint64_t(p_groups) * sizeof(uint32_t) * 3;
 	return per_slot * GPUBatching::Budgets::FRAMES_IN_FLIGHT;
 }
 
 void ClusteredSurfaceResources::_withdraw_ineligible_scene_materials() {
-	if (scene_store->registrations.scene_materials.is_empty() || !scene_store) {
+	if (!scene_store || scene_store->registrations.scene_materials.is_empty()) {
 		return;
 	}
 	scene_store->registrations.scene_material_withdrawals = 0;

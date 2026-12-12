@@ -270,8 +270,12 @@ uint32_t BatchingGeometryPool::_create_page(uint32_t p_vertex_bytes, uint32_t p_
 	Page page;
 	page.vertex_capacity = align_up(vertex_request, VERTEX_STRIDE);
 	page.index_capacity = align_up(index_request, sizeof(uint32_t));
-	page.vertex_buffer = rd->vertex_buffer_create(page.vertex_capacity);
-	page.index_buffer = rd->index_buffer_create(page.index_capacity / sizeof(uint32_t), RenderingDevice::INDEX_BUFFER_FORMAT_UINT32);
+	BitField<RD::BufferCreationBits> extra = {};
+	if (storage_geometry) {
+		extra.set_flag(RD::BUFFER_CREATION_AS_STORAGE_BIT);
+	}
+	page.vertex_buffer = rd->vertex_buffer_create(page.vertex_capacity, {}, extra);
+	page.index_buffer = rd->index_buffer_create(page.index_capacity / sizeof(uint32_t), RenderingDevice::INDEX_BUFFER_FORMAT_UINT32, {}, false, extra);
 	if (page.vertex_buffer.is_null() || page.index_buffer.is_null()) {
 		r_error = "Unable to allocate geometry page buffers.";
 		if (page.vertex_buffer.is_valid()) {

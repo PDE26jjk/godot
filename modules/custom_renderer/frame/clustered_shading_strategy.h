@@ -72,6 +72,9 @@ struct ClusteredFramePasses {
 	ResourceHandle scene_records;
 	ResourceHandle scene_commands;
 	ResourceHandle scene_counts;
+	ResourceHandle mesh_records;
+	Vector<ResourceHandle> mesh_vertices;
+	Vector<ResourceHandle> mesh_indices;
 	ResourceHandle batch_commands;
 	RID scene_surface_set;
 	RID scene_cull_set;
@@ -453,6 +456,7 @@ struct ClusteredSurfaceResources : ClusteredDrawState, ClusteredLightingState {
 	void _on_cluster_statistics_readback(const PackedByteArray &p_data);
 	void _on_scene_counts_readback(const PackedByteArray &p_data);
 	bool indexed_pages = false;
+	bool mesh_surfaces = false;
 	void _append_material_pages(Vector<RD::Uniform> &r_uniforms) const;
 	RID _get_texture_uniform_set(
 			RID p_texture,

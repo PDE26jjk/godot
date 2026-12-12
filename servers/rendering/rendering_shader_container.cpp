@@ -260,12 +260,14 @@ Error RenderingShaderContainer::reflect_spirv(const String &p_shader_name, Span<
 	bool pipeline_type_detected = false;
 	for (uint32_t i = 0; i < spirv_size; i++) {
 		RDC::ShaderStage stage = p_spirv[i].shader_stage;
+		ERR_FAIL_COND_V(stage == RDC::SHADER_STAGE_MAX || uint32_t(stage) >= RDC::SHADER_STAGE_NATIVE_MAX, ERR_INVALID_PARAMETER);
 		RDC::ShaderStage stage_flag = (RDC::ShaderStage)(1 << stage);
 		r_refl[i].shader_stage = stage;
 		r_refl[i]._spirv_data = p_spirv[i].spirv;
 
 		RDC::PipelineType pipeline_type = {};
 		switch (stage) {
+			case RDC::SHADER_STAGE_MESH:
 			case RDC::SHADER_STAGE_VERTEX:
 			case RDC::SHADER_STAGE_FRAGMENT:
 			case RDC::SHADER_STAGE_TESSELATION_CONTROL:
@@ -726,7 +728,7 @@ void RenderingShaderContainer::set_from_shader_reflection(const ReflectShader &p
 		reflection_specialization_data.push_back(specialization_data);
 	}
 
-	for (uint32_t i = 0; i < RDC::SHADER_STAGE_MAX; i++) {
+	for (uint32_t i = 0; i < RDC::SHADER_STAGE_NATIVE_MAX; i++) {
 		if (p_reflection.stages_bits.has_flag(RDC::ShaderStage(1U << i))) {
 			reflection_shader_stages.push_back(RDC::ShaderStage(i));
 		}

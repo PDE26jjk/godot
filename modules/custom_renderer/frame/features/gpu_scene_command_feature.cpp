@@ -95,6 +95,10 @@ void GPUSceneCommandFeature::add_passes(FrameGraph &p_graph, SceneContext &p_sce
 	commands.read(p_graph.external_buffer(SNAME("GPU Scene Group Table"), resources.scene_culling->get_group_buffer()));
 	commands.write(frame.scene_commands);
 	commands.write(frame.scene_counts);
+	if (resources.mesh_surfaces) {
+		frame.mesh_records = p_graph.external_buffer(SNAME("Visible mesh record IDs"), resources.scene_culling->get_mesh_records());
+		commands.write(frame.mesh_records);
+	}
 	commands.record([](FrameGraph::PassContext &p_pass, void *p_data) {
 		auto &self = *static_cast<GPUSceneCommandFeature *>(p_data);
 		auto &state = self.passes;

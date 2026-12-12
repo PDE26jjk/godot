@@ -75,6 +75,10 @@ String RenderingDeviceGraph::_usage_to_string(ResourceUsage p_usage) {
 			return "Storage Buffer Read";
 		case RESOURCE_USAGE_STORAGE_BUFFER_READ_WRITE:
 			return "Storage Buffer Read Write";
+		case RESOURCE_USAGE_VERTEX_STORAGE_READ:
+			return "Vertex and Storage Read";
+		case RESOURCE_USAGE_INDEX_STORAGE_READ:
+			return "Index and Storage Read";
 		case RESOURCE_USAGE_VERTEX_BUFFER_READ:
 			return "Vertex Buffer Read";
 		case RESOURCE_USAGE_INDEX_BUFFER_READ:
@@ -112,6 +116,8 @@ bool RenderingDeviceGraph::_is_write_usage(ResourceUsage p_usage) {
 		case RESOURCE_USAGE_INDIRECT_BUFFER_READ:
 		case RESOURCE_USAGE_TEXTURE_BUFFER_READ:
 		case RESOURCE_USAGE_STORAGE_BUFFER_READ:
+		case RESOURCE_USAGE_VERTEX_STORAGE_READ:
+		case RESOURCE_USAGE_INDEX_STORAGE_READ:
 		case RESOURCE_USAGE_VERTEX_BUFFER_READ:
 		case RESOURCE_USAGE_INDEX_BUFFER_READ:
 		case RESOURCE_USAGE_TEXTURE_SAMPLE:
@@ -204,6 +210,10 @@ RDD::BarrierAccessBits RenderingDeviceGraph::_usage_to_access_bits(ResourceUsage
 		case RESOURCE_USAGE_STORAGE_BUFFER_READ_WRITE:
 		case RESOURCE_USAGE_STORAGE_IMAGE_READ_WRITE:
 			return RDD::BarrierAccessBits(RDD::BARRIER_ACCESS_SHADER_READ_BIT | RDD::BARRIER_ACCESS_SHADER_WRITE_BIT);
+		case RESOURCE_USAGE_VERTEX_STORAGE_READ:
+			return RDD::BarrierAccessBits(RDD::BARRIER_ACCESS_VERTEX_ATTRIBUTE_READ_BIT | RDD::BARRIER_ACCESS_SHADER_READ_BIT);
+		case RESOURCE_USAGE_INDEX_STORAGE_READ:
+			return RDD::BarrierAccessBits(RDD::BARRIER_ACCESS_INDEX_READ_BIT | RDD::BARRIER_ACCESS_SHADER_READ_BIT);
 		case RESOURCE_USAGE_VERTEX_BUFFER_READ:
 			return RDD::BARRIER_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;
 		case RESOURCE_USAGE_INDEX_BUFFER_READ:
@@ -1018,6 +1028,12 @@ void RenderingDeviceGraph::_run_draw_list_command(RDD::CommandBufferID p_command
 				const DrawListDrawIndexedIndirectInstruction *draw_indexed_indirect_instruction = reinterpret_cast<const DrawListDrawIndexedIndirectInstruction *>(instruction);
 				driver->command_render_draw_indexed_indirect(p_command_buffer, draw_indexed_indirect_instruction->buffer, draw_indexed_indirect_instruction->offset, draw_indexed_indirect_instruction->draw_count, draw_indexed_indirect_instruction->stride);
 				instruction_data_cursor += sizeof(DrawListDrawIndexedIndirectInstruction);
+			} break;
+			case DrawListInstruction::TYPE_DRAW_MESH_INDIRECT_COUNT: {
+				const auto *draw = reinterpret_cast<const DrawListDrawIndirectCountInstruction *>(instruction);
+				driver->optional_operations().draw_mesh_indirect_count(driver, p_command_buffer,
+						draw->buffer, draw->offset, draw->count_buffer, draw->count_offset, draw->max_draw_count, draw->stride);
+				instruction_data_cursor += sizeof(DrawListDrawIndirectCountInstruction);
 			} break;
 			case DrawListInstruction::TYPE_DRAW_INDIRECT_COUNT: {
 				const DrawListDrawIndirectCountInstruction *draw_indirect_count_instruction = reinterpret_cast<const DrawListDrawIndirectCountInstruction *>(instruction);
@@ -1855,6 +1871,7 @@ void RenderingDeviceGraph::_print_draw_list(const uint8_t *p_instruction_data, u
 				print_line("\tDRAW INDEXED INDIRECT BUFFER ID", itos(draw_indexed_indirect_instruction->buffer.id), "OFFSET", draw_indexed_indirect_instruction->offset, "DRAW COUNT", draw_indexed_indirect_instruction->draw_count, "STRIDE", draw_indexed_indirect_instruction->stride);
 				instruction_data_cursor += sizeof(DrawListDrawIndexedIndirectInstruction);
 			} break;
+			case DrawListInstruction::TYPE_DRAW_MESH_INDIRECT_COUNT:
 			case DrawListInstruction::TYPE_DRAW_INDIRECT_COUNT: {
 				const DrawListDrawIndirectCountInstruction *draw_indirect_count_instruction = reinterpret_cast<const DrawListDrawIndirectCountInstruction *>(instruction);
 				print_line("\tDRAW INDIRECT COUNT BUFFER ID", itos(draw_indirect_count_instruction->buffer.id), "COUNT BUFFER ID", itos(draw_indirect_count_instruction->count_buffer.id), "OFFSET", draw_indirect_count_instruction->offset, "COUNT OFFSET", draw_indirect_count_instruction->count_offset, "MAX DRAW COUNT", draw_indirect_count_instruction->max_draw_count, "STRIDE", draw_indirect_count_instruction->stride);
@@ -2594,9 +2611,9 @@ void RenderingDeviceGraph::add_draw_list_draw_indexed_indirect(RDD::BufferID p_b
 	draw_instruction_list.stages.set_flag(RDD::PIPELINE_STAGE_DRAW_INDIRECT_BIT);
 }
 
-void RenderingDeviceGraph::add_draw_list_draw_indirect_count(RDD::BufferID p_buffer, uint32_t p_offset, RDD::BufferID p_count_buffer, uint32_t p_count_offset, uint32_t p_max_draw_count, uint32_t p_stride) {
+void RenderingDeviceGraph::add_draw_list_draw_indirect_count(RDD::BufferID p_buffer, uint32_t p_offset, RDD::BufferID p_count_buffer, uint32_t p_count_offset, uint32_t p_max_draw_count, uint32_t p_stride, bool p_mesh) {
 	DrawListDrawIndirectCountInstruction *instruction = reinterpret_cast<DrawListDrawIndirectCountInstruction *>(_allocate_draw_list_instruction(sizeof(DrawListDrawIndirectCountInstruction)));
-	instruction->type = DrawListInstruction::TYPE_DRAW_INDIRECT_COUNT;
+	instruction->type = p_mesh ? DrawListInstruction::TYPE_DRAW_MESH_INDIRECT_COUNT : DrawListInstruction::TYPE_DRAW_INDIRECT_COUNT;
 	instruction->buffer = p_buffer;
 	instruction->count_buffer = p_count_buffer;
 	instruction->offset = p_offset;
@@ -2679,12 +2696,29 @@ void RenderingDeviceGraph::add_draw_list_usage(ResourceTracker *p_tracker, Resou
 		draw_instruction_list.command_tracker_usages.push_back(p_usage);
 		p_tracker->draw_list_index = draw_instruction_list.index;
 		p_tracker->draw_list_usage = p_usage;
-	}
+	} else if (p_tracker->draw_list_usage != p_usage) {
+		// Mesh and indexed draws may consume the same page in one raster
+		// list. Merge only read-only buffer uses on stateless backends.
+		const ResourceUsage previous = p_tracker->draw_list_usage;
+		if (!driver_buffers_require_transitions && p_tracker->buffer_driver_id) {
+			const ResourceUsage other = previous == RESOURCE_USAGE_STORAGE_BUFFER_READ ? p_usage : previous;
+			const bool vertex = other == RESOURCE_USAGE_VERTEX_BUFFER_READ || other == RESOURCE_USAGE_VERTEX_STORAGE_READ;
+			const bool index = other == RESOURCE_USAGE_INDEX_BUFFER_READ || other == RESOURCE_USAGE_INDEX_STORAGE_READ;
+			const bool compatible = previous == RESOURCE_USAGE_STORAGE_BUFFER_READ || p_usage == RESOURCE_USAGE_STORAGE_BUFFER_READ ||
+					(previous == RESOURCE_USAGE_VERTEX_STORAGE_READ && p_usage == RESOURCE_USAGE_VERTEX_BUFFER_READ) ||
+					(previous == RESOURCE_USAGE_INDEX_STORAGE_READ && p_usage == RESOURCE_USAGE_INDEX_BUFFER_READ);
+			if (compatible && (vertex || index)) {
+				const int slot = draw_instruction_list.command_trackers.find(p_tracker);
+				ERR_FAIL_COND(slot < 0);
+				p_tracker->draw_list_usage = vertex ? RESOURCE_USAGE_VERTEX_STORAGE_READ : RESOURCE_USAGE_INDEX_STORAGE_READ;
+				draw_instruction_list.command_tracker_usages[slot] = p_tracker->draw_list_usage;
+				return;
+			}
+		}
 #ifdef DEV_ENABLED
-	else if (p_tracker->draw_list_usage != p_usage) {
 		ERR_FAIL_MSG(vformat("Tracker can't have more than one type of usage in the same draw list. Draw list usage is %s and the requested usage is %s.", _usage_to_string(p_tracker->draw_list_usage), _usage_to_string(p_usage)));
-	}
 #endif
+	}
 }
 
 void RenderingDeviceGraph::add_draw_list_usages(VectorView<ResourceTracker *> p_trackers, VectorView<ResourceUsage> p_usages) {

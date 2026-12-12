@@ -221,6 +221,7 @@ private:
 	struct FrameSlot {
 		RID entry_buffer;
 		RID command_buffer;
+		RID mesh_records;
 		RID count_buffer;
 		RID group_buffer;
 		RID uniform_set;
@@ -257,6 +258,8 @@ private:
 public:
 	GPUSceneCulling();
 	~GPUSceneCulling();
+	bool mesh_commands = false;
+	RID get_mesh_records() const { return current_slot < uint32_t(slots.size()) ? slots[current_slot].mesh_records : RID(); }
 
 	bool set_record_capacity(uint32_t p_capacity);
 	bool set_page_count(uint32_t p_page_count);

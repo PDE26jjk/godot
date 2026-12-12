@@ -130,7 +130,7 @@ protected:
 
 	template <class T>
 	struct ReflectSymbol {
-		static constexpr uint32_t STAGE_INDEX[RDC::SHADER_STAGE_MAX] = {
+		static constexpr uint32_t STAGE_INDEX[RDC::SHADER_STAGE_NATIVE_MAX] = {
 			0, // SHADER_STAGE_VERTEX
 			1, // SHADER_STAGE_FRAGMENT
 			0, // SHADER_STAGE_TESSELATION_CONTROL

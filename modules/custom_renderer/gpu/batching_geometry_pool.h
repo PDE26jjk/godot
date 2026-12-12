@@ -245,6 +245,9 @@ public:
 	void prune_surfaces(uint32_t p_current_frame, uint32_t p_retention);
 	void clear_surfaces();
 
+	bool storage_geometry = false;
+	RID get_page_vertices(uint32_t p_page) const { return pages[p_page].vertex_buffer; }
+	RID get_page_indices(uint32_t p_page) const { return pages[p_page].index_buffer; }
 	RID get_page_vertex_array(uint32_t p_page) const;
 	RID get_page_index_array(uint32_t p_page) const;
 	RID get_allocation_index_array(const Allocation &p_allocation) const;

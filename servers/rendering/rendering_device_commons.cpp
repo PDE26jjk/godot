@@ -989,10 +989,17 @@ uint32_t RenderingDeviceCommons::get_format_vertex_size(DataFormat p_format) {
 /**** SHADER ****/
 /****************/
 
-const char *RenderingDeviceCommons::SHADER_STAGE_NAMES[SHADER_STAGE_MAX] = {
+const char *RenderingDeviceCommons::SHADER_STAGE_NAMES[SHADER_STAGE_NATIVE_MAX] = {
 	"Vertex",
 	"Fragment",
 	"TesselationControl",
 	"TesselationEvaluation",
 	"Compute",
+	"RayGen",
+	"AnyHit",
+	"ClosestHit",
+	"Miss",
+	"Intersection",
+	"Invalid",
+	"Mesh",
 };

@@ -207,6 +207,7 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 	Error _check_device_features();
 	Error _check_device_capabilities();
 	bool _supports_sampled_image_indexing() const;
+	bool _supports_mesh_stage() const;
 	void _choose_vrs_capabilities();
 	Error _add_queue_create_info(LocalVector<VkDeviceQueueCreateInfo> &r_queue_create_info);
 	Error _initialize_device(const LocalVector<VkDeviceQueueCreateInfo> &p_queue_create_info);

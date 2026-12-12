@@ -79,6 +79,27 @@ RID OpaqueGBufferFeature::VariantCache::_compile_shader(const String &p_source, 
 		r_error = "A rendering device is required to build a surface variant.";
 		return RID();
 	}
+	if (p_source.contains("#[mesh]")) {
+		const int start = p_source.find("#[mesh]") + 7;
+		const int split = p_source.find("#[fragment]");
+		if (split <= start) {
+			r_error = "A mesh surface must include its fragment stage.";
+			return RID();
+		}
+		Vector<RD::ShaderStageSPIRVData> stages;
+		// Serialize in enum order, matching shader reflection.
+		for (RD::ShaderStage stage : { RD::SHADER_STAGE_FRAGMENT, RD::SHADER_STAGE_MESH }) {
+			const String text = stage == RD::SHADER_STAGE_MESH ? p_source.substr(start, split - start) : p_source.substr(split + 11);
+			RD::ShaderStageSPIRVData data;
+			data.shader_stage = stage;
+			data.spirv = rd->shader_compile_spirv_from_source(stage, text, RD::SHADER_LANGUAGE_GLSL, &r_error);
+			if (data.spirv.is_empty()) {
+				return RID();
+			}
+			stages.push_back(data);
+		}
+		return rd->shader_create_from_spirv(stages, "ClusteredMeshSurface");
+	}
 	Ref<RDShaderFile> file;
 	file.instantiate();
 	if (file->parse_versions_from_text(p_source) != OK) {
@@ -474,6 +495,20 @@ void OpaqueGBufferFeature::add_passes(FrameGraph &p_graph, SceneContext &p_scene
 	if (frame.scene_commands.is_valid()) {
 		pass.read(frame.scene_records);
 		pass.indirect_draw(frame.scene_commands, frame.scene_counts);
+		if (resources.mesh_surfaces) {
+			pass.read(frame.mesh_records);
+			for (uint32_t page = 0; page < resources.geometry_pool->get_page_count(); ++page) {
+				const auto vertices = p_graph.external_buffer(vformat("Mesh vertices %d", page), resources.geometry_pool->get_page_vertices(page));
+				const auto indices = p_graph.external_buffer(vformat("Mesh indices %d", page), resources.geometry_pool->get_page_indices(page));
+				frame.mesh_vertices.push_back(vertices);
+				frame.mesh_indices.push_back(indices);
+				pass.read(vertices);
+				pass.read(indices);
+			}
+		}
+		if (p_graph.should_dump()) {
+			p_graph.set_pass_detail(pass.get_handle(), "geometry", resources.mesh_surfaces ? "mesh_tasks_indirect_count" : "indexed_indirect_count");
+		}
 	}
 	for (ResourceHandle resource : frame.gbuffer) {
 		pass.write(resource);
@@ -533,6 +568,26 @@ void OpaqueGBufferFeature::_record(FrameGraph::PassContext &p_pass) {
 					resources.scene_group_pipelines[scene_cull_class]);
 			rd->draw_list_bind_uniform_set(surface_draw_list,
 					passes.scene_surface_set, 0);
+			if (resources.mesh_surfaces) {
+				const auto vertices = passes.mesh_vertices[scene_page];
+				const auto indices = passes.mesh_indices[scene_page];
+				Vector<RD::Uniform> buffers;
+				buffers.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, p_pass.buffer(vertices)));
+				buffers.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, p_pass.buffer(indices)));
+				buffers.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, p_pass.buffer(passes.mesh_records)));
+				const RID set = p_pass.uniform_set(resources.scene_surface_shader, 1, buffers, { vertices, indices, passes.mesh_records });
+				if (set.is_null()) {
+					p_pass.error = "Mesh surface page could not be bound.";
+					break;
+				}
+				const uint32_t first = resources.scene_culling->get_group_offset(scene_group);
+				rd->draw_list_bind_uniform_set(surface_draw_list, set, 1);
+				rd->draw_list_set_push_constant(surface_draw_list, &first, sizeof(first));
+				rd->draw_list_draw_mesh_tasks_indirect_count(surface_draw_list, p_pass.buffer(passes.scene_commands),
+						first * sizeof(GPUBatching::IndirectIndexedCommand), p_pass.buffer(passes.scene_counts),
+						scene_group * sizeof(uint32_t), scene_capacity, sizeof(GPUBatching::IndirectIndexedCommand));
+				continue;
+			}
 			rd->draw_list_bind_vertex_array(surface_draw_list,
 					scene_vertex_array);
 			rd->draw_list_bind_index_array(surface_draw_list,

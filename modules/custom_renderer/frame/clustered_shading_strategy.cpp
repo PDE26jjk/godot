@@ -219,8 +219,17 @@ void ClusteredSurfaceResources::_initialize() {
 
 	bool deferred_shaders_valid = true;
 	String surface_error;
-	const String scene_source = surface_source.replace(
-			"#VERSION_DEFINES", "#define GPU_SCENE_RECORDS");
+	const bool request_mesh = OS::get_singleton()->get_environment("CUSTOM_RENDERER_MESH_SURFACES") == "1";
+	mesh_surfaces = request_mesh && rd->supports_mesh_shading() && rd->has_feature(RD::SUPPORTS_ARBITRARY_INDIRECT_STRIDE);
+	if (request_mesh) {
+		print_line(mesh_surfaces ? "[CustomRenderer] indirect mesh surfaces enabled" :
+								   "[CustomRenderer] mesh stage unavailable, using indexed triangles");
+	}
+	String scene_source = surface_source.replace("#VERSION_DEFINES", "#define GPU_SCENE_RECORDS");
+	if (mesh_surfaces) {
+		scene_source = scene_source.replace("#[vertex]", "#[mesh]").replace("#version 450", "#version 460")
+							   .replace("#define GPU_SCENE_RECORDS", "#define GPU_SCENE_RECORDS\n#define CR_MESH_SCENE 1");
+	}
 	ERR_FAIL_COND_MSG(!OpaqueGBufferFeature::build_variant(registry.get_surface_outputs(), registry.get_active_features(),
 							  surface_source, 5, registry.get_shading_mask(), surface_variant, surface_error) ||
 					!OpaqueGBufferFeature::build_variant(registry.get_surface_outputs(), registry.get_active_features(),
@@ -390,6 +399,7 @@ void ClusteredSurfaceResources::_initialize() {
 	}
 	if (initialized && !scene_culling) {
 		scene_culling = memnew(GPUSceneCulling);
+		scene_culling->mesh_commands = mesh_surfaces;
 	}
 	GPUScene::active_store = scene_store;
 	GPUScene::active_culling = scene_culling;
@@ -424,6 +434,7 @@ void ClusteredSurfaceResources::_initialize() {
 	}
 	if (initialized && !geometry_pool) {
 		geometry_pool = memnew(BatchingGeometryPool);
+		geometry_pool->storage_geometry = mesh_surfaces;
 	}
 	if (initialized && !material_page_pool) {
 		material_page_pool = memnew(BatchingMaterialPagePool);

@@ -1050,8 +1050,11 @@ bool GPUSceneCulling::_initialize() {
 
 	Ref<RDShaderFile> shader_file;
 	shader_file.instantiate();
-	const Error error = shader_file->parse_versions_from_text(
-			gpu_scene_command_shader_glsl);
+	String source = gpu_scene_command_shader_glsl;
+	if (mesh_commands) {
+		source = source.replace("#VERSION_DEFINES", "#define CR_MESH_SCENE 1");
+	}
+	const Error error = shader_file->parse_versions_from_text(source);
 	if (error != OK) {
 		shader_file->print_errors("GPUSceneCulling");
 		return false;
@@ -1155,8 +1158,9 @@ void GPUSceneCulling::_free_slot_buffers() {
 	RenderingDevice *rd = RD::get_singleton();
 	if (rd) {
 		for (FrameSlot &slot : slots) {
-			const RID resources[5] = {
+			const RID resources[6] = {
 				slot.uniform_set,
+				slot.mesh_records,
 				slot.group_buffer,
 				slot.count_buffer,
 				slot.command_buffer,
@@ -1200,7 +1204,10 @@ bool GPUSceneCulling::_ensure_buffers() {
 				RenderingDevice::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
 		slot.group_buffer = rd->storage_buffer_create(
 				group_count * sizeof(uint32_t) * 2);
-		if (slot.entry_buffer.is_null() || slot.command_buffer.is_null() ||
+		if (mesh_commands) {
+			slot.mesh_records = rd->storage_buffer_create(record_capacity * sizeof(uint32_t));
+		}
+		if ((mesh_commands && slot.mesh_records.is_null()) || slot.entry_buffer.is_null() || slot.command_buffer.is_null() ||
 				slot.count_buffer.is_null() || slot.group_buffer.is_null()) {
 			_free_slot_buffers();
 			return false;
@@ -1227,15 +1234,16 @@ RID GPUSceneCulling::_get_uniform_set(RID p_record_buffer) {
 		rd->free_rid(slot.uniform_set);
 	}
 
-	const RID buffer_ids[5] = {
+	const RID buffer_ids[6] = {
 		p_record_buffer,
 		slot.entry_buffer,
 		slot.command_buffer,
 		slot.count_buffer,
 		slot.group_buffer,
+		slot.mesh_records,
 	};
 	Vector<RenderingDevice::Uniform> uniforms;
-	for (uint32_t binding = 0; binding < 5; binding++) {
+	for (uint32_t binding = 0; binding < (mesh_commands ? 6u : 5u); binding++) {
 		RenderingDevice::Uniform uniform;
 		uniform.uniform_type = RenderingDevice::UNIFORM_TYPE_STORAGE_BUFFER;
 		uniform.binding = binding;

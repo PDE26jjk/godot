@@ -5,6 +5,21 @@
 
 #VERSION_DEFINES
 
+#ifdef CR_MESH_SCENE
+#extension GL_EXT_mesh_shader : require
+layout(local_size_x = 32) in;
+layout(triangles, max_vertices = 96, max_primitives = 32) out;
+layout(location = 0) out vec3 world_position_interp[];
+layout(location = 1) out vec3 shading_normal_interp[];
+layout(location = 2) out vec4 tangent_interp[];
+layout(location = 3) out vec2 uv_interp[];
+layout(location = 4) flat out uint material_index_interp[];
+
+layout(set = 1, binding = 0, std430) readonly buffer PackedVertices { uint words[]; } vertices;
+layout(set = 1, binding = 1, std430) readonly buffer PageIndices { uint data[]; } indices;
+layout(set = 1, binding = 2, std430) readonly buffer DrawRecords { uint ids[]; } visible;
+layout(push_constant, std430) uniform PageRange { uint first_command; } draw_range;
+#else
 layout(location = 0) in vec3 vertex_position;
 layout(location = 1) in vec4 vertex_normal;
 layout(location = 2) in vec4 vertex_tangent;
@@ -15,6 +30,7 @@ layout(location = 1) out vec3 shading_normal_interp;
 layout(location = 2) out vec4 tangent_interp;
 layout(location = 3) out vec2 uv_interp;
 layout(location = 4) flat out uint material_index_interp;
+#endif
 
 layout(set = 0, binding = 0) uniform CameraData {
 	mat4 view_projection;
@@ -65,6 +81,39 @@ layout(push_constant, std430) uniform DrawIndex {
 
 #endif
 
+#ifdef CR_MESH_SCENE
+// A workgroup expands up to 32 indexed triangles. The pool already rebases
+// each index to its page. The fragment-stage material ABI is unchanged.
+void main() {
+	SceneRecord instance = scene_records.records[visible.ids[draw_range.first_command + gl_DrawID]];
+	uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+	uint base = group * 32u;
+	uint triangles = instance.index_count / 3u;
+	uint count = min(32u, triangles - min(base, triangles));
+	SetMeshOutputsEXT(3u * count, count);
+	uint lane = gl_LocalInvocationIndex;
+	if (lane >= count) {
+		return;
+	}
+	mat4 model = transpose(mat4(instance.transform_0, instance.transform_1, instance.transform_2, vec4(0.0, 0.0, 0.0, 1.0)));
+	mat3 normal_matrix = transpose(inverse(mat3(model)));
+	for (uint corner = 0u; corner < 3u; ++corner) {
+		uint dst = lane * 3u + corner;
+		uint offset = indices.data[instance.first_index + base * 3u + dst] * 8u;
+		vec3 position = uintBitsToFloat(uvec3(vertices.words[offset], vertices.words[offset + 1u], vertices.words[offset + 2u]));
+		vec3 normal = unpackSnorm4x8(vertices.words[offset + 3u]).xyz;
+		vec4 tangent = unpackSnorm4x8(vertices.words[offset + 4u]);
+		vec4 world = model * vec4(position, 1.0);
+		gl_MeshVerticesEXT[dst].gl_Position = camera_data.view_projection * world;
+		world_position_interp[dst] = world.xyz;
+		shading_normal_interp[dst] = normalize(normal_matrix * normal);
+		tangent_interp[dst] = vec4(normalize(mat3(model) * tangent.xyz), tangent.w);
+		uv_interp[dst] = uintBitsToFloat(uvec2(vertices.words[offset + 5u], vertices.words[offset + 6u]));
+		material_index_interp[dst] = instance.material_index;
+	}
+	gl_PrimitiveTriangleIndicesEXT[lane] = uvec3(3u * lane, 3u * lane + 1u, 3u * lane + 2u);
+}
+#else
 void main() {
 #ifdef GPU_SCENE_RECORDS
 	SceneRecord instance = scene_records.records[gl_InstanceIndex];
@@ -85,6 +134,8 @@ void main() {
 	material_index_interp = instance.material_index;
 	gl_Position = camera_data.view_projection * world_position;
 }
+
+#endif
 
 #[fragment]
 
