@@ -160,7 +160,7 @@ bool ClusteredSurfaceResources::_create_deferred_lighting_uniform_set(
 			? light_storage->shadow_atlas_get_texture(
 					  p_render_data->shadow_atlas)
 			: RID();
-	if (deferred_lighting_uniform_set.is_valid() &&
+	if (deferred_lighting_uniform_set.is_valid() && rd->uniform_set_is_valid(deferred_lighting_uniform_set) &&
 			deferred_lighting_uniform_generation ==
 					clustered_light_builder->get_resource_generation() &&
 			deferred_directional_shadow_texture == directional_shadow_texture &&

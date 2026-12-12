@@ -584,7 +584,14 @@ void CustomSceneRenderer::_render_scene(RenderDataRD *p_render_data, const Color
 	ERR_FAIL_COND(p_render_data->render_buffers.is_null());
 	ERR_FAIL_NULL(p_render_data->scene_data);
 
-	if (p_render_data->reflection_probe.is_valid()) {
+	bool reflection_probe = p_render_data->reflection_probe.is_valid();
+	bool force_backend_failure = false;
+#ifdef DEV_ENABLED
+	static const String failure = OS::get_singleton()->get_environment("CUSTOM_RENDERER_GRAPH_TEST_FAILURE");
+	reflection_probe |= failure == "reflection_probe";
+	force_backend_failure = failure == "backend";
+#endif
+	if (reflection_probe) {
 		_report_unsupported_once(SNAME("reflection_probe_rendering"));
 		return;
 	}
@@ -604,7 +611,10 @@ void CustomSceneRenderer::_render_scene(RenderDataRD *p_render_data, const Color
 		_run_indirect_count_self_test(test_framebuffer);
 		return;
 	}
-	if (!_check_backend()) {
+	if (force_backend_failure || !_check_backend()) {
+		if (force_backend_failure) {
+			_report_unsupported_once(SNAME("backend"));
+		}
 		return;
 	}
 	// The executor needs a device, so this test cannot run at module startup with the

@@ -64,7 +64,7 @@ bool DeferredLightingFeature::prepare(RID p_framebuffer) {
 
 void DeferredLightingFeature::add_passes(FrameGraph &p_graph, SceneContext &p_scene) {
 	auto &state = passes;
-	if (!deferred_active || state.gbuffer.is_empty()) {
+	if (!deferred_active || !state.gbuffer.front().is_valid()) {
 		p_graph.skip_pass("Record Deferred Lighting", ANCHOR_LIGHTING, "The G-buffer is inactive");
 		return;
 	}
@@ -112,12 +112,8 @@ void DeferredLightingFeature::add_passes(FrameGraph &p_graph, SceneContext &p_sc
 			lighting.read(atlas);
 		}
 	}
-	for (ResourceHandle resource : state.gbuffer) {
-		lighting.read(resource);
-	}
-	for (ResourceHandle resource : state.clusters) {
-		lighting.read(resource);
-	}
+	lighting.read_many(Span(state.gbuffer.data(), state.gbuffer.size()));
+	lighting.read_many(Span(state.clusters.data(), state.clusters.size()));
 	state.deferred_inputs = p_scene.get_shading_bindings().read_set(lighting, get_name());
 	lighting.write(state.lit_color);
 	lighting.render_target(frame.framebuffer, RD::DRAW_CLEAR_COLOR_0, { frame.clear_color });

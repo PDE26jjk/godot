@@ -572,7 +572,9 @@ void ClusteredSurfaceResources::_release_scene_registration(
 		scene_store->free_records(registration.first_record, registration.record_count);
 	}
 	registration = CustomGeometryInstance::SceneRegistration();
-	scene_store->registrations.scene_live_instances = scene_store->registrations.scene_live_instances > 0 ? scene_store->registrations.scene_live_instances - 1 : 0;
+	if (scene_store && scene_store->registrations.scene_live_instances > 0) {
+		--scene_store->registrations.scene_live_instances;
+	}
 }
 
 bool ClusteredSurfaceResources::_validate_scene_registration(
@@ -580,7 +582,7 @@ bool ClusteredSurfaceResources::_validate_scene_registration(
 		const RID *p_mesh_materials, uint32_t p_surface_count) {
 	CustomGeometryInstance::SceneRegistration &registration =
 			p_instance->get_scene_registration();
-	if (!registration.valid || !p_instance->data) {
+	if (!scene_store || !registration.valid || !p_instance->data) {
 		return false;
 	}
 

@@ -963,6 +963,19 @@ bool trace_self_test(String &r_error) {
 					(report.kind == FrameGraph::ValidationReport::TRACE_WITHOUT_STRUCTURE &&
 							report.message.contains("structure"));
 		}
+		auto unmasked = graph.add_pass("Unmasked", PASS_RAYTRACE, ANCHOR_LIGHTING);
+		unmasked.trace(graph.external_acceleration_structure("other", RID()));
+		unmasked.keep();
+		if (!graph.compile(error)) {
+			return false;
+		}
+		bool mask_reported = false;
+		for (const auto &report : graph.get_reports()) {
+			mask_reported |= report.kind == FrameGraph::ValidationReport::TRACE_INVALID_MASK;
+		}
+		if (!check(mask_reported, "an omitted ray mask went unreported", r_error)) {
+			return false;
+		}
 		if (!check(reported, "a traced pass with no structure was not reported", r_error)) {
 			return false;
 		}
@@ -1633,6 +1646,19 @@ bool device_history_self_test(String &r_error) {
 	auto slot = [&](uint32_t frames_back) {
 		return world.get_buffer("world", desc, size, 3, frames_back);
 	};
+	HistoryResource viewport;
+	const Vector2i extent(size.x, size.y);
+	const RID initial = viewport.get_buffer("history", desc, size, 2, 0);
+	viewport.commit_write("history");
+	viewport.rotate();
+	if (!check(initial.is_valid() && viewport.has_previous("history", extent) &&
+						!viewport.has_previous("history", extent * 2), "history ignored resize or lost a committed write", r_error)) {
+		return false;
+	}
+	viewport.rotate();
+	if (!check(!viewport.has_previous("history", extent), "a skipped writer made old history valid", r_error)) {
+		return false;
+	}
 	world.begin_world_frame(7);
 	const RID first = slot(0);
 	RD::get_singleton()->texture_clear(first, Color(1, 0, 0, 1), 0, 1, 0, 1);

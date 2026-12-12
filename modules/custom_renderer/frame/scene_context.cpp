@@ -155,6 +155,21 @@ void SceneContext::complete() {
 		frame_history->commit(get_frame_number(), { camera_transform, camera_projection, jittered_projection, time, true });
 	}
 	if (viewport_history) {
+		if (graph->get_statistics().histories > 0) {
+			for (const FrameGraph::ScheduleEntry &entry : graph->get_schedule()) {
+				if (!entry.executed) {
+					continue;
+				}
+				for (const auto &write : graph->get_pass(entry.pass)->writes) {
+					if (write.history) {
+						const auto *resource = graph->get_resource(write.resource);
+						if (resource && resource->history_owner == viewport_history) {
+							viewport_history->commit_write(resource->name);
+						}
+					}
+				}
+			}
+		}
 		viewport_history->rotate();
 	}
 	for (SubView *owned : sub_views) {

@@ -161,7 +161,7 @@ public:
 		}
 	}
 
-	StringName get_name() const override { return "temporal_stand_in"; }
+	StringName get_name() const override { return SNAME("temporal_stand_in"); }
 	Vector<StringName> get_requirements() const override { return { SNAME("opaque_gbuffer") }; }
 
 	void declare_surface_outputs(SurfaceOutputs &p_outputs) override {
@@ -184,7 +184,7 @@ public:
 		FrameGraph &graph = p_scene.get_graph();
 		HistoryResource *owner = p_scene.get_viewport_history();
 		output = {};
-		if (!owner || (shader.is_null() && !initialize()) || !cache_buffer.is_valid() || !pipeline.is_valid()) {
+		if (!owner || (shader.is_null() && !initialize()) || !cache_buffer.is_valid() || !pipeline.is_valid() || !sampler.is_valid()) {
 			ERR_PRINT_ONCE("Temporal stand-in initialization failed.");
 			return;
 		}
@@ -192,7 +192,7 @@ public:
 		desc.format = RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
 		desc.usage_bits |= RD::TEXTURE_USAGE_STORAGE_BIT;
 		output = graph.create_texture("Temporal indirect lighting", desc);
-		previous_valid = owner->get_buffer_count("Temporal accumulation") == 2 && p_scene.get_previous_frame().valid;
+		previous_valid = owner->has_previous(SNAME("Temporal accumulation"), p_scene.get_internal_size()) && p_scene.get_previous_frame().valid;
 		history = graph.create_history_texture("Temporal accumulation", desc, 2, owner);
 		coefficients = graph.external_buffer("Temporal cache", cache_buffer, CACHE_ITEMS * sizeof(float));
 		p_scene.get_shading_bindings().publish(SNAME("indirect_lighting"), output);

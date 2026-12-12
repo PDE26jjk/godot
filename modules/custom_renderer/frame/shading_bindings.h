@@ -98,6 +98,7 @@ private:
 		ResourceKind kind = RESOURCE_TEXTURE;
 		Fallback fallback = NO_FALLBACK;
 		StringName producer;
+		StringName fallback_name;
 	};
 
 	struct Layout {

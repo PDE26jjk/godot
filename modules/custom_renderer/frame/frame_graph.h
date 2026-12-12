@@ -82,7 +82,7 @@ public:
 		// Filled by compile(): where this resource is first and last touched in the
 		// schedule, and which pooled resource serves it.
 		uint32_t first_use = UINT32_MAX;
-		uint32_t last_use = UINT32_MAX;
+		uint32_t last_use = 0; // MAX reduction. Only first_use uses the unset sentinel.
 		uint32_t pool_index = UINT32_MAX;
 	};
 
@@ -254,6 +254,7 @@ public:
 		bool is_valid() const { return graph != nullptr; }
 
 		void read(ResourceHandle p_resource);
+		void read_many(Span<ResourceHandle> p_resources);
 		void read_binding(RID p_rid);
 		void read_optional(ResourceHandle p_resource);
 		void read_optional(const StringName &p_binding, ResourceHandle p_resource);
@@ -313,14 +314,19 @@ public:
 		statistics.prepare_usec += p_usec;
 		declare_started_usec += p_usec;
 	}
-	void set_frame_number(uint64_t p_frame_number) { frame_number = p_frame_number; }
+	void set_frame_number(uint64_t p_frame_number) {
+		frame_number = p_frame_number;
+		if (frame_open) {
+			dump_current = _dump_requested();
+		}
+	}
 	// The sizes of the call. The frame-wide inputs of a feature are applied before the
 	// first pass is declared, so nothing has resolved a size against the old ones yet.
 	bool set_frame_size(const FrameSize &p_size);
 	// A graph that shares a frame number with another one — a sub-view — keeps its
 	// passes out of the dump files, because the call it belongs to writes the dump.
 	void set_dump_suppressed(bool p_suppressed) { dump_suppressed = p_suppressed; }
-	bool should_dump() const;
+	_FORCE_INLINE_ bool should_dump() const { return dump_current && !dump_suppressed; }
 	void set_dump_feature(const StringName &p_name) { dump_feature = p_name; }
 	void set_dump_input(const String &p_key, const Variant &p_value) { dump_inputs[p_key] = p_value; }
 	void set_pass_detail(PassHandle p_pass, const String &p_key, const Variant &p_value);
@@ -484,7 +490,13 @@ public:
 	Vector3i get_pool_resolved_size(ResourceHandle p_handle) const;
 	uint32_t get_pool_entry_count() const { return uint32_t(pool.size()); }
 
-	const ResourceRecord *get_resource(ResourceHandle p_handle) const;
+	_FORCE_INLINE_ const ResourceRecord *get_resource(ResourceHandle p_handle) const {
+		if (p_handle.call != stand_in_number || p_handle.index >= resources.size() ||
+				uint32_t(resources[p_handle.index].kind) != p_handle.kind) {
+			return nullptr;
+		}
+		return &resources[p_handle.index];
+	}
 	uint32_t get_resource_count() const { return uint32_t(resources.size()); }
 	const Statistics &get_statistics() const { return statistics; }
 
@@ -522,6 +534,8 @@ private:
 	uint64_t stand_in_number = 0;
 	uint64_t frame_number = UINT64_MAX;
 	bool dump_suppressed = false;
+	bool dump_current = false;
+	bool _dump_requested() const;
 	bool nested_dump = false;
 	StringName dump_feature;
 	Dictionary dump_inputs;
@@ -596,6 +610,8 @@ private:
 	// The snapshot copies of this call are inserted once, so a second compilation of
 	// the same call does not insert them again.
 	bool snapshots_expanded = false;
+	bool has_snapshots = false;
+	bool merge_requested = false;
 	String declaration_error;
 	Statistics statistics;
 

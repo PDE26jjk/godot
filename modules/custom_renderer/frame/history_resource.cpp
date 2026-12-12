@@ -79,6 +79,8 @@ RID HistoryResource::get_buffer(const String &p_name, const TextureDesc &p_desc,
 		entry->desc = p_desc;
 		entry->size = p_size;
 		entry->ring.reset(count);
+		entry->previous_valid = false;
+		entry->written = false;
 	}
 
 	while (entry->buffers.size() < int(count)) {
@@ -97,13 +99,30 @@ void HistoryResource::recreate() {
 		Entry &entry = entries[pair.key];
 		_release_entry(entry);
 		entry.ring = HistoryRing();
+		entry.previous_valid = false;
+		entry.written = false;
 		entry.size = Vector3i();
 	}
 }
 
+bool HistoryResource::has_previous(const StringName &p_name, const Vector2i &p_extent) const {
+	const Entry *entry = entries.getptr(p_name);
+	return entry && entry->previous_valid && entry->size == Vector3i(p_extent.x, p_extent.y, 1);
+}
+
+void HistoryResource::commit_write(const StringName &p_name) {
+	Entry *entry = entries.getptr(p_name);
+	if (entry) {
+		entry->written = true;
+	}
+}
+
 void HistoryResource::rotate() {
-	for (const KeyValue<String, Entry> &pair : entries) {
-		entries[pair.key].ring.advance();
+	for (KeyValue<String, Entry> &pair : entries) {
+		Entry &entry = pair.value;
+		entry.previous_valid = entry.written;
+		entry.written = false;
+		entry.ring.advance();
 	}
 }
 

@@ -430,6 +430,7 @@ void FrameGraph::begin_frame(const FrameSize &p_size) {
 	// The declaration cost of a call starts here and ends when it is compiled.
 	declare_started_usec = OS::get_singleton() ? OS::get_singleton()->get_ticks_usec() : 0;
 	stand_in_number = ++stand_in_call_number;
+	dump_current = _dump_requested();
 	frame_size = p_size;
 	frame_open = true;
 }
@@ -487,6 +488,9 @@ void FrameGraph::reset() {
 	frame_open = false;
 	compiled = false;
 	snapshots_expanded = false;
+	has_snapshots = false;
+	merge_requested = false;
+	dump_current = false;
 	declaration_error = String();
 	dump_feature = StringName();
 	if (!dump_inputs.is_empty()) {
@@ -581,6 +585,21 @@ void FrameGraph::PassBuilder::read(ResourceHandle p_resource) {
 	record->reads.push_back(access);
 }
 
+void FrameGraph::PassBuilder::read_many(Span<ResourceHandle> p_resources) {
+	ERR_FAIL_NULL(graph);
+	PassRecord *pass = graph->_get_pass(get_handle(), "read_many");
+	ERR_FAIL_NULL(pass);
+	for (ResourceHandle handle : p_resources) {
+		if (!graph->get_resource(handle)) {
+			graph->declaration_error = vformat("%s: read_many names a stale or invalid handle.", pass->name);
+			return;
+		}
+		PassAccess access;
+		access.resource = handle;
+		pass->reads.push_back(access);
+	}
+}
+
 void FrameGraph::PassBuilder::read_optional(ResourceHandle p_resource) {
 	ERR_FAIL_COND_MSG(!graph, "read_optional: the builder is not attached to a graph.");
 	PassRecord *record = graph->_get_pass(get_handle(), "read_optional");
@@ -616,6 +635,7 @@ void FrameGraph::PassBuilder::read_snapshot(ResourceHandle p_resource) {
 	}
 	// The copy is inserted by the compilation, so nothing is added to the reads here:
 	// the pass reads the copy, and only the compilation knows whether one is needed.
+	graph->has_snapshots = true;
 	record->snapshots.push_back(p_resource);
 }
 
@@ -741,6 +761,7 @@ void FrameGraph::PassBuilder::allow_color_subpasses() {
 	ERR_FAIL_NULL(graph);
 	PassRecord *pass = graph->_get_pass(get_handle(), "allow_color_subpasses");
 	ERR_FAIL_COND(!pass || pass->kind != PASS_RASTER);
+	graph->merge_requested = true;
 	pass->merge_colors = true;
 }
 
@@ -1162,6 +1183,10 @@ RID FrameGraph::get_history_rid(ResourceHandle p_handle, uint32_t p_frames_back)
 			record->history_buffer_count, frames_back);
 	if (should_dump()) {
 		record->history_slot = record->history_owner->get_slot(record->name);
+		if (frames_back == 0) {
+			record->resolved_rid = result;
+		}
+		_name_resource(vformat("%s back %d", record->name, frames_back), result);
 		set_dump_input(vformat("history_%s_back_%d", record->name, frames_back), vformat("%016x", result.get_id()));
 	}
 	return result;
@@ -1194,7 +1219,7 @@ uint32_t FrameGraph::get_list_capacity(ResourceHandle p_handle) const {
 }
 
 Vector3i FrameGraph::get_pool_resolved_size(ResourceHandle p_handle) const {
-	if (p_handle.call != stand_in_number || p_handle.index >= resources.size() || uint32_t(resources[p_handle.index].kind) != p_handle.kind) {
+	if (!get_resource(p_handle)) {
 		return Vector3i();
 	}
 	const uint32_t pool_index = resources[p_handle.index].pool_index;
@@ -1205,21 +1230,14 @@ Vector3i FrameGraph::get_pool_resolved_size(ResourceHandle p_handle) const {
 }
 
 uint32_t FrameGraph::get_generation(ResourceHandle p_handle) const {
-	if (p_handle.call != stand_in_number || p_handle.index >= resources.size() || uint32_t(resources[p_handle.index].kind) != p_handle.kind) {
+	if (!get_resource(p_handle)) {
 		return 0;
 	}
 	return resources[p_handle.index].generation;
 }
 
-const FrameGraph::ResourceRecord *FrameGraph::get_resource(ResourceHandle p_handle) const {
-	if (p_handle.call != stand_in_number || p_handle.index >= resources.size() || uint32_t(resources[p_handle.index].kind) != p_handle.kind) {
-		return nullptr;
-	}
-	return &resources[p_handle.index];
-}
-
 void FrameGraph::export_resource(ResourceHandle p_handle) {
-	if (p_handle.call != stand_in_number || p_handle.index >= resources.size() || uint32_t(resources[p_handle.index].kind) != p_handle.kind) {
+	if (!get_resource(p_handle)) {
 		ERR_FAIL_MSG("export_resource: an invalid resource handle was used.");
 	}
 	resources[p_handle.index].exported = true;

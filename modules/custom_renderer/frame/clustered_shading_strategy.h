@@ -31,6 +31,8 @@
 #ifndef CLUSTERED_SHADING_STRATEGY_H
 #define CLUSTERED_SHADING_STRATEGY_H
 
+#include <array>
+
 #include "gpu/batching_geometry_pool.h"
 #include "gpu/batching_gpu_storage.h"
 #include "gpu/batching_material_pages.h"
@@ -59,8 +61,8 @@ class SceneCountReceiver;
 struct ClusteredFramePasses {
 	CustomShadingStrategy::Frame *frame = nullptr;
 	uint32_t deferred_draws = 0;
-	Vector<ResourceHandle> clusters;
-	Vector<ResourceHandle> gbuffer;
+	std::array<ResourceHandle, 5> clusters;
+	std::array<ResourceHandle, 5> gbuffer;
 	ResourceHandle depth;
 	ResourceHandle lighting_camera;
 	PassHandle command_pass;
@@ -232,6 +234,7 @@ struct ClusteredDrawState {
 	};
 
 	RID forward_pbr_shader;
+	// MeshStorage deformed vertices carry a packed axis and tangent.
 	RID forward_pbr_packed_shader;
 	RID indirect_sampler;
 
@@ -330,8 +333,6 @@ struct ClusteredSurfaceResources : ClusteredDrawState, ClusteredLightingState {
 	RID shader;
 	RID page_shader;
 	RID batch_shader;
-	// second variant of the same shader, for surfaces whose vertices come from
-	// MeshStorage's deformed buffers and carry the packed axis and tangent
 	RID deferred_surface_shader;
 	// Variant of the deferred surface shader that reads the persistent scene
 	// record at gl_InstanceIndex.
@@ -553,6 +554,7 @@ class ClusteredShadingStrategy : public CustomShadingStrategy {
 	PresentFeature present{ frame_passes };
 
 	void _end_graph_frame(Frame &p_frame);
+
 public:
 	ClusteredShadingStrategy();
 	virtual ~ClusteredShadingStrategy() override;

@@ -43,6 +43,7 @@ struct ClusteredSurfaceResources;
 class OpaqueGBufferFeature : public RenderFeature {
 	ClusteredFramePasses &passes;
 	ClusteredSurfaceResources &resources;
+	Vector<Color> clears;
 	void _record(FrameGraph::PassContext &p_pass);
 
 public:

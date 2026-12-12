@@ -80,6 +80,8 @@ public:
 	void recreate();
 
 	void rotate();
+	void commit_write(const StringName &p_name);
+	bool has_previous(const StringName &p_name, const Vector2i &p_extent) const;
 	// All views of one engine frame share the current world-history slot.
 	void begin_world_frame(uint64_t p_frame);
 	void release();
@@ -102,6 +104,8 @@ private:
 		TextureDesc desc;
 		Vector3i size;
 		HistoryRing ring;
+		bool previous_valid = false;
+		bool written = false;
 		Vector<RID> buffers;
 	};
 

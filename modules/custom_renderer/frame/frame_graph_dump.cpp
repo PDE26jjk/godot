@@ -162,11 +162,11 @@ Vector<String> FrameGraph::_collect_black_frame_reasons() const {
 	return reasons;
 }
 
-bool FrameGraph::should_dump() const {
+bool FrameGraph::_dump_requested() const {
 	const DumpSettings &settings = dump_settings();
 	// The number the adapter named this call with, or the count of calls until it
 	// does: a frame list of the request selects by that number.
-	return settings.enabled && !dump_suppressed && settings.frames.has(get_frame_number());
+	return settings.enabled && settings.frames.has(get_frame_number());
 }
 
 void FrameGraph::set_pass_detail(PassHandle p_pass, const String &p_key, const Variant &p_value) {
@@ -362,7 +362,10 @@ String FrameGraph::get_dump_text() const {
 			out += vformat("  feature %s: %s (%s)\n", pass.feature, pass.reason,
 					entry.executed ? "executed" : "not executed");
 		}
-		out += vformat("  record %d usec\n", entry.record_usec);
+		out += vformat("  record %d usec subpass %d/%d\n", entry.record_usec, pass.subpass + 1, pass.subpass_count);
+		for (RID binding : pass.external_bindings) {
+			out += "  binding " + rid_text(binding) + "\n";
+		}
 		if (pass.diagnostics.get_type() == Variant::DICTIONARY) {
 			out += "  details " + JSON::stringify(pass.diagnostics) + "\n";
 		}
@@ -427,7 +430,7 @@ String FrameGraph::get_dump_json() const {
 	out += "\"resources\": [\n";
 	for (uint32_t index = 0; index < resources.size(); index++) {
 		const ResourceRecord &record = resources[index];
-		const Vector3i size = record.kind == RESOURCE_TEXTURE &&
+		Vector3i size = record.kind == RESOURCE_TEXTURE &&
 						record.lifetime != LIFETIME_EXTERNAL
 				? record.texture.resolve_size(frame_size)
 				: Vector3i(-1, -1, -1);
@@ -435,6 +438,16 @@ String FrameGraph::get_dump_json() const {
 		if (!rid.is_valid() && record.pool_index != UINT32_MAX &&
 				record.pool_index < pool.size()) {
 			rid = pool[record.pool_index].rid;
+		}
+		int format = -1;
+		if (record.kind == RESOURCE_TEXTURE) {
+			if (record.lifetime != LIFETIME_EXTERNAL) {
+				format = int(record.texture.format);
+			} else if (rid.is_valid() && RD::get_singleton() && RD::get_singleton()->texture_is_valid(rid)) {
+				const RD::TextureFormat desc = RD::get_singleton()->texture_get_format(rid);
+				size = Vector3i(desc.width, desc.height, desc.texture_type == RD::TEXTURE_TYPE_3D ? desc.depth : desc.array_layers);
+				format = int(desc.format);
+			}
 		}
 		out += vformat("\t{\"name\": %s, \"kind\": %s, \"lifetime\": %s, "
 					   "\"size\": [%d, %d, %d], \"rid\": %s, \"first_use\": %d, \"last_use\": %d, "
@@ -444,7 +457,7 @@ String FrameGraph::get_dump_json() const {
 				json_string(lifetime_name(record.lifetime)), size.x, size.y, size.z,
 				json_string(rid_text(rid)),
 				record.first_use == UINT32_MAX ? -1 : int(record.first_use),
-				record.last_use == UINT32_MAX ? -1 : int(record.last_use),
+				record.first_use == UINT32_MAX ? -1 : int(record.last_use),
 				record.pool_index == UINT32_MAX ? -1 : int(record.pool_index),
 				int(record.generation), record.exported ? "true" : "false");
 		bool first_writer = true;
@@ -475,7 +488,7 @@ String FrameGraph::get_dump_json() const {
 			}
 		}
 		out += vformat("], \"format\": %d, \"history_slot\": %d, \"reused\": %s, \"bytes\": %d}",
-				record.kind == RESOURCE_TEXTURE && record.lifetime != LIFETIME_EXTERNAL ? int(record.texture.format) : -1,
+				format,
 				record.history_slot, record.generation > 1 ? "true" : "false", record.buffer.size);
 		out += int(index) + 1 == resources.size() ? "\n" : ",\n";
 	}
@@ -536,7 +549,17 @@ String FrameGraph::get_dump_json() const {
 			out += ",\n";
 		}
 		first_removed = false;
-		out += vformat("\t{\"name\": %s, \"reason\": %s, \"anchor\": %s, \"skipped\": %s, \"feature\": %s}",
+		Vector<String> dependencies;
+		if (pass) {
+			for (const auto &dep : pass->dependencies) {
+				const auto *source = get_pass(dep);
+				if (source) {
+					dependencies.push_back(json_string(source->name));
+				}
+			}
+		}
+		out += vformat("\t{\"deps\": [%s], \"name\": %s, \"reason\": %s, \"anchor\": %s, \"skipped\": %s, \"feature\": %s}",
+				String(", ").join(dependencies),
 				json_string(skipped ? removed.skipped_name : String(pass->name)), json_string(removed.reason),
 				json_string(get_stage_anchor_name(skipped ? removed.skipped_anchor : pass->anchor)), skipped ? "true" : "false", json_string(skipped ? removed.feature : pass->feature));
 	}

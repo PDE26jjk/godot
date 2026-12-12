@@ -58,6 +58,7 @@ void ShadingBindings::declare_optional(const StringName &p_name, Fallback p_fall
 	}
 	binding.kind = kind;
 	binding.fallback = p_fallback;
+	binding.fallback_name = "Default for " + String(p_name);
 
 	Layout *layout = layouts.getptr(declaring_feature);
 	if (!layout) {
@@ -176,7 +177,7 @@ ResourceHandle ShadingBindings::Frame::read_optional(FrameGraph::PassBuilder &p_
 			if (!fallback.is_valid()) {
 				const RID rid = bindings->_get_fallback(binding->fallback);
 				if (rid.is_valid()) {
-					const String name = ("Default for " + String(p_name));
+					const StringName &name = binding->fallback_name;
 					fallback = binding->kind == RESOURCE_BUFFER ? graph->external_buffer(name, rid) :
 																 graph->external_texture(name, rid);
 				}

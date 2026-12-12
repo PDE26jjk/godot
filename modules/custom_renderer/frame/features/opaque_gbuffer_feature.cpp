@@ -485,9 +485,10 @@ void OpaqueGBufferFeature::add_passes(FrameGraph &p_graph, SceneContext &p_scene
 		p_scene.publish_surface_output(name, output);
 	}
 	const Color zero(0.0, 0.0, 0.0, 0.0);
-	Vector<Color> clears{ zero, Color(0.5, 0.5, 1.0, 1.0), zero, zero, zero };
-	while (clears.size() < resources.color_count()) {
-		clears.push_back(zero);
+	if (clears.size() != resources.color_count()) {
+		clears.resize(resources.color_count());
+		clears.fill(zero);
+		clears.write[1] = Color(0.5, 0.5, 1.0, 1.0);
 	}
 	pass.render_target(resources.deferred_framebuffer, RD::DRAW_CLEAR_ALL, clears, FrameConventions::get().depth_clear);
 	pass.record([](FrameGraph::PassContext &p_pass, void *p_data) {

@@ -44,7 +44,7 @@ namespace ClusteredInternal {
 struct alignas(16) CameraData {
 	float view_projection[16];
 	float clear_color[4];
-	float camera_position[4];
+	float camera_position[4]; // xyz: world position, w: frame exposure normalization.
 	uint32_t light_count = 0;
 	uint32_t padding_0 = 0;
 	uint32_t cluster_tile_size = 0;

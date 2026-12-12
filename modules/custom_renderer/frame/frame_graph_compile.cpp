@@ -351,6 +351,23 @@ bool FrameGraph::_order_passes(String &r_error) {
 		if (group.is_empty()) {
 			continue;
 		}
+		// Most anchors have one pass or already satisfy all same-anchor edges.
+		bool in_order = true;
+		for (uint32_t index : group) {
+			for (PassHandle dependency : passes[index].dependencies) {
+				if (passes[dependency.index].anchor == StageAnchor(anchor) && !passes[dependency.index].copy_source.is_valid() &&
+						dependency.index >= index) {
+					in_order = false;
+					break;
+				}
+			}
+		}
+		if (in_order) {
+			for (uint32_t index : group) {
+				pass_order.push_back(PassHandle{ index });
+			}
+			continue;
+		}
 		LocalVector<uint8_t> &emitted = pass_flags;
 		emitted.resize(group.size());
 		for (uint8_t &flag : emitted) {
@@ -718,6 +735,7 @@ bool FrameGraph::compile(String &r_error) {
 	statistics.declare_usec = started_usec > declare_started_usec
 			? started_usec - declare_started_usec
 			: 0;
+	const bool recompiling = compiled || !schedule.is_empty();
 	schedule.clear();
 	pass_order.clear();
 	removed_passes.clear();
@@ -729,13 +747,15 @@ bool FrameGraph::compile(String &r_error) {
 		pool.write[index].in_use = false;
 		pool.write[index].assigned_this_compile = false;
 	}
-	for (uint32_t index = 0; index < resources.size(); index++) {
-		resources[index].first_use = UINT32_MAX;
-		// The last use starts at zero, not at UINT32_MAX, because it is built with
-		// MAX and an unset sentinel would win over every real position.
-		resources[index].last_use = 0;
-		resources[index].pool_index = UINT32_MAX;
-		resources[index].generation = 0;
+	// Fresh records start with empty lifetimes. Only a repeated compilation
+	// of the same call needs to discard assignments.
+	if (recompiling) {
+		for (ResourceRecord &resource : resources) {
+			resource.first_use = UINT32_MAX;
+			resource.last_use = 0;
+			resource.pool_index = UINT32_MAX;
+			resource.generation = 0;
+		}
 	}
 
 	if (!_validate_edges(r_error)) {
@@ -757,7 +777,7 @@ bool FrameGraph::compile(String &r_error) {
 		r_error = declaration_error;
 		return false;
 	}
-	if (!_insert_snapshot_copies(r_error)) {
+	if (has_snapshots && !_insert_snapshot_copies(r_error)) {
 		declaration_error = r_error;
 		return false;
 	}
@@ -775,7 +795,9 @@ bool FrameGraph::compile(String &r_error) {
 		pass_order = std::move(expanded);
 	}
 	_cull_passes();
-	_merge_color_passes();
+	if (merge_requested) {
+		_merge_color_passes();
+	}
 	// The scan runs after the removal so that it can tell a pass that will run from
 	// one the compilation dropped.
 	if (validation_enabled) {

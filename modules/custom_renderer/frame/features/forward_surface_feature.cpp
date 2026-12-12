@@ -131,7 +131,7 @@ void ForwardSurfaceFeature::add_passes(FrameGraph &p_graph, SceneContext &p_scen
 		const auto &lists = passes.routed;
 		commands_by_pass[transparent] = p_graph.external_list(
 				transparent ? SNAME("Transparent Draw Order") : SNAME("Forward Opaque Draw Order"),
-				{ "ForwardDrawCommand", sizeof(DrawCommand), commands.size() }, commands.ptr());
+				{ SNAME("ForwardDrawCommand"), sizeof(DrawCommand), commands.size() }, commands.ptr());
 		pass.read(commands_by_pass[transparent]);
 		if (p_graph.audits_bindings()) {
 			resources.declare_draw_bindings(pass);
@@ -147,9 +147,7 @@ void ForwardSurfaceFeature::add_passes(FrameGraph &p_graph, SceneContext &p_scen
 				pass.read(atlas);
 			}
 		}
-		for (ResourceHandle resource : state.clusters) {
-			pass.read(resource);
-		}
+		pass.read_many(Span(state.clusters.data(), state.clusters.size()));
 		state.scene_color = p_graph.external_texture(transparent ? SNAME("Transparent Scene Color") : SNAME("Forward Opaque Color"),
 				color_texture);
 		state.depth = p_graph.external_texture(transparent ? SNAME("Transparent Depth") : SNAME("Forward Opaque Depth"),

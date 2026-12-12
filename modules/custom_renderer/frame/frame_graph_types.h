@@ -306,7 +306,7 @@ struct WorkListDesc {
 // read it, so the graph has to know who produces and who consumes it even though
 // no GPU resource is involved.
 struct ListDesc {
-	String type_name;
+	StringName type_name;
 	uint32_t element_size = 0;
 	uint32_t capacity = 0;
 };

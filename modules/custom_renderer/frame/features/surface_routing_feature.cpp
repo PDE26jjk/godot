@@ -65,7 +65,7 @@ void SurfaceRoutingFeature::prepare_resources(SceneContext &p_scene) {
 	// counter is consumed on every frame, whether the GPU path is selected or
 	// not. A frame that skips it would reopen with stale records.
 	resources._consume_scene_releases();
-	const uint32_t frame_slot = resources.gpu_storage->get_current_slot();
+	const uint32_t frame_slot = p_scene.get_frame_slot();
 	const RD::FramebufferFormatID framebuffer_format = rd->framebuffer_get_format(p_framebuffer);
 	const RD::TextureSamples samples = p_render_data->render_buffers->get_texture_samples();
 	const uint64_t scene_input_mask =
@@ -961,7 +961,7 @@ void SurfaceRoutingFeature::prepare_resources(SceneContext &p_scene) {
 	camera_data.camera_position[0] = camera_origin.x;
 	camera_data.camera_position[1] = camera_origin.y;
 	camera_data.camera_position[2] = camera_origin.z;
-	camera_data.camera_position[3] = 1.0f;
+	camera_data.camera_position[3] = p_scene.get_exposure_normalization();
 	camera_data.light_count = resources.deferred_light_count;
 	camera_data.cluster_tile_size = ClusteredDeferred::TILE_SIZE;
 	const String deferred_debug = OS::get_singleton()->get_environment(
@@ -1595,12 +1595,12 @@ void SurfaceRoutingFeature::add_passes(FrameGraph &p_graph, SceneContext &p_scen
 	// CPU collection finishes before pass declaration. Import its storage
 	// for this call so recording passes declare the lists they read.
 	passes.routed.draws = p_graph.external_list(SNAME("Routed Draw Items"),
-			{ "DrawItem", sizeof(ClusteredSurfaceResources::DrawItem), uint32_t(resources.draw_items.size()) },
+			{ SNAME("DrawItem"), sizeof(ClusteredSurfaceResources::DrawItem), uint32_t(resources.draw_items.size()) },
 			resources.draw_items.ptr());
 	passes.routed.batches = p_graph.external_list(SNAME("Routed Batch Groups"),
-			{ "BatchGroup", sizeof(ClusteredSurfaceResources::BatchGroup), uint32_t(resources.batch_groups.size()) },
+			{ SNAME("BatchGroup"), sizeof(ClusteredSurfaceResources::BatchGroup), uint32_t(resources.batch_groups.size()) },
 			resources.batch_groups.ptr());
 	passes.routed.scene_instances = p_graph.external_list(SNAME("Routed Scene Instances"),
-			{ "VisibleInstance", sizeof(GPUScene::VisibleInstance), uint32_t(resources.scene_store->registrations.scene_entries.size()) },
+			{ SNAME("VisibleInstance"), sizeof(GPUScene::VisibleInstance), uint32_t(resources.scene_store->registrations.scene_entries.size()) },
 			resources.scene_store->registrations.scene_entries.ptr());
 }
