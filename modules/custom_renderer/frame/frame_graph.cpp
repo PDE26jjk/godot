@@ -141,6 +141,8 @@ bool validation_mode_from_environment() {
 
 FrameGraph::FrameGraph() {
 	validation_enabled = validation_mode_from_environment();
+	static const bool alias_buffers = OS::get_singleton() && OS::get_singleton()->get_environment("CUSTOM_RENDERER_ALIAS_STORAGE") == "1";
+	alias_storage = alias_buffers;
 }
 
 FrameGraph::~FrameGraph() {
@@ -153,6 +155,9 @@ void FrameGraph::release() {
 	RenderingDevice *rd = RD::get_singleton();
 	for (uint32_t index = 0; index < pool.size(); index++) {
 		PoolEntry &entry = pool.write[index];
+		if (rd && entry.placed_buffer.is_valid()) {
+			rd->free_rid(entry.placed_buffer);
+		}
 		if (rd && entry.rid.is_valid()) {
 			rd->free_rid(entry.rid);
 		}
@@ -364,6 +369,9 @@ bool FrameGraph::execute(String &r_error) {
 			continue;
 		}
 
+		if (entry.alias_barrier) {
+			rd->storage_alias_barrier();
+		}
 		// RenderingDevice cannot emit timestamps inside an active draw list.
 		if (!pass.subpass && !overlap.open) {
 			RENDER_TIMESTAMP("CR: " + pass.name);
@@ -1191,6 +1199,9 @@ RID FrameGraph::get_texture_rid(ResourceHandle p_handle) {
 RID FrameGraph::get_buffer_rid(ResourceHandle p_handle) {
 	ResourceRecord *record = _get_record(p_handle, RESOURCE_BUFFER, "get_buffer_rid");
 	ERR_FAIL_NULL_V(record, RID());
+	if (record->placed) {
+		return pool[record->pool_index].placed_buffer;
+	}
 	if (record->pool_index != UINT32_MAX) {
 		return _acquire_pool_rid(pool.write[record->pool_index]);
 	}

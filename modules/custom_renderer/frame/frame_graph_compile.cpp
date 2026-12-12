@@ -505,7 +505,7 @@ void FrameGraph::_merge_color_passes() {
 		while (end < schedule.size()) {
 			const PassRecord &pass = passes[schedule[end].pass.index];
 			if (!pass.merge_colors || !pass.record || pass.anchor != first.anchor ||
-					pass.attachments != first.attachments || (end > i && pass.draw_flags != RD::DRAW_DEFAULT_ALL)) {
+					pass.attachments != first.attachments || (end > i && (pass.draw_flags != RD::DRAW_DEFAULT_ALL || schedule[end].alias_barrier))) {
 				break;
 			}
 			bool compatible = pass.writes.size() == uint32_t(first.attachments.size());
@@ -649,6 +649,34 @@ void FrameGraph::_assign_pool() {
 				break;
 			}
 
+			// Use a distinct native buffer at offset zero of a larger allocation.
+			// Prefer exact matches. Never place a buffer over a live or exported range.
+			if (alias_storage && reuse < 0 && record.kind == RESOURCE_BUFFER &&
+					record.buffer.usage.is_empty() && record.buffer.size && RD::get_singleton()) {
+				for (uint32_t j = 0; j < pool.size(); ++j) {
+					PoolEntry &slot = pool.write[j];
+					if (slot.in_use || !slot.assigned_this_compile || slot.kind != RESOURCE_BUFFER ||
+							!slot.buffer_usage.is_empty() || slot.buffer_size <= record.buffer.size ||
+							(slot.placed_size && slot.placed_size != record.buffer.size)) {
+						continue;
+					}
+					if (!slot.placed_buffer.is_valid()) {
+						const RID owner = _acquire_pool_rid(slot);
+						if (owner.is_null()) {
+							continue;
+						}
+						slot.placed_buffer = RD::get_singleton()->storage_buffer_create_placed(owner, record.buffer.size);
+						if (slot.placed_buffer.is_null()) {
+							continue;
+						}
+						slot.placed_size = record.buffer.size;
+						_name_resource(record.name, slot.placed_buffer);
+					}
+					record.placed = true;
+					reuse = int(j);
+					break;
+				}
+			}
 			if (reuse < 0 && stale >= 0) {
 				// The slot is taken over in place. Removing it from the vector would
 				// shift every later index, and the resources this compilation already
@@ -680,6 +708,12 @@ void FrameGraph::_assign_pool() {
 			pool.write[reuse].last_use = record.last_use;
 			record.pool_index = uint32_t(reuse);
 			record.generation = pool[reuse].generation;
+		}
+	}
+	// The first owner also needs a handover from the last frame's alias.
+	for (const ResourceRecord &record : resources) {
+		if (record.pool_index != UINT32_MAX && pool[record.pool_index].placed_buffer.is_valid()) {
+			schedule[record.first_use].alias_barrier = true;
 		}
 	}
 }
@@ -737,7 +771,7 @@ void FrameGraph::_assign_queues() {
 			continue;
 		}
 		const PassRecord &raster = passes[schedule[i + 1].pass.index];
-		if (raster.kind != PASS_RASTER || !raster.record || raster.subpass_count != 1 ||
+		if (schedule[i + 1].alias_barrier || raster.kind != PASS_RASTER || !raster.record || raster.subpass_count != 1 ||
 				raster.anchor == ANCHOR_PRESENT || raster.dependencies.has(entry.pass)) {
 			continue;
 		}
@@ -788,6 +822,7 @@ bool FrameGraph::compile(String &r_error) {
 			resource.first_use = UINT32_MAX;
 			resource.last_use = 0;
 			resource.pool_index = UINT32_MAX;
+			resource.placed = false;
 			resource.generation = 0;
 		}
 	}
@@ -829,9 +864,6 @@ bool FrameGraph::compile(String &r_error) {
 		pass_order = std::move(expanded);
 	}
 	_cull_passes();
-	if (merge_requested) {
-		_merge_color_passes();
-	}
 	// The scan runs after the removal so that it can tell a pass that will run from
 	// one the compilation dropped.
 	if (validation_enabled) {
@@ -839,6 +871,9 @@ bool FrameGraph::compile(String &r_error) {
 	}
 	_assign_lifetimes();
 	_assign_pool();
+	if (merge_requested) {
+		_merge_color_passes();
+	}
 	_assign_queues();
 
 	for (const RemovedPass &skipped : skipped_passes) {

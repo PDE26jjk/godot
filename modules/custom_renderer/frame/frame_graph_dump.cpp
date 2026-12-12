@@ -288,7 +288,7 @@ String FrameGraph::get_dump_text() const {
 		RID rid = record.resolved_rid;
 		if (!rid.is_valid() && record.pool_index != UINT32_MAX &&
 				record.pool_index < pool.size()) {
-			rid = pool[record.pool_index].rid;
+			rid = record.placed ? pool[record.pool_index].placed_buffer : pool[record.pool_index].rid;
 		}
 		out += vformat("resource %-24s %-12s %-9s %s rid %s%s%s%s\n", record.name,
 				resource_kind_name(record.kind), lifetime_name(record.lifetime),
@@ -437,7 +437,7 @@ String FrameGraph::get_dump_json() const {
 		RID rid = record.resolved_rid;
 		if (!rid.is_valid() && record.pool_index != UINT32_MAX &&
 				record.pool_index < pool.size()) {
-			rid = pool[record.pool_index].rid;
+			rid = record.placed ? pool[record.pool_index].placed_buffer : pool[record.pool_index].rid;
 		}
 		int format = -1;
 		if (record.kind == RESOURCE_TEXTURE) {
@@ -487,7 +487,8 @@ String FrameGraph::get_dump_json() const {
 				first_reader = false;
 			}
 		}
-		out += vformat("], \"format\": %d, \"history_slot\": %d, \"reused\": %s, \"bytes\": %d}",
+		out += vformat("], \"placed\": %s, \"format\": %d, \"history_slot\": %d, \"reused\": %s, \"bytes\": %d}",
+				record.placed ? "true" : "false",
 				format,
 				record.history_slot, record.generation > 1 ? "true" : "false", record.buffer.size);
 		out += int(index) + 1 == resources.size() ? "\n" : ",\n";
@@ -528,6 +529,7 @@ String FrameGraph::get_dump_json() const {
 				json_string(pass.feature), json_string(pass.reason),
 				schedule[index].executed ? "true" : "false", String(", ").join(effects), pass.counters.get_type() == Variant::DICTIONARY ? JSON::stringify(pass.counters) : String("{}"));
 		out += vformat(", \"subpass\": %d, \"subpass_count\": %d", pass.subpass, pass.subpass_count);
+		out += vformat(", \"alias_barrier\": %s", schedule[index].alias_barrier ? "true" : "false");
 		Vector<String> bindings_used;
 		for (const RID binding : pass.external_bindings) {
 			bindings_used.push_back(json_string(rid_text(binding)));

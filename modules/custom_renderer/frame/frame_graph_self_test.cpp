@@ -1959,6 +1959,74 @@ void main() {
 	return check(valid, "merged and unmerged color passes produced different pixels", r_error);
 }
 
+bool device_alias_test(String &r_error) {
+	RenderingDevice *rd = RD::get_singleton();
+	FrameGraph graph;
+	graph.set_validation_enabled(true);
+	// A persistent result is assembled from two temporaries whose lifetimes
+	// do not overlap. Exercise both the separate and placed allocations.
+	const RID result = rd->storage_buffer_create(8);
+	if (result.is_null()) {
+		return false;
+	}
+	bool valid = true;
+	bool placed = false;
+	for (int run = 0; run < 3 && valid; ++run) {
+		graph.set_storage_aliasing(run != 0);
+		graph.begin_frame(make_frame(Vector2i(8, 8)));
+		struct Scratch {
+			ResourceHandle buffer;
+			ResourceHandle output;
+			uint32_t value;
+			uint32_t offset;
+		} scratch[2];
+		for (uint32_t i = 0; i < 2; ++i) {
+			auto &item = scratch[i];
+			BufferDesc desc;
+			desc.size = i ? 256 : 4096;
+			item.buffer = graph.create_buffer(i ? "Tile scratch" : "Visibility scratch", desc);
+			item.output = graph.external_buffer(i ? "Second pixel" : "First pixel", result, 8);
+			item.value = 0xff000000u | ((i ? 0x00ff00u : 0x0000ffu) + (uint32_t(run) << 16));
+			item.offset = 4 * i;
+			auto write = graph.add_pass(i ? "Fill small" : "Fill large", PASS_COPY, ANCHOR_UPDATE);
+			write.write(item.buffer);
+			write.record([](FrameGraph::PassContext &p, void *p_data) {
+				const auto &s = *static_cast<Scratch *>(p_data);
+				if (RD::get_singleton()->buffer_update(p.buffer(s.buffer), 0, 4, &s.value) != OK) {
+					p.error = "Failed to fill scratch.";
+				}
+			}, &item);
+			auto read = graph.add_pass(i ? "Read small" : "Read large", PASS_COPY, ANCHOR_UPDATE);
+			read.read(item.buffer);
+			read.write(item.output);
+			read.record([](FrameGraph::PassContext &p, void *p_data) {
+				const auto &s = *static_cast<Scratch *>(p_data);
+				if (RD::get_singleton()->buffer_copy(p.buffer(s.buffer), p.buffer(s.output), 0, s.offset, 4) != OK) {
+					p.error = "Failed to copy scratch.";
+				}
+			}, &item);
+		}
+		valid = graph.compile(r_error) && graph.execute(r_error) && graph.get_reports().is_empty();
+		if (valid) {
+			const auto *a = graph.get_resource(scratch[0].buffer);
+			const auto *b = graph.get_resource(scratch[1].buffer);
+			placed = b->placed;
+			const uint32_t expected[] = { scratch[0].value, scratch[1].value };
+			const auto bytes = rd->buffer_get_data(result);
+			valid = bytes.size() == sizeof(expected) && memcmp(bytes.ptr(), expected, sizeof(expected)) == 0 &&
+					graph.get_buffer_rid(scratch[0].buffer) != graph.get_buffer_rid(scratch[1].buffer) &&
+					(placed == (a->pool_index == b->pool_index)) && (!placed || (run > 0 && graph.get_schedule()[2].alias_barrier));
+		}
+		graph.end_frame();
+		if (!run) {
+			graph.release();
+		}
+	}
+	rd->free_rid(result);
+	print_line(placed ? "[FrameGraph] placed buffer handover exercised" : "[FrameGraph] placement unavailable, used separate buffers");
+	return check(valid, "storage placement corrupted a live range", r_error);
+}
+
 bool device_external_snapshot_test(String &r_error) {
 	RenderingDevice *rd = RD::get_singleton();
 	RD::TextureFormat format;
@@ -2265,7 +2333,7 @@ bool run_frame_graph_device_self_test(String &r_error) {
 	} else {
 		print_line("[FrameGraph] ray pipeline unavailable, skipped trace probe");
 	}
-	return device_subpass_test(r_error) && device_external_snapshot_test(r_error) && device_snapshot_self_test(r_error) && device_simulation_self_test(r_error) &&
+	return device_alias_test(r_error) && device_subpass_test(r_error) && device_external_snapshot_test(r_error) && device_snapshot_self_test(r_error) && device_simulation_self_test(r_error) &&
 			device_history_self_test(r_error) && device_indirect_self_test(r_error) &&
 			ShadingBindings::run_device_self_test(r_error) &&
 			ShadingBindings::run_descriptor_self_test(r_error) &&

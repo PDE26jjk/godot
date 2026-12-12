@@ -939,6 +939,25 @@ public:
 		DEVICE_METAL,
 	};
 
+	// Optional native operations do not change the driver vtable. Each
+	// backend registers immutable callbacks, never a device instance.
+	struct OptionalOperations {
+		BufferID (*place_storage)(RenderingDeviceDriver *, BufferID, uint32_t) = nullptr;
+		DriverCallback alias_barrier = nullptr;
+		bool (*sampled_image_indexing)(const RenderingDeviceDriver *) = nullptr;
+		bool (*mesh_shading)(const RenderingDeviceDriver *) = nullptr;
+		void (*draw_mesh)(RenderingDeviceDriver *, CommandBufferID, uint32_t, uint32_t, uint32_t) = nullptr;
+	};
+
+	static OptionalOperations &backend_operations(DeviceFamily p_family) {
+		static OptionalOperations operations[DEVICE_METAL + 1];
+		return operations[p_family];
+	}
+
+	const OptionalOperations &optional_operations() const {
+		return backend_operations(get_capabilities().device_family);
+	}
+
 	struct Capabilities {
 		DeviceFamily device_family = DEVICE_UNKNOWN;
 		uint32_t version_major = 1;

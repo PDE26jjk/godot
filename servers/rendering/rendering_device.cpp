@@ -1566,6 +1566,39 @@ RID RenderingDevice::storage_buffer_create(uint32_t p_size_bytes, Span<uint8_t> 
 	return id;
 }
 
+RID RenderingDevice::storage_buffer_create_placed(RID p_owner, uint32_t p_size_bytes) {
+	ERR_RENDER_THREAD_GUARD_V(RID());
+	const RDD::OptionalOperations &ops = driver->optional_operations();
+	const Buffer *owner = storage_buffer_owner.get_or_null(p_owner);
+	if (!owner || !ops.place_storage || !ops.alias_barrier || !p_size_bytes || p_size_bytes > owner->size ||
+			owner->alloc_type != RDD::MEMORY_ALLOCATION_TYPE_GPU || owner->usage.has_flag(RDD::BUFFER_USAGE_DYNAMIC_PERSISTENT_BIT)) {
+		return RID();
+	}
+	Buffer buffer;
+	buffer.size = p_size_bytes;
+	buffer.alloc_type = RDD::MEMORY_ALLOCATION_TYPE_GPU;
+	buffer.usage = RDD::BUFFER_USAGE_TRANSFER_FROM_BIT | RDD::BUFFER_USAGE_TRANSFER_TO_BIT | RDD::BUFFER_USAGE_STORAGE_BIT;
+	buffer.driver_id = ops.place_storage(driver, owner->driver_id, p_size_bytes);
+	if (!buffer.driver_id) {
+		return RID();
+	}
+	buffer.draw_tracker = RDG::resource_tracker_create();
+	buffer.draw_tracker->buffer_driver_id = buffer.driver_id;
+	buffer_memory.add(buffer.size);
+	const RID id = storage_buffer_owner.make_rid(buffer);
+	_add_dependency(id, p_owner);
+	return id;
+}
+
+void RenderingDevice::storage_alias_barrier() {
+	ERR_RENDER_THREAD_GUARD();
+	ERR_FAIL_COND(draw_list.active || compute_list.active || raytracing_list.active);
+	const auto barrier = driver->optional_operations().alias_barrier;
+	ERR_FAIL_NULL(barrier);
+	draw_graph.add_synchronization();
+	draw_graph.add_driver_callback(barrier, nullptr, {}, {});
+}
+
 RID RenderingDevice::texture_buffer_create(uint32_t p_size_elements, DataFormat p_format, Span<uint8_t> p_data) {
 	uint32_t element_size = get_format_vertex_size(p_format);
 	ERR_FAIL_COND_V_MSG(element_size == 0, RID(), "Format requested is not supported for texture buffers");

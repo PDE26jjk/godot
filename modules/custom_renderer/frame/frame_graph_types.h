@@ -269,7 +269,7 @@ struct TextureDesc {
 
 struct BufferDesc {
 	uint32_t size = 0;
-	BitField<RD::StorageBufferUsage> usage;
+	BitField<RD::StorageBufferUsage> usage = {};
 };
 
 // An acceleration structure is built by the feature that owns the scene data,

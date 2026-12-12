@@ -84,6 +84,7 @@ public:
 		uint32_t first_use = UINT32_MAX;
 		uint32_t last_use = 0; // MAX reduction. Only first_use uses the unset sentinel.
 		uint32_t pool_index = UINT32_MAX;
+		bool placed = false;
 	};
 
 	// What one call holds, for the statistics and the self-test.
@@ -369,6 +370,7 @@ public:
 		uint32_t order = 0;
 		bool executed = false;
 		bool overlap_next = false;
+		bool alias_barrier = false;
 		uint64_t record_usec = 0;
 	};
 
@@ -436,6 +438,7 @@ public:
 	const Vector<ValidationReport> &get_reports() const { return reports; }
 	bool is_pass_live(PassHandle p_handle) const;
 
+	void set_storage_aliasing(bool p_enabled) { alias_storage = p_enabled; }
 	void set_validation_enabled(bool p_enabled) { validation_enabled = p_enabled; }
 	bool is_validation_enabled() const { return validation_enabled; }
 	bool audits_bindings() const { return validation_enabled || should_dump(); }
@@ -571,7 +574,9 @@ private:
 		uint32_t array_layers = 1;
 		uint32_t depth = 1;
 		uint32_t buffer_size = 0;
-		BitField<RD::StorageBufferUsage> buffer_usage;
+		RID placed_buffer;
+		uint32_t placed_size = 0;
+		BitField<RD::StorageBufferUsage> buffer_usage = {};
 
 		// The size the RID was created at. A frame that resolves the same
 		// description to another size cannot reuse it.
@@ -613,6 +618,7 @@ private:
 	bool snapshots_expanded = false;
 	bool has_snapshots = false;
 	bool merge_requested = false;
+	bool alias_storage = false;
 	String declaration_error;
 	Statistics statistics;
 

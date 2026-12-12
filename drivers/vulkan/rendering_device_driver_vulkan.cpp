@@ -2022,6 +2022,25 @@ static_assert(ENUM_MEMBERS_EQUAL(RDD::BUFFER_USAGE_DEVICE_ADDRESS_BIT, VK_BUFFER
 static_assert(ENUM_MEMBERS_EQUAL(RDD::BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR));
 static_assert(ENUM_MEMBERS_EQUAL(RDD::BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR));
 
+void RenderingDeviceDriverVulkan::_configure_buffer_sharing(VkBufferCreateInfo &create_info, LocalVector<uint32_t> &families) const {
+	create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+	// Only buffer-only compute lists are eligible for the separate family.
+	// Include transfer workers, which may initialize the same allocations.
+	static const bool allow_async = OS::get_singleton()->get_environment("GODOT_RD_ASYNC_COMPUTE") == "1";
+	if (allow_async && (create_info.usage & (VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT))) {
+		for (uint32_t i = 0; i < queue_families.size(); ++i) {
+			if (!queue_families[i].is_empty()) {
+				families.push_back(i);
+			}
+		}
+		if (families.size() > 1) {
+			create_info.sharingMode = VK_SHARING_MODE_CONCURRENT;
+			create_info.queueFamilyIndexCount = families.size();
+			create_info.pQueueFamilyIndices = families.ptr();
+		}
+	}
+}
+
 RDD::BufferID RenderingDeviceDriverVulkan::buffer_create(uint64_t p_size, BitField<BufferUsageBits> p_usage, MemoryAllocationType p_allocation_type, uint64_t p_frames_drawn) {
 	uint32_t alignment = 16u; // 16 bytes is reasonable.
 	if (p_usage.has_flag(BUFFER_USAGE_UNIFORM_BIT)) {
@@ -2044,23 +2063,8 @@ RDD::BufferID RenderingDeviceDriverVulkan::buffer_create(uint64_t p_size, BitFie
 	create_info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
 	create_info.size = p_size;
 	create_info.usage = p_usage & ~BUFFER_USAGE_DYNAMIC_PERSISTENT_BIT;
-	create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-	// Only buffer-only compute lists are eligible for the separate family.
-	// Include transfer workers, which may initialize the same allocations.
-	static const bool allow_async = OS::get_singleton()->get_environment("GODOT_RD_ASYNC_COMPUTE") == "1";
 	LocalVector<uint32_t> families;
-	if (allow_async && (create_info.usage & (VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT))) {
-		for (uint32_t i = 0; i < queue_families.size(); ++i) {
-			if (!queue_families[i].is_empty()) {
-				families.push_back(i);
-			}
-		}
-		if (families.size() > 1) {
-			create_info.sharingMode = VK_SHARING_MODE_CONCURRENT;
-			create_info.queueFamilyIndexCount = families.size();
-			create_info.pQueueFamilyIndices = families.ptr();
-		}
-	}
+	_configure_buffer_sharing(create_info, families);
 
 	VmaMemoryUsage vma_usage = VMA_MEMORY_USAGE_UNKNOWN;
 	uint32_t vma_flags_to_remove = 0;
@@ -2155,6 +2159,45 @@ RDD::BufferID RenderingDeviceDriverVulkan::buffer_create(uint64_t p_size, BitFie
 	return BufferID(buf_info);
 }
 
+RDD::BufferID RenderingDeviceDriverVulkan::buffer_place_storage(BufferID p_owner, uint32_t p_bytes) {
+	const BufferInfo *owner = reinterpret_cast<const BufferInfo *>(p_owner.id);
+	if (!owner->allocation.handle || !owner->allocation.size || owner->is_dynamic() ||
+			Engine::get_singleton()->is_extra_gpu_memory_tracking_enabled()) {
+		return {};
+	}
+	VmaAllocationInfo2 memory = {};
+	vmaGetAllocationInfo2(allocator, owner->allocation.handle, &memory);
+	if (memory.dedicatedMemory) {
+		return {};
+	}
+	VkBufferCreateInfo info = {};
+	info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+	info.size = STEPIFY(uint64_t(p_bytes), MAX(uint64_t(16), physical_device_properties.limits.minStorageBufferOffsetAlignment));
+	info.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+	LocalVector<uint32_t> families;
+	_configure_buffer_sharing(info, families);
+	if (info.size > owner->size) {
+		return {};
+	}
+	VkBuffer alias = VK_NULL_HANDLE;
+	if (vmaCreateAliasingBuffer(allocator, owner->allocation.handle, &info, &alias) != VK_SUCCESS) {
+		return {};
+	}
+	BufferInfo *result = VersatileResource::allocate<BufferInfo>(resources_allocator);
+	result->vk_buffer = alias;
+	result->size = info.size;
+	result->allocation.handle = owner->allocation.handle;
+	result->allocation.size = 0; // A borrowed allocation is freed only by its owner.
+	return BufferID(result);
+}
+
+void RenderingDeviceDriverVulkan::command_storage_alias_barrier(CommandBufferID p_command) {
+	MemoryAccessBarrier barrier;
+	barrier.src_access = BARRIER_ACCESS_MEMORY_READ_BIT | BARRIER_ACCESS_MEMORY_WRITE_BIT;
+	barrier.dst_access = BARRIER_ACCESS_MEMORY_READ_BIT | BARRIER_ACCESS_MEMORY_WRITE_BIT;
+	command_pipeline_barrier(p_command, PIPELINE_STAGE_ALL_COMMANDS_BIT, PIPELINE_STAGE_ALL_COMMANDS_BIT, barrier, {}, {}, {});
+}
+
 bool RenderingDeviceDriverVulkan::buffer_set_texel_format(BufferID p_buffer, DataFormat p_format) {
 	BufferInfo *buf_info = (BufferInfo *)p_buffer.id;
 
@@ -2183,7 +2226,7 @@ void RenderingDeviceDriverVulkan::buffer_free(BufferID p_buffer) {
 	}
 
 	if (!Engine::get_singleton()->is_extra_gpu_memory_tracking_enabled()) {
-		vmaDestroyBuffer(allocator, buf_info->vk_buffer, buf_info->allocation.handle);
+		vmaDestroyBuffer(allocator, buf_info->vk_buffer, buf_info->allocation.size ? buf_info->allocation.handle : nullptr);
 	} else {
 		vkDestroyBuffer(vk_device, buf_info->vk_buffer, VKC::get_allocation_callbacks(VK_OBJECT_TYPE_BUFFER));
 		vmaFreeMemory(allocator, buf_info->allocation.handle);
@@ -7593,6 +7636,17 @@ String RenderingDeviceDriverVulkan::get_pipeline_cache_uuid() const {
 }
 
 const RDD::Capabilities &RenderingDeviceDriverVulkan::get_capabilities() const {
+	static const bool installed = []() {
+		OptionalOperations &ops = backend_operations(DEVICE_VULKAN);
+		ops.place_storage = [](RenderingDeviceDriver *p_driver, BufferID p_owner, uint32_t p_size) {
+			return static_cast<RenderingDeviceDriverVulkan *>(p_driver)->buffer_place_storage(p_owner, p_size);
+		};
+		ops.alias_barrier = [](RenderingDeviceDriver *p_driver, CommandBufferID p_command, void *) {
+			static_cast<RenderingDeviceDriverVulkan *>(p_driver)->command_storage_alias_barrier(p_command);
+		};
+		return true;
+	}();
+	(void)installed;
 	return device_capabilities;
 }
 

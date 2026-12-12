@@ -832,7 +832,7 @@ bool ForwardSceneMaterialPass::prepare(
 								RendererRD::MaterialStorage::get_singleton()
 										->material_get_uniform_buffer_data(
 												item.material, true);
-						if (offset + sizeof(gpu_albedo) <= buffer.size()) {
+						if (size_t(offset) + sizeof(gpu_albedo) <= size_t(buffer.size())) {
 							memcpy(
 									gpu_albedo,
 									buffer.ptr() + offset,

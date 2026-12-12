@@ -1019,6 +1019,54 @@ RDD::BufferID RenderingDeviceDriverD3D12::buffer_create(uint64_t p_size, BitFiel
 	return BufferID(buf_info);
 }
 
+RDD::BufferID RenderingDeviceDriverD3D12::buffer_place_storage(BufferID p_owner, uint32_t p_bytes) {
+	auto *owner = reinterpret_cast<BufferInfo *>(p_owner.id);
+	auto *allocation = owner->owner_info.allocation.Get();
+	if (!allocation || !allocation->GetHeap() || owner->is_dynamic()) {
+		return {};
+	}
+	const uint64_t size = STEPIFY(uint64_t(p_bytes), D3D12_RAW_UAV_SRV_BYTE_ALIGNMENT);
+	if (size > owner->size) {
+		return {};
+	}
+	ComPtr<ID3D12Resource> resource;
+	const auto desc = CD3DX12_RESOURCE_DESC::Buffer(size, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+	const HRESULT hr = allocator->CreateAliasingResource(allocation, 0, &desc, D3D12_RESOURCE_STATE_COMMON,
+			nullptr, IID_PPV_ARGS(resource.GetAddressOf()));
+	if (FAILED(hr)) {
+		return {};
+	}
+	BufferInfo *result = VersatileResource::allocate<BufferInfo>(resources_allocator);
+	result->resource = resource.Get();
+	result->owner_info.resource = resource;
+	result->owner_info.states.subresource_states.push_back(D3D12_RESOURCE_STATE_COMMON);
+	result->states_ptr = &result->owner_info.states;
+	result->gpu_virtual_address = resource->GetGPUVirtualAddress();
+	result->size = size;
+	return BufferID(result);
+}
+
+void RenderingDeviceDriverD3D12::command_storage_alias_barrier(CommandBufferID p_command) {
+	auto *command = reinterpret_cast<CommandBufferInfo *>(p_command.id);
+	if (barrier_capabilities.enhanced_barriers_supported) {
+		D3D12_GLOBAL_BARRIER barrier = {};
+		barrier.SyncBefore = D3D12_BARRIER_SYNC_ALL;
+		barrier.SyncAfter = D3D12_BARRIER_SYNC_ALL;
+		barrier.AccessBefore = D3D12_BARRIER_ACCESS_COMMON;
+		barrier.AccessAfter = D3D12_BARRIER_ACCESS_COMMON;
+		D3D12_BARRIER_GROUP group = {};
+		group.Type = D3D12_BARRIER_TYPE_GLOBAL;
+		group.NumBarriers = 1;
+		group.pGlobalBarriers = &barrier;
+		command->cmd_list_7->Barrier(1, &group);
+	} else {
+		_resource_transitions_flush(command);
+		D3D12_RESOURCE_BARRIER barrier = {};
+		barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_ALIASING;
+		command->cmd_list->ResourceBarrier(1, &barrier);
+	}
+}
+
 bool RenderingDeviceDriverD3D12::buffer_set_texel_format(BufferID p_buffer, DataFormat p_format) {
 	BufferInfo *buf_info = (BufferInfo *)p_buffer.id;
 	buf_info->texel_format = p_format;
@@ -6176,6 +6224,17 @@ String RenderingDeviceDriverD3D12::get_pipeline_cache_uuid() const {
 }
 
 const RDD::Capabilities &RenderingDeviceDriverD3D12::get_capabilities() const {
+	static const bool installed = []() {
+		OptionalOperations &ops = backend_operations(DEVICE_DIRECTX);
+		ops.place_storage = [](RenderingDeviceDriver *p_driver, BufferID p_owner, uint32_t p_size) {
+			return static_cast<RenderingDeviceDriverD3D12 *>(p_driver)->buffer_place_storage(p_owner, p_size);
+		};
+		ops.alias_barrier = [](RenderingDeviceDriver *p_driver, CommandBufferID p_command, void *) {
+			static_cast<RenderingDeviceDriverD3D12 *>(p_driver)->command_storage_alias_barrier(p_command);
+		};
+		return true;
+	}();
+	(void)installed;
 	return device_capabilities;
 }
 

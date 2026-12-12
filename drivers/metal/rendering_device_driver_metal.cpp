@@ -153,6 +153,30 @@ RDD::BufferID RenderingDeviceDriverMetal::buffer_create(uint64_t p_size, BitFiel
 	return BufferID(buf_info);
 }
 
+RDD::BufferID RenderingDeviceDriverMetal::buffer_place_storage(BufferID p_owner, uint32_t p_bytes) {
+	const auto *owner = reinterpret_cast<const BufferInfo *>(p_owner.id);
+	MTL::Buffer *buffer = owner->buffer.get();
+	MTL::Heap *heap = buffer->heap();
+	if (!heap || heap->type() != MTL::HeapTypePlacement || !owner->allocation.is_valid() || p_bytes > buffer->length()) {
+		return {};
+	}
+	const MTL::ResourceOptions options = MTL::ResourceStorageModePrivate | MTL::ResourceHazardTrackingModeUntracked;
+	auto alias = NS::TransferPtr(heap->newBuffer(p_bytes, options, buffer->heapOffset()));
+	if (!alias) {
+		return {};
+	}
+	BufferInfo *result = VersatileResource::allocate<BufferInfo>(resources_allocator);
+	result->buffer = alias;
+	// Leave the allocation invalid. The owning MetalBuffer retains the heap range.
+	return BufferID(result);
+}
+
+void RenderingDeviceDriverMetal::command_storage_alias_barrier(CommandBufferID p_command) {
+	// The graph forces a separate command group at handover. Metal carries
+	// cross-group dependencies through encoder fences, including heap buffers.
+	command_pipeline_barrier(p_command, PIPELINE_STAGE_ALL_COMMANDS_BIT, PIPELINE_STAGE_ALL_COMMANDS_BIT, {}, {}, {}, {});
+}
+
 bool RenderingDeviceDriverMetal::buffer_set_texel_format(BufferID p_buffer, DataFormat p_format) {
 	// Nothing to do.
 	return true;
@@ -2848,6 +2872,17 @@ String RenderingDeviceDriverMetal::get_pipeline_cache_uuid() const {
 }
 
 const RDD::Capabilities &RenderingDeviceDriverMetal::get_capabilities() const {
+	static const bool installed = []() {
+		OptionalOperations &ops = backend_operations(DEVICE_METAL);
+		ops.place_storage = [](RenderingDeviceDriver *p_driver, BufferID p_owner, uint32_t p_size) {
+			return static_cast<RenderingDeviceDriverMetal *>(p_driver)->buffer_place_storage(p_owner, p_size);
+		};
+		ops.alias_barrier = [](RenderingDeviceDriver *p_driver, CommandBufferID p_command, void *) {
+			static_cast<RenderingDeviceDriverMetal *>(p_driver)->command_storage_alias_barrier(p_command);
+		};
+		return true;
+	}();
+	(void)installed;
 	return capabilities;
 }
 

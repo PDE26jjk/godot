@@ -1063,6 +1063,10 @@ public:
 		return uniform_buffer_create(p_size_bytes, p_data, p_creation_bits);
 	}
 
+	// A placed buffer borrows an existing allocation. Keep the owner alive
+	// and explicitly order handovers between disjoint lifetimes.
+	RID storage_buffer_create_placed(RID p_owner, uint32_t p_size_bytes);
+	void storage_alias_barrier();
 	RID storage_buffer_create(uint32_t p_size_bytes, Span<uint8_t> p_data = {}, BitField<StorageBufferUsage> p_usage = 0, BitField<BufferCreationBits> p_creation_bits = 0);
 	RID _storage_buffer_create(uint32_t p_size_bytes, const Vector<uint8_t> &p_data, BitField<StorageBufferUsage> p_usage = 0, BitField<BufferCreationBits> p_creation_bits = 0) {
 		return storage_buffer_create(p_size_bytes, p_data, p_usage, p_creation_bits);
