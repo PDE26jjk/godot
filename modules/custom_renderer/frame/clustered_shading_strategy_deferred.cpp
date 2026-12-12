@@ -88,7 +88,7 @@ bool ClusteredShadingStrategy::_ensure_deferred_targets(RenderDataRD *p_render_d
 		format.mipmaps = 1;
 		format.texture_type = RD::TEXTURE_TYPE_2D;
 		format.format = p_format;
-		format.usage_bits = RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT |
+		format.usage_bits = RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT |
 				RD::TEXTURE_USAGE_SAMPLING_BIT;
 		return rd->texture_create(format, RD::TextureView());
 	};

@@ -485,9 +485,11 @@ bool BatchingGeometryPool::_finalize_conversion(ConversionJob *p_job) {
 	allocation.source_lod_count = p_job->surface_data.lods.size();
 
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
-	void *surface = mesh_storage ? mesh_storage->mesh_get_surface(p_job->mesh, p_job->surface_index) : nullptr;
-	const bool generation_valid = surface &&
+	const bool unchanged = mesh_storage && mesh_storage->owns_mesh(p_job->mesh) &&
 			mesh_storage->mesh_get_structure_revision(p_job->mesh) == p_job->mesh_revision &&
+			p_job->surface_index < uint32_t(mesh_storage->mesh_get_surface_count(p_job->mesh));
+	void *surface = unchanged ? mesh_storage->mesh_get_surface(p_job->mesh, p_job->surface_index) : nullptr;
+	const bool generation_valid = surface &&
 			mesh_storage->mesh_surface_get_generation(surface) == p_job->generation;
 	if (!p_job->success || !generation_valid) {
 		_release_range(allocation, current_frame + GPUBatching::Budgets::FRAMES_IN_FLIGHT, RID(), false);

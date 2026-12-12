@@ -162,6 +162,9 @@ public:
 		}
 		bool publish_external_texture(ResourceHandle p_handle, RID p_texture);
 		void set_counters(const Dictionary &p_counters);
+		// The returned set is borrowed from the viewport graph.
+		RID uniform_set(RID p_shader, uint32_t p_index, const Vector<RD::Uniform> &p_uniforms,
+				const Vector<ResourceHandle> &p_resources);
 		uint32_t generation(ResourceHandle p_handle) const;
 	};
 
@@ -423,7 +426,7 @@ public:
 	// Resources somebody else owns. They enter the graph so that a pass can
 	// declare them, and they are never released here.
 	ResourceHandle external_texture(const StringName &p_name, RID p_texture);
-	ResourceHandle external_buffer(const StringName &p_name, RID p_buffer);
+	ResourceHandle external_buffer(const StringName &p_name, RID p_buffer, uint32_t p_bytes = 0);
 	ResourceHandle external_acceleration_structure(const StringName &p_name, RID p_structure);
 
 	// A resource that keeps its content across frames. `p_buffer_count` is the number
@@ -500,6 +503,15 @@ private:
 	// A pooled resource: one description, one RID that is created on demand, and
 	// the generation it currently serves. A record that points here must not keep
 	// a cache across the point the entry is handed out again.
+	struct CachedBinding {
+		RID rid;
+		Vector<uint64_t> key;
+		bool framebuffer = false;
+		uint64_t call = 0;
+	};
+	Vector<CachedBinding> bindings;
+	void _prune_bindings(bool p_all);
+	RID _find_binding(const Vector<uint64_t> &p_key, bool p_framebuffer);
 	struct PoolEntry {
 		ResourceKind kind = RESOURCE_KIND_COUNT;
 		// Only the static identity is kept. A description carries the callback that
@@ -552,6 +564,7 @@ private:
 	// The snapshot copies of this call are inserted once, so a second compilation of
 	// the same call does not insert them again.
 	bool snapshots_expanded = false;
+	String declaration_error;
 	Statistics statistics;
 
 	ResourceHandle _add_resource(const StringName &p_name, ResourceKind p_kind);
@@ -566,7 +579,7 @@ private:
 	bool _validate_edges(String &r_error) const;
 	// Turns the snapshot reads of the authored passes into copy passes, before the
 	// order is built. Runs once per call.
-	void _insert_snapshot_copies();
+	bool _insert_snapshot_copies(String &r_error);
 	bool _order_passes(String &r_error);
 	void _cull_passes();
 	void _assign_lifetimes();

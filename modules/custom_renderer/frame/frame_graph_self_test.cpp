@@ -974,7 +974,9 @@ bool snapshot_self_test(String &r_error) {
 		FrameGraph graph;
 		graph.set_validation_enabled(true);
 		graph.begin_frame(make_frame(Vector2i(64, 64)));
-		const ResourceHandle color = graph.create_texture("color", TextureDesc());
+		TextureDesc copyable;
+		copyable.usage_bits |= RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT;
+		const ResourceHandle color = graph.create_texture("color", copyable);
 		const ResourceHandle scene = graph.external_texture("scene", RID());
 		FrameGraph::PassBuilder produce = graph.add_pass("Produce", PASS_COMPUTE, ANCHOR_OPAQUE);
 		produce.write(color);
@@ -1048,7 +1050,9 @@ bool snapshot_self_test(String &r_error) {
 	{
 		FrameGraph graph;
 		graph.begin_frame(make_frame(Vector2i(64, 64)));
-		const ResourceHandle color = graph.create_texture("color", TextureDesc());
+		TextureDesc copyable;
+		copyable.usage_bits |= RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT;
+		const ResourceHandle color = graph.create_texture("color", copyable);
 		const ResourceHandle scene = graph.external_texture("scene", RID());
 		FrameGraph::PassBuilder produce = graph.add_pass("Produce", PASS_COMPUTE, ANCHOR_OPAQUE);
 		produce.write(color);
@@ -1697,6 +1701,59 @@ struct SnapshotProbe {
 	RID snapshot;
 };
 
+bool device_external_snapshot_test(String &r_error) {
+	RenderingDevice *rd = RD::get_singleton();
+	RD::TextureFormat format;
+	format.width = 17;
+	format.height = 9;
+	format.format = RD::DATA_FORMAT_R16G16B16A16_SFLOAT;
+	format.usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT | RD::TEXTURE_USAGE_CAN_COPY_TO_BIT;
+	const RID source = rd->texture_create(format, RD::TextureView());
+	const uint32_t seed = 42;
+	const RID data = rd->storage_buffer_create(sizeof(seed), Span(reinterpret_cast<const uint8_t *>(&seed), sizeof(seed)));
+	FrameGraph graph;
+	graph.set_dump_suppressed(true);
+	graph.begin_frame(make_frame(Vector2i(64, 64)));
+	graph.set_validation_enabled(true);
+	struct Probe {
+		ResourceHandle texture, buffer, exported, scratch;
+		RID snapshot, copied;
+	} probe;
+	probe.texture = graph.external_texture("External", source);
+	probe.buffer = graph.external_buffer("Data", data, sizeof(seed));
+	probe.exported = graph.create_texture("Export", TextureDesc());
+	probe.scratch = graph.create_texture("Scratch", TextureDesc());
+	graph.export_resource(probe.exported);
+	rd->texture_clear(source, Color(1, 0, 0, 1), 0, 1, 0, 1);
+	auto read = graph.add_pass("Save", PASS_COPY, ANCHOR_UPDATE);
+	read.read_snapshot(probe.texture);
+	read.read_snapshot(probe.buffer);
+	read.write(probe.exported);
+	read.record([](FrameGraph::PassContext &p, void *p_data) {
+		auto &test = *static_cast<Probe *>(p_data);
+		test.snapshot = p.texture(test.texture);
+		test.copied = p.buffer(test.buffer);
+	}, &probe);
+	auto overwrite = graph.add_pass("Replace", PASS_COPY, ANCHOR_OPAQUE);
+	overwrite.write(probe.texture);
+	overwrite.write(probe.buffer);
+	overwrite.write(probe.scratch);
+	overwrite.record([](FrameGraph::PassContext &p, void *p_data) {
+		auto &test = *static_cast<Probe *>(p_data);
+		RD::get_singleton()->texture_clear(p.texture(test.texture), Color(), 0, 1, 0, 1);
+		RD::get_singleton()->buffer_clear(p.buffer(test.buffer), 0, 4);
+	}, &probe);
+	const bool ok = graph.compile(r_error) && graph.execute(r_error) &&
+			graph.get_resource(probe.exported)->pool_index != graph.get_resource(probe.scratch)->pool_index &&
+			rd->texture_get_format(probe.snapshot).format == format.format &&
+			rd->texture_get_data(probe.snapshot, 0).size() == 17 * 9 * 8 &&
+			rd->buffer_get_data(probe.copied)[0] == seed && rd->buffer_get_data(data)[0] == 0;
+	graph.end_frame();
+	rd->free_rid(source);
+	rd->free_rid(data);
+	return check(ok, "external snapshot lost its description or an exported resource was overwritten", r_error);
+}
+
 bool device_snapshot_self_test(String &r_error) {
 	FrameGraph graph;
 	graph.set_validation_enabled(true);
@@ -1941,7 +1998,7 @@ bool run_frame_graph_device_self_test(String &r_error) {
 		return false;
 	}
 	graph.end_frame();
-	return device_snapshot_self_test(r_error) && device_simulation_self_test(r_error) &&
+	return device_external_snapshot_test(r_error) && device_snapshot_self_test(r_error) && device_simulation_self_test(r_error) &&
 			device_history_self_test(r_error) && device_indirect_self_test(r_error) &&
 			ShadingBindings::run_device_self_test(r_error) &&
 			ShadingBindings::run_descriptor_self_test(r_error) &&

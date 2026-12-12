@@ -205,6 +205,7 @@ struct FrameSize {
 };
 
 struct ResourceHandle {
+	uint64_t call = 0;
 	uint32_t index = UINT32_MAX;
 	uint32_t kind = RESOURCE_KIND_COUNT;
 
@@ -215,7 +216,7 @@ struct ResourceHandle {
 	}
 
 	bool operator==(const ResourceHandle &p_other) const {
-		return index == p_other.index && kind == p_other.kind;
+		return call == p_other.call && index == p_other.index && kind == p_other.kind;
 	}
 	bool operator!=(const ResourceHandle &p_other) const {
 		return !(*this == p_other);

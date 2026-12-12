@@ -108,16 +108,16 @@ static void record_snapshot_copy(FrameGraph::PassContext &p_context, void *) {
 		// buffer getter would refuse it.
 		const RID from = p_context.work_list(pass->copy_source);
 		const RID to = p_context.work_list(pass->copy_target);
-		if (from.is_valid() && to.is_valid()) {
-			rd->buffer_copy(from, to, 0, 0, source->work_list.capacity * source->work_list.element_size);
+		if (!from.is_valid() || !to.is_valid() || rd->buffer_copy(from, to, 0, 0, source->work_list.capacity * source->work_list.element_size) != OK) {
+			p_context.error = "Snapshot buffer copy failed.";
 		}
 		return;
 	}
 	if (source->kind == RESOURCE_BUFFER) {
 		const RID from = p_context.buffer(pass->copy_source);
 		const RID to = p_context.buffer(pass->copy_target);
-		if (from.is_valid() && to.is_valid()) {
-			rd->buffer_copy(from, to, 0, 0, p_context.graph->get_buffer_size(pass->copy_source));
+		if (!from.is_valid() || !to.is_valid() || rd->buffer_copy(from, to, 0, 0, p_context.graph->get_buffer_size(pass->copy_source)) != OK) {
+			p_context.error = "Snapshot buffer copy failed.";
 		}
 		return;
 	}
@@ -125,6 +125,7 @@ static void record_snapshot_copy(FrameGraph::PassContext &p_context, void *) {
 	const RID from = p_context.texture(pass->copy_source);
 	const RID to = p_context.texture(pass->copy_target);
 	if (!from.is_valid() || !to.is_valid()) {
+		p_context.error = "Snapshot texture unavailable.";
 		return;
 	}
 	const RD::TextureFormat format = rd->texture_get_format(from);
@@ -132,15 +133,18 @@ static void record_snapshot_copy(FrameGraph::PassContext &p_context, void *) {
 	for (uint32_t mip = 0; mip < format.mipmaps; mip++) {
 		for (uint32_t layer = 0; layer < format.array_layers; layer++) {
 			const Error error = rd->texture_copy(from, to, Vector3(), Vector3(), extent, mip, mip, layer, layer);
-			ERR_FAIL_COND(error != OK);
+			if (error != OK) {
+				p_context.error = "Snapshot texture copy failed.";
+				return;
+			}
 		}
 		extent = (extent / 2).max(Vector3i(1, 1, 1));
 	}
 }
 
-void FrameGraph::_insert_snapshot_copies() {
+bool FrameGraph::_insert_snapshot_copies(String &r_error) {
 	if (snapshots_expanded) {
-		return;
+		return true;
 	}
 	snapshots_expanded = true;
 	const Span<PassHandle> authored_order = pass_order.span();
@@ -177,15 +181,39 @@ void FrameGraph::_insert_snapshot_copies() {
 			const String source_name = source->name;
 			TextureDesc texture_desc = source->texture;
 			const BufferDesc buffer_desc = source->buffer;
+			if (source->lifetime == LIFETIME_EXTERNAL && source_kind == RESOURCE_TEXTURE) {
+				RenderingDevice *rd = RD::get_singleton();
+				if (!rd || !source->external_rid.is_valid()) {
+					r_error = vformat("Snapshot %s needs a resolved external texture.", source_name);
+					return false;
+				}
+				const RD::TextureFormat format = rd->texture_get_format(source->external_rid);
+				if (format.samples != RD::TEXTURE_SAMPLES_1) {
+					r_error = vformat("Resolve multisampled texture %s before taking a snapshot.", source_name);
+					return false;
+				}
+				texture_desc.type = format.texture_type;
+				texture_desc.format = format.format;
+				texture_desc.size_mode = TEXTURE_SIZE_EXPLICIT;
+				texture_desc.size = Vector2i(format.width, format.height);
+				texture_desc.depth = format.depth;
+				texture_desc.mipmaps = format.mipmaps;
+				texture_desc.array_layers = format.array_layers;
+				texture_desc.usage_bits = format.usage_bits;
+			}
+			if (source_kind == RESOURCE_BUFFER && !buffer_desc.size) {
+				r_error = vformat("Snapshot %s needs an explicit byte size.", source_name);
+				return false;
+			}
 			const WorkListDesc work_list_desc = source->work_list;
 
 			if (source_kind == RESOURCE_TEXTURE &&
 					!(texture_desc.usage_bits & RD::TEXTURE_USAGE_CAN_COPY_FROM_BIT)) {
 				// The device refuses to copy a texture that never said it could be read
 				// back, so the mistake is reported where it is made.
-				_report(ValidationReport::SNAPSHOT_SOURCE_NOT_COPYABLE, PassHandle(), handle,
-						PassHandle(),
-						vformat("%s is snapshotted but is not created with CAN_COPY_FROM", source_name));
+				r_error = vformat("%s is snapshotted but is not created with CAN_COPY_FROM", source_name);
+				_report(ValidationReport::SNAPSHOT_SOURCE_NOT_COPYABLE, authored_order[pos], handle, PassHandle(), r_error);
+				return false;
 			}
 
 			const String copy_name = vformat("%s snapshot", source_name);
@@ -199,7 +227,8 @@ void FrameGraph::_insert_snapshot_copies() {
 			} else if (source_kind == RESOURCE_BUFFER) {
 				target = create_buffer(copy_name, buffer_desc);
 			} else {
-				ERR_CONTINUE_MSG(true, "read_snapshot: only a texture or a buffer is copied.");
+				r_error = "read_snapshot: only a texture or a buffer is copied.";
+				return false;
 			}
 			resources[handle.index].snapshotted = true;
 
@@ -233,6 +262,7 @@ void FrameGraph::_insert_snapshot_copies() {
 			passes[index].reads.push_back(read_copy);
 		}
 	}
+	return true;
 }
 
 bool FrameGraph::_pass_reads(uint32_t p_pass, ResourceHandle p_resource) const {
@@ -433,7 +463,7 @@ void FrameGraph::_assign_lifetimes() {
 			}
 			ResourceRecord &record = resources[read.resource.index];
 			record.first_use = MIN(record.first_use, order);
-			record.last_use = MAX(record.last_use, order);
+			record.last_use = record.exported ? uint32_t(schedule.size()) : MAX(record.last_use, order);
 		}
 		for (const PassAccess &write : pass.writes) {
 			if (write.resource.index >= resources.size()) {
@@ -441,7 +471,7 @@ void FrameGraph::_assign_lifetimes() {
 			}
 			ResourceRecord &record = resources[write.resource.index];
 			record.first_use = MIN(record.first_use, order);
-			record.last_use = MAX(record.last_use, order);
+			record.last_use = record.exported ? uint32_t(schedule.size()) : MAX(record.last_use, order);
 		}
 	}
 }
@@ -513,7 +543,7 @@ void FrameGraph::_assign_pool() {
 				continue;
 			}
 			ResourceRecord &record = resources[write.resource.index];
-			if (record.lifetime != LIFETIME_TRANSIENT || record.pool_index != UINT32_MAX) {
+			if (record.lifetime != LIFETIME_TRANSIENT || record.kind == RESOURCE_LIST || record.pool_index != UINT32_MAX) {
 				continue;
 			}
 
@@ -665,7 +695,14 @@ bool FrameGraph::compile(String &r_error) {
 		return false;
 	}
 
-	_insert_snapshot_copies();
+	if (!declaration_error.is_empty()) {
+		r_error = declaration_error;
+		return false;
+	}
+	if (!_insert_snapshot_copies(r_error)) {
+		declaration_error = r_error;
+		return false;
+	}
 	// Expand derived copies at their reader in the already sorted schedule.
 	if (pass_order.size() != passes.size()) {
 		LocalVector<PassHandle> expanded;

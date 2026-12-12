@@ -517,7 +517,7 @@ void SceneContext::_run_sub_view(FrameGraph::PassContext &p_pass_context, void *
 	String error;
 	owned->executed = owned->context->get_graph().execute(error);
 	if (!owned->executed) {
-		ERR_PRINT(vformat("render_sub_view: %s did not execute: %s", owned->name, error));
+		p_pass_context.error = vformat("Sub-view %s did not execute: %s", owned->name, error);
 	}
 }
 

@@ -45,7 +45,7 @@ bool FrameGraph::_check_declared_access(PassHandle p_pass, ResourceHandle p_reso
 		const char *p_what) {
 	const PassRecord *pass = get_pass(p_pass);
 	ERR_FAIL_NULL_V(pass, false);
-	if (_pass_declared(p_pass, p_resource)) {
+	if (get_resource(p_resource) && _pass_declared(p_pass, p_resource)) {
 		return true;
 	}
 	if (validation_enabled) {
@@ -106,6 +106,7 @@ bool FrameGraph::_validate_static() {
 		ResourceHandle handle;
 		handle.index = resource_index;
 		handle.kind = uint32_t(record.kind);
+		handle.call = stand_in_number;
 
 		int first_writer = -1;
 		int second_writer = -1;

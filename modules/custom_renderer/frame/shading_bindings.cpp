@@ -210,6 +210,7 @@ RID ShadingBindings::DescriptorSet::create(FrameGraph::PassContext &p_pass, RID 
 	RenderingDevice *rd = RD::get_singleton();
 	ERR_FAIL_NULL_V(rd, RID());
 	Vector<RD::Uniform> uniforms;
+	Vector<ResourceHandle> resources;
 	for (const Read &read : reads) {
 		RD::Uniform uniform;
 		uniform.binding = read.binding;
@@ -226,8 +227,9 @@ RID ShadingBindings::DescriptorSet::create(FrameGraph::PassContext &p_pass, RID 
 		ERR_FAIL_COND_V(!resource.is_valid(), RID());
 		uniform.append_id(resource);
 		uniforms.push_back(uniform);
+		resources.push_back(read.resource);
 	}
-	return rd->uniform_set_create(uniforms, p_shader, index);
+	return p_pass.uniform_set(p_shader, index, uniforms, resources);
 }
 
 bool ShadingBindings::run_device_self_test(String &r_error) {
@@ -414,10 +416,63 @@ void main() {
 	const bool distinct_pipelines = !base.operator==(expanded) &&
 			base.get_stable_diagnostic_hash() != expanded.get_stable_diagnostic_hash();
 	context.end();
-	for (const RID rid : { illumination.descriptor_set, temporal.descriptor_set, shader, sampler }) {
+	// Alternate logical owners at the same size, then keep the second owner.
+	// The physical texture must be reused, unlike bindings from an older generation.
+	RID last_texture, last_set, last_fb;
+	ResourceHandle previous;
+	bool handover = true;
+	graph.set_validation_enabled(true);
+	for (int frame = 0; frame < 3 && handover; ++frame) {
+		graph.begin_frame(size);
+		TextureDesc desc;
+		desc.usage_bits |= RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT;
+		const ResourceHandle current = graph.create_texture(frame ? "B" : "A", desc);
+		auto writer = graph.add_pass("Fill", PASS_RASTER, ANCHOR_OPAQUE);
+		writer.write(current);
+		writer.render_target(Vector<ResourceHandle>{ current }, RD::DRAW_CLEAR_COLOR_0, { Color() });
+		writer.record([](FrameGraph::PassContext &, void *) {});
+		auto reader = graph.add_pass("Sample", PASS_UNSAFE, ANCHOR_LIGHTING);
+		reader.read(current);
+		reader.record([](FrameGraph::PassContext &, void *) {});
+		FrameGraph::PassContext pass;
+		pass.graph = &graph;
+		pass.pass = reader.get_handle();
+		pass.name = "Sample";
+		DescriptorSet binding;
+		binding.index = 1;
+		binding.reads.push_back({ 0, current });
+		handover = graph.compile(r_error) && graph.execute(r_error) && graph.get_reports().is_empty();
+		if (!handover) {
+			break;
+		}
+		const RID texture = pass.texture(current);
+		const RID fb = graph.get_pass_framebuffer(writer.get_handle());
+		const RID set = binding.create(pass, shader, sampler);
+		handover = texture.is_valid() && fb.is_valid() && set.is_valid();
+		if (frame > 0) {
+			handover = handover && last_texture == texture && (last_fb == fb) == (frame == 2) &&
+					(last_set == set) == (frame == 2) && !pass.texture(previous).is_valid() &&
+					graph.get_reports().size() == 1 &&
+					graph.get_reports()[0].kind == FrameGraph::ValidationReport::UNDECLARED_ACCESS;
+		}
+		graph.end_frame();
+		if (frame == 1) {
+			handover = handover && !rd->framebuffer_is_valid(last_fb) && !rd->uniform_set_is_valid(last_set);
+		}
+		previous = current;
+		last_fb = fb;
+		last_set = set;
+		last_texture = texture;
+	}
+	graph.release();
+	for (const RID rid : { shader, sampler }) {
 		if (rid.is_valid()) {
 			rd->free_rid(rid);
 		}
+	}
+	if (!handover) {
+		r_error = "pool handover failed to invalidate old handles, sets or framebuffers";
+		return false;
 	}
 	if (!executed || !distinct_sets || !distinct_pipelines) {
 		r_error = "feature sets did not create separate uniform sets and pipeline keys for the same shader";

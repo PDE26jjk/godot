@@ -147,6 +147,7 @@ FrameGraph::~FrameGraph() {
 
 void FrameGraph::release() {
 	reset();
+	_prune_bindings(true);
 	RenderingDevice *rd = RD::get_singleton();
 	for (uint32_t index = 0; index < pool.size(); index++) {
 		PoolEntry &entry = pool.write[index];
@@ -166,6 +167,72 @@ void FrameGraph::release() {
 		group.reset();
 	}
 	pass_flags.reset();
+}
+
+void FrameGraph::_prune_bindings(bool p_all) {
+	RenderingDevice *rd = RD::get_singleton();
+	for (int i = bindings.size() - 1; i >= 0; --i) {
+		const CachedBinding &binding = bindings[i];
+		if (!p_all && binding.call == stand_in_number) {
+			continue;
+		}
+		if (rd && (binding.framebuffer ? rd->framebuffer_is_valid(binding.rid) : rd->uniform_set_is_valid(binding.rid))) {
+			rd->free_rid(binding.rid);
+		}
+		bindings.remove_at(i);
+	}
+}
+
+RID FrameGraph::_find_binding(const Vector<uint64_t> &p_key, bool p_framebuffer) {
+	RenderingDevice *rd = RD::get_singleton();
+	for (int i = 0; i < bindings.size(); ++i) {
+		const CachedBinding &binding = bindings[i];
+		if (binding.framebuffer == p_framebuffer && binding.key == p_key &&
+				(p_framebuffer ? rd->framebuffer_is_valid(binding.rid) : rd->uniform_set_is_valid(binding.rid))) {
+			bindings.write[i].call = stand_in_number;
+			return binding.rid;
+		}
+	}
+	return RID();
+}
+
+RID FrameGraph::PassContext::uniform_set(RID p_shader, uint32_t p_index, const Vector<RD::Uniform> &p_uniforms,
+		const Vector<ResourceHandle> &p_resources) {
+	ERR_FAIL_COND_V(!graph || p_uniforms.size() != p_resources.size(), RID());
+	Vector<uint64_t> key{ p_shader.get_id(), p_index };
+	for (int i = 0; i < p_uniforms.size(); ++i) {
+		const RD::Uniform &uniform = p_uniforms[i];
+		const ResourceHandle handle = p_resources[i];
+		const uint32_t count = uniform.get_id_count();
+		const bool sampled = uniform.uniform_type == RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE;
+		if (count != (sampled ? 2u : 1u) || !graph->_check_declared_access(pass, handle, "descriptor")) {
+			return RID();
+		}
+		const RID resolved = handle.kind == RESOURCE_TEXTURE ? texture(handle) : buffer(handle);
+		if (!resolved.is_valid() || resolved != uniform.get_id(count - 1)) {
+			if (graph->validation_enabled) {
+				graph->_report(ValidationReport::UNDECLARED_ACCESS, pass, handle, PassHandle(),
+						vformat("%s bound an undeclared RID at binding %d", name, uniform.binding));
+			}
+			return RID();
+		}
+		key.push_back(uniform.binding);
+		key.push_back(uniform.uniform_type);
+		key.push_back(uniform.immutable_sampler);
+		for (uint32_t j = 0; j < count; ++j) {
+			key.push_back(uniform.get_id(j).get_id());
+		}
+		key.push_back(generation(handle));
+	}
+	const RID cached = graph->_find_binding(key, false);
+	if (cached.is_valid()) {
+		return cached;
+	}
+	const RID set = RD::get_singleton()->uniform_set_create(p_uniforms, p_shader, p_index);
+	if (set.is_valid()) {
+		graph->bindings.push_back({ set, key, false, graph->stand_in_number });
+	}
+	return set;
 }
 
 void FrameGraph::set_render_target(RID p_framebuffer, RD::DrawFlags p_flags,
@@ -191,6 +258,7 @@ RID FrameGraph::get_pass_framebuffer(PassHandle p_handle) {
 		return pass->framebuffer;
 	}
 	Vector<RID> textures;
+	Vector<uint64_t> key{ frame_size.view_count };
 	for (ResourceHandle attachment : pass->attachments) {
 		if (!_check_declared_access(p_handle, attachment, "framebuffer attachment")) {
 			return RID();
@@ -198,10 +266,18 @@ RID FrameGraph::get_pass_framebuffer(PassHandle p_handle) {
 		const RID texture = get_texture_rid(attachment);
 		ERR_FAIL_COND_V(!texture.is_valid(), RID());
 		textures.push_back(texture);
+		key.push_back(texture.get_id());
+		key.push_back(get_generation(attachment));
 	}
-	FramebufferCacheRD *cache = FramebufferCacheRD::get_singleton();
-	ERR_FAIL_NULL_V(cache, RID());
-	return cache->get_cache_multipass(textures, {}, frame_size.view_count);
+	const RID cached = _find_binding(key, true);
+	if (cached.is_valid()) {
+		return cached;
+	}
+	const RID fb = RD::get_singleton()->framebuffer_create(textures, RD::INVALID_ID, frame_size.view_count);
+	if (fb.is_valid()) {
+		bindings.push_back({ fb, key, true, stand_in_number });
+	}
+	return fb;
 }
 
 bool FrameGraph::execute(String &r_error) {
@@ -330,6 +406,7 @@ bool FrameGraph::set_frame_size(const FrameSize &p_size) {
 }
 
 void FrameGraph::end_frame() {
+	_prune_bindings(false);
 	// The dump of a call is written when the call ends, so it reports what the
 	// executor saw and not only what was declared.
 	_write_dump_files();
@@ -373,6 +450,7 @@ void FrameGraph::reset() {
 	frame_open = false;
 	compiled = false;
 	snapshots_expanded = false;
+	declaration_error = String();
 	statistics = Statistics();
 }
 
@@ -423,7 +501,10 @@ void FrameGraph::PassBuilder::read(ResourceHandle p_resource) {
 	ERR_FAIL_COND_MSG(!graph, "read: the builder is not attached to a graph.");
 	PassRecord *record = graph->_get_pass(get_handle(), "read");
 	ERR_FAIL_NULL(record);
-	ERR_FAIL_COND_MSG(!p_resource.is_valid(), "read: the resource handle is invalid.");
+	if (!graph->get_resource(p_resource)) {
+		graph->declaration_error = vformat("%s: read names a stale or invalid handle.", record->name);
+		return;
+	}
 	PassAccess access;
 	access.resource = p_resource;
 	record->reads.push_back(access);
@@ -433,7 +514,10 @@ void FrameGraph::PassBuilder::read_optional(ResourceHandle p_resource) {
 	ERR_FAIL_COND_MSG(!graph, "read_optional: the builder is not attached to a graph.");
 	PassRecord *record = graph->_get_pass(get_handle(), "read_optional");
 	ERR_FAIL_NULL(record);
-	ERR_FAIL_COND_MSG(!p_resource.is_valid(), "read_optional: the resource handle is invalid.");
+	if (!graph->get_resource(p_resource)) {
+		graph->declaration_error = vformat("%s: read_optional names a stale or invalid handle.", record->name);
+		return;
+	}
 	PassAccess access;
 	access.resource = p_resource;
 	access.optional = true;
@@ -455,7 +539,10 @@ void FrameGraph::PassBuilder::read_snapshot(ResourceHandle p_resource) {
 	ERR_FAIL_COND_MSG(!graph, "read_snapshot: the builder is not attached to a graph.");
 	PassRecord *record = graph->_get_pass(get_handle(), "read_snapshot");
 	ERR_FAIL_NULL(record);
-	ERR_FAIL_COND_MSG(!p_resource.is_valid(), "read_snapshot: the resource handle is invalid.");
+	if (!graph->get_resource(p_resource)) {
+		graph->declaration_error = vformat("%s: read_snapshot names a stale or invalid handle.", record->name);
+		return;
+	}
 	// The copy is inserted by the compilation, so nothing is added to the reads here:
 	// the pass reads the copy, and only the compilation knows whether one is needed.
 	record->snapshots.push_back(p_resource);
@@ -494,7 +581,10 @@ void FrameGraph::PassBuilder::write(ResourceHandle p_resource) {
 	ERR_FAIL_COND_MSG(!graph, "write: the builder is not attached to a graph.");
 	PassRecord *record = graph->_get_pass(get_handle(), "write");
 	ERR_FAIL_NULL(record);
-	ERR_FAIL_COND_MSG(!p_resource.is_valid(), "write: the resource handle is invalid.");
+	if (!graph->get_resource(p_resource)) {
+		graph->declaration_error = vformat("%s: write names a stale or invalid handle.", record->name);
+		return;
+	}
 	PassAccess access;
 	access.resource = p_resource;
 	record->writes.push_back(access);
@@ -504,7 +594,10 @@ void FrameGraph::PassBuilder::read_history(ResourceHandle p_resource, uint32_t p
 	ERR_FAIL_COND_MSG(!graph, "read_history: the builder is not attached to a graph.");
 	PassRecord *record = graph->_get_pass(get_handle(), "read_history");
 	ERR_FAIL_NULL(record);
-	ERR_FAIL_COND_MSG(!p_resource.is_valid(), "read_history: the resource handle is invalid.");
+	if (!graph->get_resource(p_resource)) {
+		graph->declaration_error = vformat("%s: read_history names a stale or invalid handle.", record->name);
+		return;
+	}
 	PassAccess access;
 	access.resource = p_resource;
 	access.history = true;
@@ -516,7 +609,10 @@ void FrameGraph::PassBuilder::write_history(ResourceHandle p_resource) {
 	ERR_FAIL_COND_MSG(!graph, "write_history: the builder is not attached to a graph.");
 	PassRecord *record = graph->_get_pass(get_handle(), "write_history");
 	ERR_FAIL_NULL(record);
-	ERR_FAIL_COND_MSG(!p_resource.is_valid(), "write_history: the resource handle is invalid.");
+	if (!graph->get_resource(p_resource)) {
+		graph->declaration_error = vformat("%s: write_history names a stale or invalid handle.", record->name);
+		return;
+	}
 	PassAccess access;
 	access.resource = p_resource;
 	access.history = true;
@@ -528,7 +624,10 @@ void FrameGraph::PassBuilder::indirect_draw(ResourceHandle p_list, ResourceHandl
 	ERR_FAIL_COND_MSG(!graph, "indirect_draw: the builder is not attached to a graph.");
 	PassRecord *record = graph->_get_pass(get_handle(), "indirect_draw");
 	ERR_FAIL_NULL(record);
-	ERR_FAIL_COND_MSG(!p_list.is_valid(), "indirect_draw: the work list handle is invalid.");
+	if (!graph->get_resource(p_list) || (p_counter.is_valid() && !graph->get_resource(p_counter))) {
+		graph->declaration_error = vformat("%s: invalid indirect work list or counter.", record->name);
+		return;
+	}
 	PassAccess list_access;
 	list_access.resource = p_list;
 	record->reads.push_back(list_access);
@@ -715,6 +814,7 @@ ResourceHandle FrameGraph::_add_resource(const StringName &p_name, ResourceKind 
 	ResourceHandle handle;
 	handle.index = uint32_t(resources.size());
 	handle.kind = uint32_t(p_kind);
+	handle.call = stand_in_number;
 
 	resources.resize(handle.index + 1);
 	ResourceRecord &record = resources[handle.index];
@@ -783,10 +883,11 @@ ResourceHandle FrameGraph::external_texture(const StringName &p_name, RID p_text
 	return handle;
 }
 
-ResourceHandle FrameGraph::external_buffer(const StringName &p_name, RID p_buffer) {
+ResourceHandle FrameGraph::external_buffer(const StringName &p_name, RID p_buffer, uint32_t p_bytes) {
 	ResourceHandle handle = _add_resource(p_name, RESOURCE_BUFFER);
 	ResourceRecord &record = resources[handle.index];
 	record.lifetime = LIFETIME_EXTERNAL;
+	record.buffer.size = p_bytes;
 	record.external_rid = p_buffer;
 	record.resolved_rid = p_buffer;
 	_count_resource(record);
@@ -881,6 +982,7 @@ void FrameGraph::_release_resolved(ResourceRecord &r_record) {
 FrameGraph::ResourceRecord *FrameGraph::_get_record(ResourceHandle p_handle, ResourceKind p_kind, const char *p_where) {
 	ERR_FAIL_COND_V_MSG(!p_handle.is_valid(), nullptr,
 			vformat("%s: an invalid resource handle was used.", p_where));
+	ERR_FAIL_COND_V_MSG(p_handle.call != stand_in_number, nullptr, "Resource handle belongs to another graph call.");
 	ERR_FAIL_COND_V_MSG(p_handle.kind != uint32_t(p_kind), nullptr,
 			vformat("%s: handle %d names kind %d, not %d.", p_where,
 					int(p_handle.index), int(p_handle.kind), int(p_kind)));
@@ -891,7 +993,7 @@ FrameGraph::ResourceRecord *FrameGraph::_get_record(ResourceHandle p_handle, Res
 }
 
 const FrameGraph::ResourceRecord *FrameGraph::_get_record(ResourceHandle p_handle, ResourceKind p_kind, const char *p_where) const {
-	if (!p_handle.is_valid() || p_handle.kind != uint32_t(p_kind) ||
+	if (p_handle.call != stand_in_number || !p_handle.is_valid() || p_handle.kind != uint32_t(p_kind) ||
 			int(p_handle.index) >= resources.size()) {
 		return nullptr;
 	}
@@ -999,7 +1101,7 @@ uint32_t FrameGraph::get_list_capacity(ResourceHandle p_handle) const {
 }
 
 Vector3i FrameGraph::get_pool_resolved_size(ResourceHandle p_handle) const {
-	if (!p_handle.is_valid() || int(p_handle.index) >= resources.size()) {
+	if (p_handle.call != stand_in_number || p_handle.index >= resources.size() || uint32_t(resources[p_handle.index].kind) != p_handle.kind) {
 		return Vector3i();
 	}
 	const uint32_t pool_index = resources[p_handle.index].pool_index;
@@ -1010,21 +1112,21 @@ Vector3i FrameGraph::get_pool_resolved_size(ResourceHandle p_handle) const {
 }
 
 uint32_t FrameGraph::get_generation(ResourceHandle p_handle) const {
-	if (!p_handle.is_valid() || int(p_handle.index) >= resources.size()) {
+	if (p_handle.call != stand_in_number || p_handle.index >= resources.size() || uint32_t(resources[p_handle.index].kind) != p_handle.kind) {
 		return 0;
 	}
 	return resources[p_handle.index].generation;
 }
 
 const FrameGraph::ResourceRecord *FrameGraph::get_resource(ResourceHandle p_handle) const {
-	if (!p_handle.is_valid() || int(p_handle.index) >= resources.size()) {
+	if (p_handle.call != stand_in_number || p_handle.index >= resources.size() || uint32_t(resources[p_handle.index].kind) != p_handle.kind) {
 		return nullptr;
 	}
 	return &resources[p_handle.index];
 }
 
 void FrameGraph::export_resource(ResourceHandle p_handle) {
-	if (!p_handle.is_valid() || int(p_handle.index) >= resources.size()) {
+	if (p_handle.call != stand_in_number || p_handle.index >= resources.size() || uint32_t(resources[p_handle.index].kind) != p_handle.kind) {
 		ERR_FAIL_MSG("export_resource: an invalid resource handle was used.");
 	}
 	resources[p_handle.index].exported = true;
