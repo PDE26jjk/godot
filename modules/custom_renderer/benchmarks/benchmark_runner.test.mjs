@@ -131,8 +131,26 @@ test("graph budget pairs declaration and compilation on each individual frame", 
   runs.push({ samples: [sample(99, 2)] });
   assert.deepEqual(graphBudget(runs), {
     samples: 3, median_usec: 100, p95_usec: 101, max_usec: 101,
-    budget_usec: 100, over_budget_frames: 1, passed: false,
+    budget_usec: 100, over_budget_frames: 1, run_p95_usec: [100, 101], strict_passed: false, passed: false,
   });
+});
+
+test("a long frame stays visible even when p95 passes", () => {
+  const samples = Array.from({ length: 20 }, (_, i) => ({
+    counters: { frame_graph_declare_usec: i === 19 ? 200 : 50, frame_graph_compile_usec: 10 },
+  }));
+  const budget = graphBudget([{ samples }]);
+  assert.equal(budget.passed, true);
+  assert.equal(budget.strict_passed, false);
+  assert.equal(budget.max_usec, 210);
+  assert.equal(graphBudget([{ samples }, { samples: [] }]), null);
+  assert.equal(graphBudget([{ samples }, { samples: [samples[19]] }]).passed, false);
+});
+
+test("requested renderer features participate in comparability", () => {
+  const run = createRun(10, 5);
+  const other = { ...run, requested_features: { GODOT_RD_ASYNC_COMPUTE: true } };
+  assert.notEqual(buildComparableSignature(run), buildComparableSignature(other));
 });
 
 test("structural counters must match exactly", () => {

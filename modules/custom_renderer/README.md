@@ -206,6 +206,14 @@ classes, the renderer factory and the generated shader headers.
   `forward-material-compatibility-pass`, `skinned-deformation-consistency`:
   the active changes.
 
+## Optional device paths
+
+[Frame graph device capabilities](docs/benchmarks/frame_engine_capabilities.md)
+documents the opt-in queue, worker recording, placed storage buffers, mesh
+draws and indexed material pages, along with test commands and limitations.
+The default clustered renderer continues to use the single graphics queue,
+inline recording, indexed triangles and fixed material bindings.
+
 ## Performance Baseline
 
 The accepted direct-path benchmark and RenderDoc reference are documented in

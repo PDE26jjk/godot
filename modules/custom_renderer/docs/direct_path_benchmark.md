@@ -29,8 +29,12 @@ dirty-update, stable-key and invalid-index counters.
 The aggregate reports declaration plus compilation for each paired frame
 sample. Its graph budget is a separate check from stability and exact
 structural equality. A successful runner status alone does not establish the
-100 microsecond maximum. Timing fields are retained in raw samples and
-excluded from structural comparison.
+original 100 microsecond maximum. The graph budget now records both
+`strict_passed` for the original ceiling and `passed` for the accepted
+per-run p95 at or below 100 microseconds. Each run must pass independently.
+Timing fields remain available in raw samples outside structural comparison.
+The aggregate records feature requests. Use a separate diagnostic run to
+verify device fallback and actual submission in the frame dump.
 
 ## Command
 

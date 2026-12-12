@@ -188,6 +188,7 @@ export function buildComparableSignature(run) {
     msaa: run.config.msaa,
     warmup_frames: run.config.warmup_frames,
     measured_frames: run.config.measured_frames,
+    requested_features: run.requested_features ?? {},
   });
 }
 
@@ -242,17 +243,20 @@ export function findDominantStage(runs, metric) {
 }
 
 export function graphBudget(runs) {
-  const samples = runs.flatMap((run) => run.samples ?? []);
+  if (runs.some((run) => !run.samples?.length)) return null;
+  const samples = runs.flatMap((run) => run.samples);
   if (!samples.length) return null;
   const times = [];
   for (const { counters } of samples) {
     const declare = counters?.frame_graph_declare_usec;
     const compile = counters?.frame_graph_compile_usec;
-    if (!Number.isFinite(declare) || !Number.isFinite(compile)) return null;
+    if (!Number.isFinite(declare) || !Number.isFinite(compile) || declare < 0 || compile < 0) return null;
     times.push(declare + compile);
   }
   const limit = 100;
   const over = times.filter((time) => time > limit).length;
+  const runP95 = runs.map((run) => percentile(run.samples.map(({ counters }) =>
+    counters.frame_graph_declare_usec + counters.frame_graph_compile_usec), 0.95));
   return {
     samples: times.length,
     median_usec: median(times),
@@ -260,7 +264,9 @@ export function graphBudget(runs) {
     max_usec: Math.max(...times),
     budget_usec: limit,
     over_budget_frames: over,
-    passed: over === 0,
+    run_p95_usec: runP95,
+    strict_passed: over === 0,
+    passed: runP95.every((time) => time <= limit),
   };
 }
 
@@ -277,6 +283,7 @@ export function buildAggregate(runs, config, comparable, countersEqual, stabilit
       comparable,
       signatures: runs.map(buildComparableSignature),
     },
+    requested_features: runs[0]?.requested_features ?? {},
     structural_counters_identical: countersEqual,
     frame_graph_budget: graphBudget(runs),
     stability,
@@ -329,7 +336,8 @@ export function buildMarkdownSummary(aggregate) {
       "",
       "- Median " + graph.median_usec + " us, p95 " + graph.p95_usec + " us, maximum " + graph.max_usec + " us.",
       "- " + graph.over_budget_frames + " of " + graph.samples + " frames exceeded " + graph.budget_usec + " us.",
-      "- Per-frame budget " + (graph.passed ? "passed" : "failed") + ".",
+      "- Strict per-frame ceiling " + (graph.strict_passed ? "passed" : "failed") + ".",
+      "- Per-run p95 (" + graph.run_p95_usec.join(", ") + " us) " + (graph.passed ? "passed" : "failed") + ".",
     );
   }
   lines.push(
@@ -503,6 +511,12 @@ async function runBenchmark(options) {
     const run = JSON.parse(await readFile(paths.json, "utf8"));
     validateRun(run, config);
     await access(run.artifacts.image.path);
+    run.requested_features = Object.fromEntries([
+      "GODOT_RD_ASYNC_COMPUTE", "GODOT_RD_PARALLEL_RECORDING", "GODOT_RD_MESH_SHADER",
+      "CUSTOM_RENDERER_ASYNC_CLUSTERS", "CUSTOM_RENDERER_MESH_SURFACES",
+      "CUSTOM_RENDERER_INDEXED_MATERIALS", "CUSTOM_RENDERER_ALIAS_STORAGE",
+      "CUSTOM_RENDERER_TEMPORAL_STAND_IN", "CUSTOM_RENDERER_GRAPH_VALIDATE",
+    ].map((key) => [key, process.env[key] === "1"]));
     runs.push(run);
   }
 

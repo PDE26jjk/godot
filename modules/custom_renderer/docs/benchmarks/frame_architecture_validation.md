@@ -1,5 +1,9 @@
 # Clustered frame architecture integration report
 
+This report records the first integration checkpoint. The subsequent
+[device capability report](frame_engine_capabilities.md) supersedes the
+engine scope and budget decisions below.
+
 Tested on 2026-12-12 with the Windows x86-64 development editor, Vulkan,
 RTX 3070 Laptop GPU, Ryzen 7 5800H, 1280 x 720 and MSAA disabled. The final
 module sources correspond to `dca1d3e309`. The generated executable version

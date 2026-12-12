@@ -13,6 +13,8 @@ it is written.
 For the current implementation, validation results and unresolved review points,
 see [the integration report](benchmarks/frame_architecture_validation.md).
 Section 7 is a historical log. Earlier entries describe intermediate states.
+The later [device capability report](benchmarks/frame_engine_capabilities.md)
+covers the expanded engine scope, optional paths and revised acceptance criteria.
 
 ## 1. Decisions
 
@@ -22,7 +24,7 @@ Section 7 is a historical log. Earlier entries describe intermediate states.
 | D2 | The shader library keeps the semantics of today's shaders. Helpers are deduplicated where they are already equivalent, and the two that are not equivalent (`sample_shadow_pcf`, `sample_shadow_pcss`) keep their current behaviour per shader. Efficiency is preserved: no extra texture samples, no extra branches in the hot path. |
 | D3 | A uniform set cache is keyed by `(RID, generation)`. The transient pool increments the generation of a pooled resource each time it hands it out again. A cache entry of an older generation is never reused. |
 | D4 | The order of the two earlier changes (`clustered-deferred-lighting`, `pipeline-warmup`) is not a dependency of this work. They have fallen behind and are handled after this change. Their open tasks are expected to be rewritten against the new structure. |
-| D5 | The engine capability group (tasks 8.4-8.6: placed resources with aliasing, mesh shaders, bindless indexing) is deferred. Tasks 8.1-8.3 stay in scope only if they are reached. |
+| D5 | The original deferral of engine work was superseded by the requested device integration. See the capability report for backend coverage and remaining limits. |
 | D6 | The light cluster build moves to the `PRE_OPAQUE` anchor as task 6.3 states. The recorded command order therefore changes: the cluster dispatch moves from `prepare()` to after the shadow views. The image must not change. The acceptance wording that requires the old command order is superseded by this decision. |
 | D7 | Stale `CustomBaseColor` references are found by searching `BaseColor` and the string `custom_base_color`, not by trusting line numbers. |
 | D8 | The frame graph algorithm is agreed in section 5 before the kernel is written. |
