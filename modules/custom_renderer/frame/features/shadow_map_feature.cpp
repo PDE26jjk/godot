@@ -44,9 +44,9 @@ void ShadowMapFeature::add_host_pass(CustomShadingStrategy::Frame &p_frame) {
 		graph.skip_pass("Shadow Maps", ANCHOR_SHADOWS, "Shadow-map feature disabled");
 		return;
 	}
-	const SceneHost::ShadowAtlases atlases = p_frame.host->get_shadow_atlases(*p_frame.render_data);
-	p_frame.shadow_atlases[0] = graph.external_texture(SNAME("Directional Shadow Atlas"), atlases.directional);
-	p_frame.shadow_atlases[1] = graph.external_texture(SNAME("Positional Shadow Atlas"), atlases.positional);
+	// Atlas RIDs are published after rendering, when lazy allocations are final.
+	p_frame.shadow_atlases[0] = graph.external_texture(SNAME("Directional Shadow Atlas"), RID());
+	p_frame.shadow_atlases[1] = graph.external_texture(SNAME("Positional Shadow Atlas"), RID());
 	auto pass = graph.add_pass(SNAME("Shadow Maps"), PASS_UNSAFE, ANCHOR_SHADOWS);
 	if (graph.should_dump()) {
 		pass.describe("shadow_map", "Record the host's shadow-map work before lighting",

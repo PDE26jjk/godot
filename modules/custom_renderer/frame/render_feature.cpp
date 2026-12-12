@@ -273,7 +273,7 @@ bool RenderFeatureRegistry::run_self_test(String &r_error) {
 					"the feature graph did not compile", r_error)) {
 		return false;
 	}
-	const Vector<FrameGraph::ScheduleEntry> &schedule = graph.get_schedule();
+	const Span<FrameGraph::ScheduleEntry> schedule = graph.get_schedule();
 	return check(graph.get_pass(schedule[0].pass)->anchor == ANCHOR_LIGHTING &&
 						 graph.get_pass(schedule[1].pass)->anchor == ANCHOR_POST_OPAQUE &&
 						 graph.get_pass(schedule[2].pass)->anchor == ANCHOR_SKY,

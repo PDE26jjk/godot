@@ -160,6 +160,12 @@ void FrameGraph::release() {
 	passes.reset();
 	list_storage.reset();
 	pass_access_storage.reset();
+	schedule.reset();
+	pass_order.reset();
+	for (LocalVector<uint32_t> &group : passes_by_anchor) {
+		group.reset();
+	}
+	pass_flags.reset();
 }
 
 void FrameGraph::set_render_target(RID p_framebuffer, RD::DrawFlags p_flags,
@@ -236,8 +242,7 @@ bool FrameGraph::execute(String &r_error) {
 		}
 
 		// One marker per pass, so the profiler shows the graph and not a block.
-		const String label = "CR: " + pass.name;
-		RENDER_TIMESTAMP(label);
+		RENDER_TIMESTAMP("CR: " + pass.name);
 
 		PassContext context;
 		context.graph = this;
@@ -374,18 +379,19 @@ void FrameGraph::reset() {
 FrameGraph::PassBuilder FrameGraph::add_pass(const StringName &p_name, PassKind p_kind, StageAnchor p_anchor) {
 	ERR_FAIL_COND_V_MSG(!frame_open, PassBuilder(),
 			vformat("add_pass(%s): the call is not open.", p_name));
+	ERR_FAIL_INDEX_V(p_anchor, ANCHOR_COUNT, PassBuilder());
 
-	PassRecord record;
+	const uint32_t index = passes.size();
+	passes.resize(index + 1);
+	PassRecord &record = passes[index];
 	record.name = p_name;
 	record.kind = p_kind;
 	record.anchor = p_anchor;
-	const uint32_t index = passes.size();
 	record.insertion_index = index;
 	if (index < pass_access_storage.size()) {
 		record.reads = std::move(pass_access_storage[index].reads);
 		record.writes = std::move(pass_access_storage[index].writes);
 	}
-	passes.push_back(std::move(record));
 	return PassBuilder(this, index);
 }
 
@@ -710,10 +716,10 @@ ResourceHandle FrameGraph::_add_resource(const StringName &p_name, ResourceKind 
 	handle.index = uint32_t(resources.size());
 	handle.kind = uint32_t(p_kind);
 
-	ResourceRecord record;
+	resources.resize(handle.index + 1);
+	ResourceRecord &record = resources[handle.index];
 	record.name = p_name;
 	record.kind = p_kind;
-	resources.push_back(std::move(record));
 	return handle;
 }
 

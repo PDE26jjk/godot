@@ -82,6 +82,7 @@ class ClusteredLightBuilder {
 	uint32_t level_sums_offsets[ClusteredDeferred::MAX_SCAN_LEVELS] = {};
 	uint32_t total_offset_entries = 0;
 	uint32_t total_sum_entries = 0;
+	uint32_t allocated_cell_count = 0;
 	uint32_t cell_count = 0;
 	uint32_t resource_generation = 0;
 	uint64_t resource_bytes = 0;

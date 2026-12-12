@@ -63,6 +63,7 @@ bool ClusteredShadingStrategy::prepare(Frame &p_frame) {
 	p_frame.scene_owners_closed = false;
 	surface_routing.collect(p_frame.render_data, p_frame.framebuffer);
 	deferred_active = deferred_lighting.prepare(p_frame.framebuffer);
+	forward_surfaces.prepare();
 	const uint32_t frame_slot = gpu_storage->get_current_slot();
 	gpu_commands.prepare(frame_slot);
 	p_frame.begin(frame_slot);

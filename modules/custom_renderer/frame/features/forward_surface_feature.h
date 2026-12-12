@@ -37,13 +37,23 @@
 class ClusteredShadingStrategy;
 
 class ForwardSurfaceFeature : public RenderFeature {
+	struct DrawCommand {
+		uint32_t index;
+		bool batch;
+	};
+
 	ClusteredShadingStrategy &strategy;
+	LocalVector<int32_t> group_by_draw;
+	LocalVector<DrawCommand> draw_commands[2];
+	ResourceHandle commands_by_pass[2];
+
 	void _record(FrameGraph::PassContext &p_pass, bool p_transparent);
 
 public:
 	explicit ForwardSurfaceFeature(ClusteredShadingStrategy &p_strategy) : strategy(p_strategy) {}
 	StringName get_name() const override { return "forward_surface"; }
 	Vector<StringName> get_requirements() const override { return { StringName("deferred_lighting") }; }
+	void prepare();
 	void add_passes(FrameGraph &p_graph, SceneContext &p_scene) override;
 };
 

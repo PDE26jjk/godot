@@ -42,7 +42,7 @@ namespace {
 // dependency cycle. A pass that only waits behind the cycle is not part of it, so
 // the report does not blame it.
 void collect_cycle(const LocalVector<FrameGraph::PassRecord> &p_passes,
-		const Vector<uint32_t> &p_group, const Vector<uint8_t> &p_emitted,
+		Span<uint32_t> p_group, Span<uint8_t> p_emitted,
 		Vector<int> &r_cycle) {
 	int start = -1;
 	for (int slot = 0; slot < int(p_group.size()); slot++) {
@@ -143,7 +143,7 @@ void FrameGraph::_insert_snapshot_copies() {
 		return;
 	}
 	snapshots_expanded = true;
-	const Vector<PassHandle> authored_order = pass_order;
+	const Span<PassHandle> authored_order = pass_order.span();
 	for (uint32_t pos = 0; pos < authored_order.size(); pos++) {
 		const uint32_t index = authored_order[pos].index;
 		if (passes[index].snapshots.is_empty()) {
@@ -294,22 +294,25 @@ bool FrameGraph::_validate_edges(String &r_error) const {
 }
 
 bool FrameGraph::_order_passes(String &r_error) {
-	Vector<Vector<uint32_t>> by_anchor;
-	by_anchor.resize(ANCHOR_COUNT);
+	for (LocalVector<uint32_t> &group : passes_by_anchor) {
+		group.clear();
+	}
 	for (uint32_t index = 0; index < passes.size(); index++) {
 		if (!passes[index].copy_source.is_valid()) {
-			by_anchor.write[passes[index].anchor].push_back(index);
+			passes_by_anchor[passes[index].anchor].push_back(index);
 		}
 	}
 
 	for (int anchor = 0; anchor < ANCHOR_COUNT; anchor++) {
-		const Vector<uint32_t> &group = by_anchor[anchor];
+		const LocalVector<uint32_t> &group = passes_by_anchor[anchor];
 		if (group.is_empty()) {
 			continue;
 		}
-		Vector<uint8_t> emitted;
+		LocalVector<uint8_t> &emitted = pass_flags;
 		emitted.resize(group.size());
-		emitted.fill(0);
+		for (uint8_t &flag : emitted) {
+			flag = 0;
+		}
 		uint32_t remaining = uint32_t(group.size());
 
 		while (remaining > 0) {
@@ -360,7 +363,7 @@ bool FrameGraph::_order_passes(String &r_error) {
 				return false;
 			}
 
-			emitted.write[picked] = 1;
+			emitted[picked] = 1;
 			PassHandle handle;
 			handle.index = group[picked];
 			pass_order.push_back(handle);
@@ -371,9 +374,8 @@ bool FrameGraph::_order_passes(String &r_error) {
 }
 
 void FrameGraph::_cull_passes() {
-	Vector<uint8_t> live;
+	LocalVector<uint8_t> &live = pass_flags;
 	live.resize(pass_order.size());
-	live.fill(0);
 
 	// One reverse sweep is exact: the order is total and every edge points forward
 	// in it, so a reader that decides the fate of a writer always comes later.
@@ -404,7 +406,7 @@ void FrameGraph::_cull_passes() {
 				}
 			}
 		}
-		live.write[index] = keep_pass ? 1 : 0;
+		live[index] = keep_pass ? 1 : 0;
 	}
 
 	for (uint32_t index = 0; index < pass_order.size(); index++) {
@@ -666,7 +668,7 @@ bool FrameGraph::compile(String &r_error) {
 	_insert_snapshot_copies();
 	// Expand derived copies at their reader in the already sorted schedule.
 	if (pass_order.size() != passes.size()) {
-		Vector<PassHandle> expanded;
+		LocalVector<PassHandle> expanded;
 		for (const PassHandle reader : pass_order) {
 			for (const PassHandle dep : passes[reader.index].dependencies) {
 				if (passes[dep.index].copy_source.is_valid()) {
@@ -675,7 +677,7 @@ bool FrameGraph::compile(String &r_error) {
 			}
 			expanded.push_back(reader);
 		}
-		pass_order = expanded;
+		pass_order = std::move(expanded);
 	}
 	_cull_passes();
 	// The scan runs after the removal so that it can tell a pass that will run from

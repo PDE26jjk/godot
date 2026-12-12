@@ -164,6 +164,8 @@ void ClusteredLightBuilder::_release_buffers() {
 	global_index_buffer = RID();
 	light_state_buffer = RID();
 	runtime_state_buffer = RID();
+	allocated_cell_count = 0;
+	cell_count = 0;
 	resource_bytes = 0;
 }
 
@@ -182,15 +184,15 @@ bool ClusteredLightBuilder::_ensure_resources() {
 					ClusteredDeferred::TILE_SIZE);
 	const uint32_t required_cells = tile_count_x * tile_count_y *
 			ClusteredDeferred::DEPTH_SLICES;
-	if (required_cells == cell_count && uniform_set.is_valid()) {
+	if (required_cells == allocated_cell_count && uniform_set.is_valid()) {
+		cell_count = required_cells;
 		return true;
 	}
 
 	_release_buffers();
 	resource_generation++;
-	cell_count = required_cells;
 	level_input_counts.clear();
-	level_input_counts.push_back(cell_count);
+	level_input_counts.push_back(required_cells);
 	while (level_input_counts[level_input_counts.size() - 1] >
 			WORKGROUP_SIZE) {
 		level_input_counts.push_back(
@@ -211,7 +213,7 @@ bool ClusteredLightBuilder::_ensure_resources() {
 	}
 
 	counts_buffer = rd->storage_buffer_create(
-			MAX(1u, cell_count) * sizeof(uint32_t));
+			MAX(1u, required_cells) * sizeof(uint32_t));
 	offsets_buffer = rd->storage_buffer_create(
 			MAX(1u, total_offset_entries) * sizeof(uint32_t));
 	sums_buffer = rd->storage_buffer_create(
@@ -224,7 +226,7 @@ bool ClusteredLightBuilder::_ensure_resources() {
 			ClusteredDeferred::MAX_LIGHT_RECORDS * sizeof(uint32_t));
 	runtime_state_buffer = rd->storage_buffer_create(4 * sizeof(uint32_t));
 	resource_bytes =
-			uint64_t(MAX(1u, cell_count)) * sizeof(uint32_t) +
+			uint64_t(MAX(1u, required_cells)) * sizeof(uint32_t) +
 			uint64_t(MAX(1u, total_offset_entries)) * sizeof(uint32_t) +
 			uint64_t(MAX(1u, total_sum_entries)) * sizeof(uint32_t) +
 			uint64_t(ClusteredDeferred::MAX_LOCAL_LIGHT_INDICES) *
@@ -279,6 +281,8 @@ bool ClusteredLightBuilder::_ensure_resources() {
 		_release_buffers();
 		return false;
 	}
+	allocated_cell_count = required_cells;
+	cell_count = required_cells;
 	return true;
 }
 
@@ -426,8 +430,8 @@ void ClusteredLightBuilder::record(RD::ComputeListID p_list, uint32_t p_light_co
 }
 
 void ClusteredLightBuilder::frame_begin() {
-	// Nothing of the previous frame survives in the cells: build() fills them for
-	// the frame that asked, and a frame that builds nothing reports zero.
+	// A frame without a build reports zero cells. The allocation and its
+	// descriptor set remain reusable until the grid size changes.
 	cell_count = 0;
 }
 
@@ -561,10 +565,24 @@ bool ClusteredLightBuilder::run_self_test(String &r_error) {
 		}
 	}
 	if (passed) {
+		const RID counts = builder.get_counts_buffer();
+		const RID runtime = builder.get_runtime_state_buffer();
+		const uint32_t generation = builder.get_resource_generation();
+		builder.frame_begin();
+		if (builder.get_cell_count() != 0 || !builder.prepare(Vector2i(64, 64), 1) ||
+				builder.get_cell_count() != large_tile_extent * large_tile_extent * ClusteredDeferred::DEPTH_SLICES ||
+				builder.get_resource_generation() != generation ||
+				builder.get_counts_buffer() != counts || builder.get_runtime_state_buffer() != runtime) {
+			r_error = "A new frame rebuilt the cluster buffers for the same grid.";
+			passed = false;
+		}
+	}
+	if (passed) {
+		const uint32_t generation = builder.get_resource_generation();
 		passed = builder.build(
 				Vector2i(32, 32), 1, view_projection,
 				true, 0.1f, 32.0f);
-		if (!passed ||
+		if (!passed || builder.get_resource_generation() == generation ||
 				builder.get_cell_count() !=
 						small_tile_extent * small_tile_extent *
 								ClusteredDeferred::DEPTH_SLICES) {

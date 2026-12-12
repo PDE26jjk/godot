@@ -33,9 +33,48 @@
 
 #include "frame/clustered_shading_strategy.h"
 #include "frame/clustered_shading_strategy_internal.h"
-#include "frame/custom_renderer_profiling.h"
 #include "tools/direct_path_statistics.h"
 
+
+void ForwardSurfaceFeature::prepare() {
+	draw_commands[0].clear();
+	draw_commands[1].clear();
+	if (!strategy.deferred_active) {
+		return;
+	}
+
+	constexpr int32_t DIRECT_DRAW = -1;
+	constexpr int32_t BATCH_CONTINUATION = -2;
+	const auto &draws = strategy.draw_items;
+	const auto &batches = strategy.batch_groups;
+	const uint32_t draw_count = draws.size();
+	group_by_draw.resize(draw_count);
+	for (int32_t &group : group_by_draw) {
+		group = DIRECT_DRAW;
+	}
+	for (uint32_t group_index = 0; group_index < uint32_t(batches.size()); group_index++) {
+		const auto &group = batches[group_index];
+		const auto mode = group.pipeline_key.shader_mode;
+		if ((mode != ClusteredShadingStrategy::SHADER_MODE_FORWARD_LIT &&
+					mode != ClusteredShadingStrategy::SHADER_MODE_MATERIAL_PAGE) ||
+				group.command_count == 0 || group.first_item_index >= draw_count) {
+			continue;
+		}
+		for (uint32_t item_index : group.item_indices) {
+			group_by_draw[item_index] = item_index == group.first_item_index ? int32_t(group_index) : BATCH_CONTINUATION;
+		}
+	}
+	for (uint32_t i = 0; i < draw_count; i++) {
+		const auto &item = draws[i];
+		const int32_t group = group_by_draw[i];
+		if (group >= 0) {
+			draw_commands[item.transparent].push_back({ uint32_t(group), true });
+		} else if (group == DIRECT_DRAW && !item.deferred_eligible &&
+				item.pipeline.is_valid() && item.material_uniform_set.is_valid()) {
+			draw_commands[item.transparent].push_back({ i, false });
+		}
+	}
+}
 
 void ForwardSurfaceFeature::add_passes(FrameGraph &p_graph, SceneContext &p_scene) {
 	auto &state = strategy.frame_passes;
@@ -45,17 +84,13 @@ void ForwardSurfaceFeature::add_passes(FrameGraph &p_graph, SceneContext &p_scen
 		return;
 	}
 	const auto &frame = *state.frame;
+	const RID color_texture = frame.get_color_texture();
+	const RID depth_texture = frame.get_depth_texture();
 	state.scene_color = state.lit_color;
 	state.batch_commands = p_graph.external_buffer(SNAME("Batch Indirect Commands"), strategy.gpu_storage->get_command_buffer());
-	bool has_opaque_forward = false;
-	for (const auto &item : strategy.draw_items) {
-		if (!item.transparent && !item.deferred_eligible && item.pipeline.is_valid()) {
-			has_opaque_forward = true;
-			break;
-		}
-	}
 	for (const bool transparent : { false, true }) {
-		if (!transparent && !has_opaque_forward) {
+		const auto &commands = draw_commands[transparent];
+		if (!transparent && commands.is_empty()) {
 			p_graph.skip_pass("Record Forward Opaque Surfaces", ANCHOR_FORWARD, "No forward opaque draw items");
 			continue;
 		}
@@ -65,6 +100,10 @@ void ForwardSurfaceFeature::add_passes(FrameGraph &p_graph, SceneContext &p_scen
 			pass.describe(get_name(), transparent ? "Composite the sorted transparent draws" : "Draw opaque surfaces outside the G-buffer");
 		}
 		const auto &lists = strategy.surface_routing.get_lists();
+		commands_by_pass[transparent] = p_graph.external_list(
+				transparent ? SNAME("Transparent Draw Order") : SNAME("Forward Opaque Draw Order"),
+				{ "ForwardDrawCommand", sizeof(DrawCommand), commands.size() }, commands.ptr());
+		pass.read(commands_by_pass[transparent]);
 		pass.read(lists.draws);
 		pass.read(lists.batches);
 		pass.read(state.batch_commands);
@@ -79,9 +118,9 @@ void ForwardSurfaceFeature::add_passes(FrameGraph &p_graph, SceneContext &p_scen
 			pass.read(resource);
 		}
 		state.scene_color = p_graph.external_texture(transparent ? SNAME("Transparent Scene Color") : SNAME("Forward Opaque Color"),
-				frame.get_color_texture());
+				color_texture);
 		state.depth = p_graph.external_texture(transparent ? SNAME("Transparent Depth") : SNAME("Forward Opaque Depth"),
-				frame.get_depth_texture());
+				depth_texture);
 		pass.write(state.scene_color);
 		pass.write(state.depth);
 		pass.render_target(frame.framebuffer);
@@ -103,37 +142,12 @@ void ForwardSurfaceFeature::_record(FrameGraph::PassContext &p_pass, bool p_tran
 	const auto &lists = strategy.surface_routing.get_lists();
 	const auto routed_draws = p_pass.read_list<DrawItem>(lists.draws);
 	const auto routed_batches = p_pass.read_list<BatchGroup>(lists.batches);
+	const auto commands = p_pass.read_list<DrawCommand>(commands_by_pass[p_transparent]);
 	const RID command_buffer = p_pass.buffer(strategy.frame_passes.batch_commands);
 	RenderingDevice *rd = RD::get_singleton();
 	const RD::DrawListID draw_list = p_pass.draw_list;
 	rd->draw_command_begin_label("CR: Forward Clustered PBR");
 	RendererStatistics::get_singleton().set_draw_list_active(true);
-	Vector<int32_t> forward_group_at_item;
-	forward_group_at_item.resize(routed_draws.size());
-	forward_group_at_item.fill(-1);
-	Vector<uint8_t> grouped_forward_items;
-	grouped_forward_items.resize(routed_draws.size());
-	grouped_forward_items.fill(0);
-	for (uint32_t group_index = 0;
-			group_index < uint32_t(routed_batches.size());
-			group_index++) {
-		const BatchGroup &group = routed_batches[group_index];
-		if ((group.pipeline_key.shader_mode !=
-							ClusteredShadingStrategy::SHADER_MODE_FORWARD_LIT &&
-					group.pipeline_key.shader_mode !=
-							ClusteredShadingStrategy::SHADER_MODE_MATERIAL_PAGE) ||
-				group.command_count == 0 ||
-				group.first_item_index >=
-						uint32_t(routed_draws.size())) {
-			continue;
-		}
-		forward_group_at_item.write[group.first_item_index] =
-				int32_t(group_index);
-		for (const uint32_t item_index :
-				group.item_indices) {
-			grouped_forward_items.write[item_index] = 1;
-		}
-	}
 	const bool native_multi_draw =
 			rd->has_feature(RD::SUPPORTS_MULTI_DRAW_INDIRECT) &&
 			rd->has_feature(
@@ -197,27 +211,12 @@ void ForwardSurfaceFeature::_record(FrameGraph::PassContext &p_pass, bool p_tran
 	RID previous_uniform_set;
 	RID previous_vertex_array;
 	RID previous_index_array;
-	for (uint32_t item_index = 0;
-			item_index < uint32_t(routed_draws.size());
-			item_index++) {
-		const DrawItem &item = routed_draws[item_index];
-		if (item.transparent != p_transparent) {
+	for (const DrawCommand &command : commands) {
+		if (command.batch) {
+			draw_forward_group(routed_batches[command.index]);
 			continue;
 		}
-		if (grouped_forward_items[item_index] != 0) {
-			const int32_t group_index =
-					forward_group_at_item[item_index];
-			if (group_index >= 0) {
-				draw_forward_group(
-						routed_batches[group_index]);
-			}
-			continue;
-		}
-		if (item.deferred_eligible ||
-				item.pipeline.is_null() ||
-				item.material_uniform_set.is_null()) {
-			continue;
-		}
+		const DrawItem &item = routed_draws[command.index];
 		if (previous_pipeline != item.pipeline) {
 			RendererStatistics::get_singleton().record_pipeline_bind();
 			rd->draw_list_bind_render_pipeline(

@@ -393,8 +393,8 @@ public:
 
 	bool is_compiled() const { return compiled; }
 
-	const Vector<ScheduleEntry> &get_schedule() const { return schedule; }
-	const Vector<PassHandle> &get_pass_order() const { return pass_order; }
+	Span<ScheduleEntry> get_schedule() const { return schedule.span(); }
+	Span<PassHandle> get_pass_order() const { return pass_order.span(); }
 	const Vector<RemovedPass> &get_removed_passes() const { return removed_passes; }
 	const Vector<ValidationReport> &get_reports() const { return reports; }
 	bool is_pass_live(PassHandle p_handle) const;
@@ -539,8 +539,10 @@ private:
 	LocalVector<PassAccessStorage> pass_access_storage;
 	LocalVector<Vector<uint8_t>> list_storage;
 	Vector<PoolEntry> pool;
-	Vector<ScheduleEntry> schedule;
-	Vector<PassHandle> pass_order;
+	LocalVector<ScheduleEntry> schedule;
+	LocalVector<PassHandle> pass_order;
+	LocalVector<uint32_t> passes_by_anchor[ANCHOR_COUNT];
+	LocalVector<uint8_t> pass_flags;
 	Vector<RemovedPass> removed_passes;
 	Vector<RemovedPass> skipped_passes;
 	Vector<ValidationReport> reports;

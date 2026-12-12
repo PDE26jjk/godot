@@ -404,7 +404,7 @@ bool order_self_test(String &r_error) {
 	if (!check(graph.compile(error), "the compilation of a reordered call failed", r_error)) {
 		return false;
 	}
-	const Vector<PassHandle> &order = graph.get_pass_order();
+	const Span<PassHandle> order = graph.get_pass_order();
 	if (!check(order.size() == 3, "the order has the wrong length", r_error) ||
 			!check(order[0] == pass_of(second), "the edge did not reorder inside the anchor", r_error) ||
 			!check(order[1] == pass_of(first), "the dependent pass did not follow", r_error) ||
@@ -418,7 +418,7 @@ bool order_self_test(String &r_error) {
 	if (!check(graph.compile(error), "the second compilation failed", r_error)) {
 		return false;
 	}
-	const Vector<PassHandle> &again = graph.get_pass_order();
+	const Span<PassHandle> again = graph.get_pass_order();
 	if (!check(again.size() == 3, "the second order has the wrong length", r_error) ||
 			!check(again[0] == pass_of(second) && again[1] == pass_of(first) && again[2] == pass_of(reader),
 					"a declaration changed the order", r_error)) {
