@@ -33,6 +33,7 @@
 #include "core/custom_renderer_diagnostics.h"
 #include "frame/frame_graph.h"
 #include "frame/render_feature.h"
+#include "frame/features/temporal_stand_in_feature.h"
 #include "frame/scene_context.h"
 #include "tools/direct_path_benchmark.h"
 #include "core/custom_scene_renderer.h"
@@ -50,6 +51,11 @@ static CustomRendererDiagnostics *custom_renderer_diagnostics = nullptr;
 void initialize_custom_renderer_module(ModuleInitializationLevel p_level) {
 	if (p_level == MODULE_INITIALIZATION_LEVEL_SERVERS) {
 		RendererCompositorRD::set_custom_scene_render_factory(create_custom_scene_renderer);
+#ifdef DEV_ENABLED
+		if (OS::get_singleton()->get_environment("CUSTOM_RENDERER_TEMPORAL_STAND_IN") == "1") {
+			RenderFeatureRegistry::register_factory(create_temporal_stand_in);
+		}
+#endif
 		// The resource model of the frame graph needs no device, so its self-test
 		// runs here, before a frame exists. Task 2.7 replaces this entry point.
 		if (OS::get_singleton()->get_environment("CUSTOM_RENDERER_GRAPH_SELFTEST") == "1") {

@@ -32,7 +32,9 @@
 #ifndef TEMPORAL_STAND_IN_FEATURE_H
 #define TEMPORAL_STAND_IN_FEATURE_H
 
-// Filled by task 7.3 of the frame architecture change. The
-// interface it declares is agreed in docs/frame_architecture_execution.md.
+class RenderFeature;
+
+// Created only for the opt-in development renderer.
+RenderFeature *create_temporal_stand_in();
 
 #endif // TEMPORAL_STAND_IN_FEATURE_H
