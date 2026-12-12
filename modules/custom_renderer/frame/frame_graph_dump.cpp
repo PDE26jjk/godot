@@ -168,8 +168,36 @@ bool FrameGraph::should_dump() const {
 	return settings.enabled && !dump_suppressed && settings.frames.has(get_frame_number());
 }
 
+void FrameGraph::set_pass_detail(PassHandle p_pass, const String &p_key, const Variant &p_value) {
+	PassRecord *pass = _get_pass(p_pass, "set_pass_detail");
+	ERR_FAIL_NULL(pass);
+	if (pass->diagnostics.get_type() != Variant::DICTIONARY) {
+		pass->diagnostics = Dictionary();
+	}
+	Dictionary fields = pass->diagnostics;
+	fields[p_key] = p_value;
+}
+
+Dictionary FrameGraph::_dump_conventions() const {
+	const FrameConventions &c = FrameConventions::get();
+	Dictionary result;
+	result["reversed_depth"] = c.reversed_depth;
+	result["depth_clear"] = c.depth_clear;
+	result["luminance"] = c.luminance_unit == FrameConventions::NITS ? "nits" : "relative";
+	result["exposure_ev100"] = Array{ c.exposure_min_ev, c.exposure_max_ev };
+	result["half_max"] = c.half_max;
+	result["tile_size"] = c.tile_size;
+	Array offsets;
+	for (uint32_t i = 0; i < 4; ++i) {
+		const Vector2 offset = c.half_res_offset(i);
+		offsets.push_back(Array{ offset.x, offset.y });
+	}
+	result["half_resolution_offsets"] = offsets;
+	return result;
+}
+
 void FrameGraph::_write_dump_files() {
-	if (!should_dump()) {
+	if (nested_dump || !should_dump()) {
 		return;
 	}
 	DumpSettings &settings = dump_settings();
@@ -214,6 +242,7 @@ String FrameGraph::get_dump_text() const {
 			frame_size.internal_size.x, frame_size.internal_size.y,
 			frame_size.target_size.x, frame_size.target_size.y,
 			int(frame_size.view_count));
+	out += "inputs " + JSON::stringify(dump_inputs) + "\nconventions " + JSON::stringify(_dump_conventions()) + "\n";
 	out += vformat("passes %d scheduled, %d removed, %d executed\n",
 			int(schedule.size()), int(removed_passes.size()),
 			int(statistics.executed_passes));
@@ -332,6 +361,10 @@ String FrameGraph::get_dump_text() const {
 			out += vformat("  feature %s: %s (%s)\n", pass.feature, pass.reason,
 					entry.executed ? "executed" : "not executed");
 		}
+		out += vformat("  record %d usec\n", entry.record_usec);
+		if (pass.diagnostics.get_type() == Variant::DICTIONARY) {
+			out += "  details " + JSON::stringify(pass.diagnostics) + "\n";
+		}
 		for (const String &effect : pass.side_effects) {
 			out += "  side effect: " + effect + "\n";
 		}
@@ -387,6 +420,8 @@ String FrameGraph::get_dump_json() const {
 	out += vformat("\"compile_usec\": %d,\n", int(statistics.compile_usec));
 	out += vformat("\"transient_bytes\": %d,\n", int(statistics.transient_texture_bytes));
 
+	out += "\"inputs\": " + JSON::stringify(dump_inputs) + ",\n";
+	out += "\"conventions\": " + JSON::stringify(_dump_conventions()) + ",\n";
 	out += "\"resources\": [\n";
 	for (uint32_t index = 0; index < resources.size(); index++) {
 		const ResourceRecord &record = resources[index];
@@ -437,7 +472,9 @@ String FrameGraph::get_dump_json() const {
 				first_reader = false;
 			}
 		}
-		out += "]}";
+		out += vformat("], \"format\": %d, \"history_slot\": %d, \"reused\": %s, \"bytes\": %d}",
+				record.kind == RESOURCE_TEXTURE && record.lifetime != LIFETIME_EXTERNAL ? int(record.texture.format) : -1,
+				record.history_slot, record.generation > 1 ? "true" : "false", record.buffer.size);
 		out += int(index) + 1 == resources.size() ? "\n" : ",\n";
 	}
 	out += "],\n";
@@ -462,7 +499,7 @@ String FrameGraph::get_dump_json() const {
 		out += vformat("\t{\"order\": %d, \"name\": %s, \"kind\": %s, \"anchor\": %s, "
 					   "\"reads\": %d, \"writes\": %d, \"deps\": [%s], \"kept\": %s, "
 					   "\"undeclared\": %s, \"trace\": %s, \"feature\": %s, \"reason\": %s, "
-					   "\"executed\": %s, \"side_effects\": [%s], \"counters\": %s}",
+					   "\"executed\": %s, \"side_effects\": [%s], \"counters\": %s",
 				int(schedule[index].order), json_string(pass.name),
 				json_string(get_pass_kind_name(pass.kind)),
 				json_string(get_stage_anchor_name(pass.anchor)),
@@ -475,6 +512,8 @@ String FrameGraph::get_dump_json() const {
 						: String("null"),
 				json_string(pass.feature), json_string(pass.reason),
 				schedule[index].executed ? "true" : "false", String(", ").join(effects), pass.counters.get_type() == Variant::DICTIONARY ? JSON::stringify(pass.counters) : String("{}"));
+		out += vformat(", \"record_usec\": %d, \"details\": %s}", schedule[index].record_usec,
+				pass.diagnostics.get_type() == Variant::DICTIONARY ? JSON::stringify(pass.diagnostics) : String("{}"));
 		out += int(index) + 1 == schedule.size() ? "\n" : ",\n";
 	}
 	out += "],\n";
@@ -489,9 +528,9 @@ String FrameGraph::get_dump_json() const {
 			out += ",\n";
 		}
 		first_removed = false;
-		out += vformat("\t{\"name\": %s, \"reason\": %s, \"anchor\": %s, \"skipped\": %s}",
+		out += vformat("\t{\"name\": %s, \"reason\": %s, \"anchor\": %s, \"skipped\": %s, \"feature\": %s}",
 				json_string(skipped ? removed.skipped_name : String(pass->name)), json_string(removed.reason),
-				json_string(get_stage_anchor_name(skipped ? removed.skipped_anchor : pass->anchor)), skipped ? "true" : "false");
+				json_string(get_stage_anchor_name(skipped ? removed.skipped_anchor : pass->anchor)), skipped ? "true" : "false", json_string(skipped ? removed.feature : pass->feature));
 	}
 	if (!first_removed) {
 		out += "\n";

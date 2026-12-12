@@ -134,6 +134,8 @@ struct FrameConventions {
 	float depth_clear = 0.0f;
 
 	// Luminance is in nits and exposure in EV100.
+	enum LuminanceUnit { NITS, RELATIVE };
+	LuminanceUnit luminance_unit = NITS;
 	float exposure_min_ev = -10.0f;
 	float exposure_max_ev = 20.0f;
 
@@ -179,6 +181,7 @@ struct FrameConventions {
 	bool operator==(const FrameConventions &p_other) const {
 		return reversed_depth == p_other.reversed_depth &&
 				depth_clear == p_other.depth_clear &&
+				luminance_unit == p_other.luminance_unit &&
 				exposure_min_ev == p_other.exposure_min_ev &&
 				exposure_max_ev == p_other.exposure_max_ev &&
 				half_max == p_other.half_max &&
@@ -281,6 +284,7 @@ struct BufferDesc {
 class FrameGraphHistory {
 public:
 	virtual ~FrameGraphHistory() = default;
+	virtual int get_slot(const String &p_name) const { return -1; }
 
 	// The buffer of `p_frames_back` frames ago; zero is the frame the call writes.
 	// A call that names more frames than the history holds gets the oldest one. The

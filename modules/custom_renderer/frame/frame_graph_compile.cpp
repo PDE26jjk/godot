@@ -235,6 +235,19 @@ bool FrameGraph::_insert_snapshot_copies(String &r_error) {
 			PassRecord copy;
 			copy.name = vformat("%s snapshot", passes[index].name);
 			copy.kind = PASS_COPY;
+			copy.feature = passes[index].feature;
+			if (should_dump()) {
+				Dictionary details;
+				details["snapshot_of"] = source_name;
+				details["version_before"] = String(passes[index].name);
+				for (uint32_t later = pos + 1; later < authored_order.size(); ++later) {
+					if (_pass_writes(authored_order[later].index, handle)) {
+						details["overwritten_by"] = String(passes[authored_order[later].index].name);
+						break;
+					}
+				}
+				copy.diagnostics = details;
+			}
 			copy.anchor = passes[index].anchor;
 			copy.insertion_index = passes[index].insertion_index;
 			// The copy stands where the reader stands, so it inherits the reader's

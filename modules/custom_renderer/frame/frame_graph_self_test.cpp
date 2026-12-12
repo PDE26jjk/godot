@@ -1607,6 +1607,14 @@ void main() {
 		return false;
 	}
 	const Vector<uint8_t> output = rd->buffer_get_data(graph.get_buffer_rid(probe.result));
+	if (graph.should_dump()) {
+		const Vector<uint8_t> counter_bytes = rd->buffer_get_data(graph.get_buffer_rid(probe.counter), 0, sizeof(uint32_t));
+		uint32_t count = 0;
+		if (counter_bytes.size() == sizeof(count)) {
+			memcpy(&count, counter_bytes.ptr(), sizeof(count));
+		}
+		graph.set_pass_detail(shade.get_handle(), "counter_value", count);
+	}
 	const uint32_t expected[] = { 10, 12, 14, 16 };
 	graph.end_frame();
 	return check(output.size() == sizeof(expected) && memcmp(output.ptr(), expected, sizeof(expected)) == 0,

@@ -32,6 +32,7 @@
 #include "frame/render_feature.h"
 
 #include "frame/scene_context.h"
+#include "core/os/os.h"
 
 bool RenderFeatureRegistry::add(RenderFeature &p_feature, String &r_error) {
 	const StringName name = p_feature.get_name();
@@ -121,8 +122,14 @@ bool RenderFeatureRegistry::initialize(String &r_error) {
 void RenderFeatureRegistry::build(SceneContext &p_scene) {
 	ERR_FAIL_COND(!initialized || !p_scene.has_graph());
 	p_scene.set_surface_outputs(surface_outputs);
+	FrameGraph &graph = p_scene.get_graph();
+	const bool dump = graph.should_dump();
 	for (RenderFeature *feature : ordered) {
+		const uint64_t start = dump ? OS::get_singleton()->get_ticks_usec() : 0;
 		feature->update_scene(p_scene);
+		if (dump) {
+			graph.set_dump_input("update_usec_" + String(feature->get_name()), OS::get_singleton()->get_ticks_usec() - start);
+		}
 	}
 	p_scene.apply_frame_wide_inputs();
 	auto &frame_bindings = p_scene.get_shading_bindings();
@@ -135,7 +142,13 @@ void RenderFeatureRegistry::build(SceneContext &p_scene) {
 		frame_bindings.publisher = StringName();
 	}
 	for (RenderFeature *feature : ordered) {
-		feature->add_passes(p_scene.get_graph(), p_scene);
+		if (dump) {
+			graph.set_dump_feature(feature->get_name());
+		}
+		feature->add_passes(graph, p_scene);
+	}
+	if (dump) {
+		graph.set_dump_feature(StringName());
 	}
 }
 

@@ -87,6 +87,10 @@ public:
 	// The number of buffers a history of this name holds, and whether it exists.
 	uint32_t get_buffer_count(const String &p_name) const;
 	bool has(const String &p_name) const;
+	int get_slot(const String &p_name) const override {
+		const Entry *entry = entries.getptr(p_name);
+		return entry ? int(entry->ring.slot) : -1;
+	}
 
 	~HistoryResource() override;
 

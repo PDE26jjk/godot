@@ -185,6 +185,11 @@ ResourceHandle ShadingBindings::Frame::read_optional(FrameGraph::PassBuilder &p_
 		}
 	}
 	p_pass.read_optional(p_name, handle);
+	if (graph->should_dump()) {
+		const Binding *binding = bindings->entries.getptr(p_name);
+		graph->set_pass_detail(p_pass.get_handle(), "optional_" + String(p_name),
+				published.has(p_name) && binding ? String(binding->producer) : (handle.is_valid() ? String("default") : String("missing")));
+	}
 	return handle;
 }
 

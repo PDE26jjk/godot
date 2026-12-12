@@ -286,6 +286,7 @@ bool FrameGraph::execute(String &r_error) {
 	ERR_FAIL_NULL_V(rd, false);
 
 	statistics.executed_passes = 0;
+	const bool timing = should_dump();
 	// A host step that has to happen between two anchors runs from here. The anchor
 	// of the first pass is a boundary too, so the hook sees every anchor the schedule
 	// enters and nothing else.
@@ -328,6 +329,7 @@ bool FrameGraph::execute(String &r_error) {
 		context.anchor = pass.anchor;
 		context.frame = frame_size;
 
+		const uint64_t started = timing ? OS::get_singleton()->get_ticks_usec() : 0;
 		switch (pass.kind) {
 			case PASS_RASTER: {
 				context.draw_list = rd->draw_list_begin(target, flags, clears, pass.clear_depth, pass.clear_stencil);
@@ -369,6 +371,9 @@ bool FrameGraph::execute(String &r_error) {
 			} break;
 			default:
 				break;
+		}
+		if (timing) {
+			entry.record_usec = OS::get_singleton()->get_ticks_usec() - started;
 		}
 		if (!context.error.is_empty()) {
 			r_error = vformat("execute: %s: %s", pass.name, context.error);
@@ -451,6 +456,10 @@ void FrameGraph::reset() {
 	compiled = false;
 	snapshots_expanded = false;
 	declaration_error = String();
+	dump_feature = StringName();
+	if (!dump_inputs.is_empty()) {
+		dump_inputs.clear();
+	}
 	statistics = Statistics();
 }
 
@@ -463,6 +472,9 @@ FrameGraph::PassBuilder FrameGraph::add_pass(const StringName &p_name, PassKind 
 	passes.resize(index + 1);
 	PassRecord &record = passes[index];
 	record.name = p_name;
+	if (!dump_feature.is_empty()) {
+		record.feature = dump_feature;
+	}
 	record.kind = p_kind;
 	record.anchor = p_anchor;
 	record.insertion_index = index;
@@ -637,6 +649,10 @@ void FrameGraph::PassBuilder::indirect_draw(ResourceHandle p_list, ResourceHandl
 		PassAccess counter_access;
 		counter_access.resource = p_counter;
 		record->reads.push_back(counter_access);
+		if (graph->should_dump()) {
+			graph->set_pass_detail(get_handle(), "indirect_list", String(graph->get_resource(p_list)->name));
+			graph->set_pass_detail(get_handle(), "counter", String(graph->get_resource(p_counter)->name));
+		}
 	} else {
 		record->indirect_without_counter = true;
 	}
@@ -1070,8 +1086,13 @@ RID FrameGraph::get_history_rid(ResourceHandle p_handle, uint32_t p_frames_back)
 	// hands over the size it resolved for this call.
 	const uint32_t frames_back = MIN(p_frames_back, record->history_buffer_count - 1);
 	const Vector3i size = record->texture.resolve_size(frame_size);
-	return record->history_owner->get_buffer(record->name, record->texture, size,
+	const RID result = record->history_owner->get_buffer(record->name, record->texture, size,
 			record->history_buffer_count, frames_back);
+	if (should_dump()) {
+		record->history_slot = record->history_owner->get_slot(record->name);
+		set_dump_input(vformat("history_%s_back_%d", record->name, frames_back), vformat("%016x", result.get_id()));
+	}
+	return result;
 }
 
 Vector3i FrameGraph::get_texture_size(ResourceHandle p_handle) const {
@@ -1135,6 +1156,7 @@ void FrameGraph::export_resource(ResourceHandle p_handle) {
 void FrameGraph::skip_pass(const String &p_name, StageAnchor p_anchor, const String &p_reason) {
 	RemovedPass skipped;
 	skipped.skipped_name = p_name;
+	skipped.feature = dump_feature;
 	skipped.skipped_anchor = p_anchor;
 	skipped.reason = p_reason;
 	skipped_passes.push_back(skipped);

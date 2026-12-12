@@ -32,6 +32,7 @@
 #include "frame/scene_context.h"
 
 #include "frame/history_resource.h"
+#include "core/io/json.h"
 #include "gpu/clustered_deferred_contracts.h"
 
 #include "servers/rendering/renderer_rd/storage_rd/render_data_rd.h"
@@ -224,6 +225,16 @@ void SceneContext::apply_frame_wide_inputs() {
 	}
 	jittered_projection = apply_subpixel_jitter(camera_projection, inputs.jitter,
 			frame_size.internal_size, camera_orthogonal);
+	if (graph->should_dump()) {
+		graph->set_dump_input("target_format", int(target_format));
+		graph->set_dump_input("jitter_pixels", Array{ inputs.jitter.x, inputs.jitter.y });
+		graph->set_dump_input("exposure_normalization", inputs.exposure_normalization);
+		graph->set_dump_input("projection", String(jittered_projection));
+		graph->set_dump_input("unjittered_projection", String(camera_projection));
+		graph->set_dump_input("transform", String(camera_transform));
+		graph->set_dump_input("previous_valid", previous.valid);
+		graph->set_dump_input("previous_time", previous.time);
+	}
 }
 
 Vector<String> FrameConventions::describe_differences(const FrameConventions &p_other) const {
@@ -233,6 +244,9 @@ Vector<String> FrameConventions::describe_differences(const FrameConventions &p_
 	}
 	if (depth_clear != p_other.depth_clear) {
 		differences.push_back("depth clear");
+	}
+	if (luminance_unit != p_other.luminance_unit) {
+		differences.push_back("luminance unit");
 	}
 	if (exposure_min_ev != p_other.exposure_min_ev || exposure_max_ev != p_other.exposure_max_ev) {
 		differences.push_back("exposure range");
@@ -484,7 +498,7 @@ ResourceHandle SceneContext::render_sub_view(const SubViewDesc &p_desc,
 	owned->context->apply_frame_wide_inputs();
 	// The frame writes the dump of this call; a sub-view of it does not take the file
 	// name the frame would have got.
-	owned->context->get_graph().set_dump_suppressed(true);
+	owned->context->get_graph().set_nested_dump(true);
 
 	// The output enters the sub-view first, so the recorder declares a pass against a
 	// resource the sub-view already knows.
@@ -516,6 +530,10 @@ void SceneContext::_run_sub_view(FrameGraph::PassContext &p_pass_context, void *
 	ERR_FAIL_NULL(owned);
 	String error;
 	owned->executed = owned->context->get_graph().execute(error);
+	if (p_pass_context.graph->should_dump()) {
+		p_pass_context.graph->set_pass_detail(p_pass_context.pass, "sub_view",
+				JSON::parse_string(owned->graph->get_dump_json()));
+	}
 	if (!owned->executed) {
 		p_pass_context.error = vformat("Sub-view %s did not execute: %s", owned->name, error);
 	}

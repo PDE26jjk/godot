@@ -68,6 +68,7 @@ public:
 		uint32_t generation = 0;
 
 		// History only: how many frames it holds and who holds them.
+		int history_slot = -1;
 		uint32_t history_buffer_count = 0;
 		FrameGraphHistory *history_owner = nullptr;
 
@@ -179,6 +180,7 @@ public:
 		String reason;
 		Vector<String> side_effects;
 		Variant counters;
+		Variant diagnostics;
 		PassKind kind = PASS_RASTER;
 		StageAnchor anchor = ANCHOR_UPDATE;
 		uint32_t insertion_index = 0;
@@ -301,6 +303,10 @@ public:
 	// passes out of the dump files, because the call it belongs to writes the dump.
 	void set_dump_suppressed(bool p_suppressed) { dump_suppressed = p_suppressed; }
 	bool should_dump() const;
+	void set_dump_feature(const StringName &p_name) { dump_feature = p_name; }
+	void set_dump_input(const String &p_key, const Variant &p_value) { dump_inputs[p_key] = p_value; }
+	void set_pass_detail(PassHandle p_pass, const String &p_key, const Variant &p_value);
+	void set_nested_dump(bool p_nested) { nested_dump = p_nested; }
 	// The number this call is dumped under.
 	uint64_t get_frame_number() const { return frame_number != UINT64_MAX ? frame_number : stand_in_number; }
 	// Writes the dump and releases the transients of the call.
@@ -338,6 +344,7 @@ public:
 		PassHandle pass;
 		uint32_t order = 0;
 		bool executed = false;
+		uint64_t record_usec = 0;
 	};
 
 	// A pass that the compilation dropped because nothing reads what it writes.
@@ -345,6 +352,7 @@ public:
 		PassHandle pass;
 		String reason;
 		String skipped_name;
+		String feature;
 		StageAnchor skipped_anchor = ANCHOR_COUNT;
 	};
 
@@ -494,6 +502,10 @@ private:
 	uint64_t stand_in_number = 0;
 	uint64_t frame_number = UINT64_MAX;
 	bool dump_suppressed = false;
+	bool nested_dump = false;
+	StringName dump_feature;
+	Dictionary dump_inputs;
+	Dictionary _dump_conventions() const;
 
 	// Gives a resource the name a capture shows, so a dump and a RenderDoc capture
 	// of the same frame can be read side by side. Only when the dump is asked for.
