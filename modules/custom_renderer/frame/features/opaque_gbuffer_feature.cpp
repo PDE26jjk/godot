@@ -446,6 +446,7 @@ void OpaqueGBufferFeature::add_passes(FrameGraph &p_graph, SceneContext &p_scene
 	frame.depth = p_graph.external_texture(SNAME("Opaque Depth"), resources.deferred_depth_texture);
 	auto pass = p_graph.add_pass(SNAME("Record Opaque Surface Pass"), PASS_RASTER, ANCHOR_OPAQUE);
 	if (p_graph.should_dump()) {
+		p_graph.set_pass_detail(pass.get_handle(), "material_pages", resources.indexed_pages ? "nonuniform_table" : "fixed_bindings");
 		pass.describe(get_name(), vformat("%d deferred draw items, %d GPU scene instances",
 				frame.deferred_draws, resources.scene_store->registrations.scene_entries.size()));
 	}

@@ -452,6 +452,8 @@ struct ClusteredSurfaceResources : ClusteredDrawState, ClusteredLightingState {
 	void _free_resources();
 	void _on_cluster_statistics_readback(const PackedByteArray &p_data);
 	void _on_scene_counts_readback(const PackedByteArray &p_data);
+	bool indexed_pages = false;
+	void _append_material_pages(Vector<RD::Uniform> &r_uniforms) const;
 	RID _get_texture_uniform_set(
 			RID p_texture,
 			uint32_t p_frame_slot);

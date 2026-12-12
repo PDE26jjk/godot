@@ -2874,6 +2874,9 @@ String RenderingDeviceDriverMetal::get_pipeline_cache_uuid() const {
 const RDD::Capabilities &RenderingDeviceDriverMetal::get_capabilities() const {
 	static const bool installed = []() {
 		OptionalOperations &ops = backend_operations(DEVICE_METAL);
+		ops.sampled_image_indexing = [](const RenderingDeviceDriver *p_device) {
+			return static_cast<const RenderingDeviceDriverMetal *>(p_device)->get_device()->argumentBuffersSupport() == MTL::ArgumentBuffersTier2;
+		};
 		ops.place_storage = [](RenderingDeviceDriver *p_driver, BufferID p_owner, uint32_t p_size) {
 			return static_cast<RenderingDeviceDriverMetal *>(p_driver)->buffer_place_storage(p_owner, p_size);
 		};

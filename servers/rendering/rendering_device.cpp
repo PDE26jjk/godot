@@ -1566,6 +1566,11 @@ RID RenderingDevice::storage_buffer_create(uint32_t p_size_bytes, Span<uint8_t> 
 	return id;
 }
 
+bool RenderingDevice::supports_sampled_image_indexing() const {
+	const auto query = driver->optional_operations().sampled_image_indexing;
+	return query && query(driver);
+}
+
 RID RenderingDevice::storage_buffer_create_placed(RID p_owner, uint32_t p_size_bytes) {
 	ERR_RENDER_THREAD_GUARD_V(RID());
 	const RDD::OptionalOperations &ops = driver->optional_operations();

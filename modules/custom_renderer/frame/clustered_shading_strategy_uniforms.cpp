@@ -97,6 +97,28 @@ RID ClusteredSurfaceResources::_get_texture_uniform_set(
 	return uniform_set;
 }
 
+void ClusteredSurfaceResources::_append_material_pages(Vector<RD::Uniform> &r_uniforms) const {
+	static_assert(GPUBatching::Budgets::MAX_MATERIAL_PAGES == 16);
+	const uint32_t count = material_page_pool->get_page_count();
+	const RID fallback = material_page_pool->get_page_texture(material_page_pool->get_fallback().page);
+	RD::Uniform table;
+	table.uniform_type = RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE;
+	table.binding = 1;
+	for (uint32_t page = 0; page < GPUBatching::Budgets::MAX_MATERIAL_PAGES; ++page) {
+		const RID sampler = page < count ? samplers[material_page_pool->get_page_sampler_class(page)] : samplers[5];
+		const RID texture = page < count ? material_page_pool->get_page_texture(page) : fallback;
+		if (indexed_pages) {
+			table.append_id(sampler);
+			table.append_id(texture);
+		} else {
+			r_uniforms.push_back(RD::Uniform(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 1 + page, Vector<RID>{ sampler, texture }));
+		}
+	}
+	if (indexed_pages) {
+		r_uniforms.push_back(table);
+	}
+}
+
 RID ClusteredSurfaceResources::_get_deferred_page_uniform_set(uint32_t p_frame_slot) {
 	RenderingDevice *rd = RD::get_singleton();
 	ERR_FAIL_NULL_V(rd, RID());
@@ -120,21 +142,7 @@ RID ClusteredSurfaceResources::_get_deferred_page_uniform_set(uint32_t p_frame_s
 	camera_uniform.append_id(camera_uniform_buffer);
 	uniforms.push_back(camera_uniform);
 
-	const BatchingMaterialPagePool::Placement fallback = material_page_pool->get_fallback();
-	const RID fallback_texture = material_page_pool->get_page_texture(fallback.page);
-	for (uint32_t page = 0; page < GPUBatching::Budgets::MAX_MATERIAL_PAGES; page++) {
-		RD::Uniform page_uniform;
-		page_uniform.uniform_type = RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE;
-		page_uniform.binding = 1 + page;
-		if (page < page_count) {
-			page_uniform.append_id(samplers[material_page_pool->get_page_sampler_class(page)]);
-			page_uniform.append_id(material_page_pool->get_page_texture(page));
-		} else {
-			page_uniform.append_id(samplers[5]);
-			page_uniform.append_id(fallback_texture);
-		}
-		uniforms.push_back(page_uniform);
-	}
+	_append_material_pages(uniforms);
 
 	RD::Uniform instance_uniform;
 	instance_uniform.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
@@ -187,21 +195,7 @@ RID ClusteredSurfaceResources::_get_scene_uniform_set(uint32_t p_frame_slot) {
 	camera_uniform.append_id(camera_uniform_buffer);
 	uniforms.push_back(camera_uniform);
 
-	const BatchingMaterialPagePool::Placement fallback = material_page_pool->get_fallback();
-	const RID fallback_texture = material_page_pool->get_page_texture(fallback.page);
-	for (uint32_t page = 0; page < GPUBatching::Budgets::MAX_MATERIAL_PAGES; page++) {
-		RD::Uniform page_uniform;
-		page_uniform.uniform_type = RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE;
-		page_uniform.binding = 1 + page;
-		if (page < page_count) {
-			page_uniform.append_id(samplers[material_page_pool->get_page_sampler_class(page)]);
-			page_uniform.append_id(material_page_pool->get_page_texture(page));
-		} else {
-			page_uniform.append_id(samplers[5]);
-			page_uniform.append_id(fallback_texture);
-		}
-		uniforms.push_back(page_uniform);
-	}
+	_append_material_pages(uniforms);
 
 	RD::Uniform instance_uniform;
 	instance_uniform.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
@@ -298,21 +292,7 @@ RID ClusteredSurfaceResources::_get_page_uniform_set(uint32_t p_frame_slot) {
 	camera_uniform.append_id(camera_uniform_buffer);
 	uniforms.push_back(camera_uniform);
 
-	const BatchingMaterialPagePool::Placement fallback = material_page_pool->get_fallback();
-	const RID fallback_texture = material_page_pool->get_page_texture(fallback.page);
-	for (uint32_t page = 0; page < GPUBatching::Budgets::MAX_MATERIAL_PAGES; page++) {
-		RD::Uniform page_uniform;
-		page_uniform.uniform_type = RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE;
-		page_uniform.binding = 1 + page;
-		if (page < page_count) {
-			page_uniform.append_id(samplers[material_page_pool->get_page_sampler_class(page)]);
-			page_uniform.append_id(material_page_pool->get_page_texture(page));
-		} else {
-			page_uniform.append_id(samplers[5]);
-			page_uniform.append_id(fallback_texture);
-		}
-		uniforms.push_back(page_uniform);
-	}
+	_append_material_pages(uniforms);
 
 	RD::Uniform instance_uniform;
 	instance_uniform.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
@@ -374,25 +354,7 @@ RID ClusteredSurfaceResources::_get_forward_pbr_uniform_set(
 	camera_uniform.binding = 0;
 	camera_uniform.append_id(camera_uniform_buffer);
 	uniforms.push_back(camera_uniform);
-	const BatchingMaterialPagePool::Placement fallback =
-			material_page_pool->get_fallback();
-	const RID fallback_texture =
-			material_page_pool->get_page_texture(fallback.page);
-	for (uint32_t page = 0;
-			page < GPUBatching::Budgets::MAX_MATERIAL_PAGES; page++) {
-		RD::Uniform page_uniform;
-		page_uniform.uniform_type = RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE;
-		page_uniform.binding = 1 + page;
-		if (page < page_count) {
-			page_uniform.append_id(samplers[material_page_pool->get_page_sampler_class(page)]);
-			page_uniform.append_id(
-					material_page_pool->get_page_texture(page));
-		} else {
-			page_uniform.append_id(samplers[5]);
-			page_uniform.append_id(fallback_texture);
-		}
-		uniforms.push_back(page_uniform);
-	}
+	_append_material_pages(uniforms);
 	RD::Uniform instance_uniform;
 	instance_uniform.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
 	instance_uniform.binding = 17;
@@ -501,21 +463,7 @@ RID ClusteredSurfaceResources::_get_batch_uniform_set(uint32_t p_frame_slot) {
 	camera_uniform.append_id(camera_uniform_buffer);
 	uniforms.push_back(camera_uniform);
 
-	const BatchingMaterialPagePool::Placement fallback = material_page_pool->get_fallback();
-	const RID fallback_texture = material_page_pool->get_page_texture(fallback.page);
-	for (uint32_t page = 0; page < GPUBatching::Budgets::MAX_MATERIAL_PAGES; page++) {
-		RD::Uniform page_uniform;
-		page_uniform.uniform_type = RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE;
-		page_uniform.binding = 1 + page;
-		if (page < page_count) {
-			page_uniform.append_id(samplers[material_page_pool->get_page_sampler_class(page)]);
-			page_uniform.append_id(material_page_pool->get_page_texture(page));
-		} else {
-			page_uniform.append_id(samplers[5]);
-			page_uniform.append_id(fallback_texture);
-		}
-		uniforms.push_back(page_uniform);
-	}
+	_append_material_pages(uniforms);
 
 	RD::Uniform instance_uniform;
 	instance_uniform.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;

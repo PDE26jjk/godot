@@ -139,23 +139,36 @@ void ClusteredSurfaceResources::_initialize() {
 	ERR_FAIL_COND(shader.is_null());
 	shader_semantic_hash = material_shader_semantic_hash(surface_fallback_shader_glsl);
 
+	const bool request_indexed = OS::get_singleton()->get_environment("CUSTOM_RENDERER_INDEXED_MATERIALS") == "1";
+	indexed_pages = request_indexed && rd->supports_sampled_image_indexing();
+	if (request_indexed) {
+		print_line(indexed_pages ? "[CustomRenderer] non-uniform material descriptors enabled" :
+								   "[CustomRenderer] descriptor indexing unavailable, using fixed bindings");
+	}
+	auto material_source = [&](const char *p_source) {
+		const String source(p_source);
+		return indexed_pages ? source.replace("#VERSION_DEFINES", "#VERSION_DEFINES\n#define CR_INDEXED_PAGES 1") : source;
+	};
+	const String page_source = material_source(surface_material_page_shader_glsl);
+	const String batch_source = material_source(surface_batched_shader_glsl);
+	const String surface_source = material_source(clustered_deferred_surface_shader_glsl);
 	Ref<RDShaderFile> page_shader_file;
 	page_shader_file.instantiate();
-	err = page_shader_file->parse_versions_from_text(surface_material_page_shader_glsl);
+	err = page_shader_file->parse_versions_from_text(page_source);
 	ERR_FAIL_COND_MSG(err != OK, "Unable to parse the clustered material-page shader.");
 	page_shader = rd->shader_create_from_spirv(page_shader_file->get_spirv_stages(), "ClusteredSurfaceMaterialPage");
 	ERR_FAIL_COND(page_shader.is_null());
-	page_shader_semantic_hash = material_shader_semantic_hash(surface_material_page_shader_glsl);
+	page_shader_semantic_hash = material_shader_semantic_hash(page_source.utf8().get_data());
 
 	Ref<RDShaderFile> batch_shader_file;
 	batch_shader_file.instantiate();
-	err = batch_shader_file->parse_versions_from_text(surface_batched_shader_glsl);
+	err = batch_shader_file->parse_versions_from_text(batch_source);
 	ERR_FAIL_COND_MSG(err != OK, "Unable to parse the clustered batched surface shader.");
 	batch_shader = rd->shader_create_from_spirv(batch_shader_file->get_spirv_stages(), "ClusteredSurfaceBatched");
 	ERR_FAIL_COND(batch_shader.is_null());
-	batch_shader_semantic_hash = material_shader_semantic_hash(surface_batched_shader_glsl);
+	batch_shader_semantic_hash = material_shader_semantic_hash(batch_source.utf8().get_data());
 
-	const String forward_source = String(clustered_forward_pbr_shader_glsl).replace(
+	const String forward_source = material_source(clustered_forward_pbr_shader_glsl).replace(
 			"CR_INDIRECT_SET", itos(registry.get_set_index("forward_surface")));
 	Ref<RDShaderFile> forward_pbr_shader_file;
 	forward_pbr_shader_file.instantiate();
@@ -206,10 +219,10 @@ void ClusteredSurfaceResources::_initialize() {
 
 	bool deferred_shaders_valid = true;
 	String surface_error;
-	const String scene_source = String(clustered_deferred_surface_shader_glsl).replace(
+	const String scene_source = surface_source.replace(
 			"#VERSION_DEFINES", "#define GPU_SCENE_RECORDS");
 	ERR_FAIL_COND_MSG(!OpaqueGBufferFeature::build_variant(registry.get_surface_outputs(), registry.get_active_features(),
-							  clustered_deferred_surface_shader_glsl, 5, registry.get_shading_mask(), surface_variant, surface_error) ||
+							  surface_source, 5, registry.get_shading_mask(), surface_variant, surface_error) ||
 					!OpaqueGBufferFeature::build_variant(registry.get_surface_outputs(), registry.get_active_features(),
 							scene_source, 5, registry.get_shading_mask(), records_variant, surface_error), surface_error);
 	// Both set-zero layouts are needed before material and scene registration.

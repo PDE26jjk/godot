@@ -147,6 +147,9 @@ void main() {
 #[fragment]
 #version 450
 #VERSION_DEFINES
+#ifdef CR_INDEXED_PAGES
+#extension GL_EXT_nonuniform_qualifier : require
+#endif
 
 layout(location = 0) in vec3 world_position_interp;
 layout(location = 1) in vec3 normal_interp;
@@ -173,6 +176,9 @@ layout(set = 0, binding = 0) uniform CameraData {
 	vec4 cluster_depth;
 } camera_data;
 
+#ifdef CR_INDEXED_PAGES
+layout(set = 0, binding = 1) uniform sampler2DArray material_pages[16];
+#else
 layout(set = 0, binding = 1) uniform sampler2DArray material_page_0;
 layout(set = 0, binding = 2) uniform sampler2DArray material_page_1;
 layout(set = 0, binding = 3) uniform sampler2DArray material_page_2;
@@ -189,6 +195,7 @@ layout(set = 0, binding = 13) uniform sampler2DArray material_page_12;
 layout(set = 0, binding = 14) uniform sampler2DArray material_page_13;
 layout(set = 0, binding = 15) uniform sampler2DArray material_page_14;
 layout(set = 0, binding = 16) uniform sampler2DArray material_page_15;
+#endif
 
 struct MaterialData {
 	vec4 albedo;
@@ -315,6 +322,9 @@ vec4 sample_material_page(MaterialData p_material, uint p_channel, vec2 p_uv) {
 	const uint page = placement & PAGE_MASK;
 	const uint layer = placement >> LAYER_SHIFT;
 	const vec3 uv_layer = vec3(p_uv, float(layer));
+#ifdef CR_INDEXED_PAGES
+	return texture(material_pages[nonuniformEXT(page)], uv_layer);
+#else
 	switch (page) {
 		case 0: return texture(material_page_0, uv_layer);
 		case 1: return texture(material_page_1, uv_layer);
@@ -333,6 +343,7 @@ vec4 sample_material_page(MaterialData p_material, uint p_channel, vec2 p_uv) {
 		case 14: return texture(material_page_14, uv_layer);
 		default: return texture(material_page_15, uv_layer);
 	}
+#endif
 }
 
 float texture_channel(vec4 p_value, uint p_channel) {

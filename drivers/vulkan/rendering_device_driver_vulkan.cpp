@@ -1500,6 +1500,7 @@ Error RenderingDeviceDriverVulkan::_initialize_device(const LocalVector<VkDevice
 		vulkan_1_2_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
 		vulkan_1_2_features.pNext = create_info_next;
 		vulkan_1_2_features.drawIndirectCount = draw_indirect_count_support;
+		vulkan_1_2_features.shaderSampledImageArrayNonUniformIndexing = _supports_sampled_image_indexing();
 		create_info_next = &vulkan_1_2_features;
 
 		// In Vulkan 1.2 and newer we use a newer struct to enable various features.
@@ -7635,9 +7636,26 @@ String RenderingDeviceDriverVulkan::get_pipeline_cache_uuid() const {
 	return pipeline_cache_id;
 }
 
+bool RenderingDeviceDriverVulkan::_supports_sampled_image_indexing() const {
+	const auto query = context_driver->functions_get().GetPhysicalDeviceFeatures2;
+	if (!query || physical_device_properties.apiVersion < VK_API_VERSION_1_2) {
+		return false;
+	}
+	VkPhysicalDeviceVulkan12Features features = {};
+	features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+	VkPhysicalDeviceFeatures2 supported = {};
+	supported.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+	supported.pNext = &features;
+	query(physical_device, &supported);
+	return features.shaderSampledImageArrayNonUniformIndexing;
+}
+
 const RDD::Capabilities &RenderingDeviceDriverVulkan::get_capabilities() const {
 	static const bool installed = []() {
 		OptionalOperations &ops = backend_operations(DEVICE_VULKAN);
+		ops.sampled_image_indexing = [](const RenderingDeviceDriver *p_device) {
+			return static_cast<const RenderingDeviceDriverVulkan *>(p_device)->_supports_sampled_image_indexing();
+		};
 		ops.place_storage = [](RenderingDeviceDriver *p_driver, BufferID p_owner, uint32_t p_size) {
 			return static_cast<RenderingDeviceDriverVulkan *>(p_driver)->buffer_place_storage(p_owner, p_size);
 		};

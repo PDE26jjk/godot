@@ -1065,6 +1065,7 @@ public:
 
 	// A placed buffer borrows an existing allocation. Keep the owner alive
 	// and explicitly order handovers between disjoint lifetimes.
+	bool supports_sampled_image_indexing() const;
 	RID storage_buffer_create_placed(RID p_owner, uint32_t p_size_bytes);
 	void storage_alias_barrier();
 	RID storage_buffer_create(uint32_t p_size_bytes, Span<uint8_t> p_data = {}, BitField<StorageBufferUsage> p_usage = 0, BitField<BufferCreationBits> p_creation_bits = 0);
