@@ -152,7 +152,7 @@ static RD::HitShaderBindingTableRange _encode_hit_sbt_range(uint32_t p_offset, u
 // size threshold. This can be very beneficial towards reducing the time the main thread takes to record all the rendering commands. However,
 // this setting is not enabled by default as it's been shown to cause some strange issues with certain IHVs that have yet to be understood.
 
-#define SECONDARY_COMMAND_BUFFERS_PER_FRAME 0
+#define SECONDARY_COMMAND_BUFFERS_PER_FRAME 8
 
 #ifdef DEBUG_ENABLED
 
@@ -6661,6 +6661,34 @@ void RenderingDevice::_draw_list_end(Rect2i *r_last_viewport) {
 	draw_list = DrawList();
 }
 
+bool RenderingDevice::draw_list_end_parallel() {
+	ERR_RENDER_THREAD_GUARD_V(false);
+	ERR_FAIL_COND_V(!draw_list.active, false);
+	const bool eligible = draw_list_subpass_count == 1 && draw_list.state.draw_count > 0;
+	draw_list_end();
+	return eligible && draw_graph.request_secondary();
+}
+
+bool RenderingDevice::begin_compute_overlap() {
+	ERR_RENDER_THREAD_GUARD_V(false);
+#ifdef DEBUG_ENABLED
+	if (!draw_graph_reorder_commands || draw_graph_full_barriers) {
+		return false;
+	}
+#endif
+	return draw_graph.begin_compute_overlap();
+}
+
+bool RenderingDevice::end_compute_overlap() {
+	ERR_RENDER_THREAD_GUARD_V(false);
+	return draw_graph.end_compute_overlap();
+}
+
+RenderingDeviceGraph::SchedulingStats RenderingDevice::get_previous_scheduling_stats() const {
+	ERR_RENDER_THREAD_GUARD_V(RDG::SchedulingStats());
+	return draw_graph.get_previous_scheduling_stats();
+}
+
 void RenderingDevice::draw_list_end() {
 	ERR_RENDER_THREAD_GUARD();
 
@@ -7078,6 +7106,16 @@ void RenderingDevice::compute_list_bind_uniform_set(ComputeListID p_list, RID p_
 
 	UniformSet *uniform_set = uniform_set_owner.get_or_null(p_uniform_set);
 	ERR_FAIL_NULL(uniform_set);
+
+	auto &fork = draw_graph.get_compute_fork(frame);
+	if (fork.pending && fork.buffers_only) {
+		for (const Uniform &binding : uniform_set->bound_uniforms) {
+			if (binding.uniform_type != UNIFORM_TYPE_UNIFORM_BUFFER && binding.uniform_type != UNIFORM_TYPE_STORAGE_BUFFER) {
+				fork.buffers_only = false;
+				break;
+			}
+		}
+	}
 
 	if (p_index > compute_list.state.set_count) {
 		compute_list.state.set_count = p_index;
@@ -8510,7 +8548,7 @@ void RenderingDevice::_begin_frame(bool p_presented) {
 
 	// Reset the graph.
 	GodotProfileZoneGrouped(_profile_zone, "draw_graph.begin");
-	draw_graph.begin();
+	draw_graph.begin(frame);
 
 	// Erase pending resources.
 	GodotProfileZoneGrouped(_profile_zone, "_free_pending_resources");
@@ -8620,9 +8658,24 @@ void RenderingDevice::execute_chained_cmds(bool p_present_swap_chain, RenderingD
 			// Semaphores always need to be signaled if it's not the last command buffer.
 		}
 
-		driver->command_queue_execute_and_present(main_queue, wait_semaphores, command_buffer,
-				signal_semaphore ? signal_semaphore : VectorView<RDD::SemaphoreID>(), signal_fence,
-				swap_chains);
+		RDG::ComputeFork &fork = draw_graph.get_compute_fork(frame);
+		const bool split = fork.prefix != UINT32_MAX;
+		if (split && i == fork.prefix + 2) {
+			wait_semaphores.push_back(fork.done);
+		}
+		if (split && i == fork.prefix) {
+			// Binary semaphores have one consumer each. Release graphics and
+			// compute independently after the producer and its transitions.
+			const RDD::SemaphoreID signals[] = { signal_semaphore, fork.ready };
+			driver->command_queue_execute_and_present(main_queue, wait_semaphores, command_buffer,
+					VectorView<RDD::SemaphoreID>(signals, 2), {}, {});
+			driver->command_queue_execute_and_present(fork.queue, fork.ready, fork.buffer, fork.done, {}, {});
+			fork.submitted = true;
+		} else {
+			driver->command_queue_execute_and_present(main_queue, wait_semaphores, command_buffer,
+					signal_semaphore ? signal_semaphore : VectorView<RDD::SemaphoreID>(), signal_fence,
+					swap_chains);
+		}
 
 		// Make the next command buffer wait on the semaphore signaled by this one.
 		wait_semaphores.resize(1);
@@ -8979,8 +9032,19 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 	_configure_draw_graph_flags();
 #endif
 
-	draw_graph.initialize(driver, &_render_pass_create_from_graph, frames.size(), main_queue_family, SECONDARY_COMMAND_BUFFERS_PER_FRAME);
-	draw_graph.begin();
+	const bool scheduling = is_main_instance && driver->get_api_name() == "Vulkan";
+	const bool workers = scheduling && OS::get_singleton()->get_environment("GODOT_RD_PARALLEL_RECORDING") == "1";
+	draw_graph.initialize(driver, &_render_pass_create_from_graph, frames.size(), main_queue_family, workers ? SECONDARY_COMMAND_BUFFERS_PER_FRAME : 0);
+	if (scheduling && OS::get_singleton()->get_environment("GODOT_RD_ASYNC_COMPUTE") == "1") {
+		const auto family = driver->command_queue_family_get(RDD::COMMAND_QUEUE_FAMILY_COMPUTE_BIT);
+		if (family && family != main_queue_family && family != transfer_queue_family && family != present_queue_family) {
+			const auto queue = driver->command_queue_create(family);
+			if (queue) {
+				draw_graph.configure_compute_queue(queue, family);
+			}
+		}
+	}
+	draw_graph.begin(frame);
 
 	for (uint32_t i = 0; i < frames.size(); i++) {
 		// Reset all queries in a query pool before doing any operations with them..

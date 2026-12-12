@@ -41,6 +41,8 @@ const char *get_pass_kind_name(PassKind p_kind) {
 			return "raster";
 		case PASS_COMPUTE:
 			return "compute";
+		case PASS_ASYNC_COMPUTE:
+			return "async_compute";
 		case PASS_COPY:
 			return "copy";
 		case PASS_RAYTRACE:
@@ -310,6 +312,27 @@ bool FrameGraph::execute(String &r_error) {
 
 	statistics.executed_passes = 0;
 	const bool timing = should_dump();
+	static const bool parallel = OS::get_singleton()->get_environment("GODOT_RD_PARALLEL_RECORDING") == "1";
+	if (timing) {
+		const auto stats = rd->get_previous_scheduling_stats();
+		Dictionary previous;
+		previous["worker_lists"] = stats.worker_lists;
+		previous["worker_threads"] = stats.worker_threads;
+		previous["async_submitted"] = stats.async_submitted;
+		previous["compute_ns"] = stats.compute_ns;
+		previous["graphics_ns"] = stats.graphics_ns;
+		previous["overlap_ns"] = stats.overlap_ns;
+		set_dump_input("previous_device_slot", previous);
+	}
+	struct OverlapScope {
+		RenderingDevice *device;
+		bool open = false;
+		~OverlapScope() {
+			if (open) {
+				device->end_compute_overlap();
+			}
+		}
+	} overlap{ rd };
 	// A host step that has to happen between two anchors runs from here. The anchor
 	// of the first pass is a boundary too, so the hook sees every anchor the schedule
 	// enters and nothing else.
@@ -342,8 +365,21 @@ bool FrameGraph::execute(String &r_error) {
 		}
 
 		// RenderingDevice cannot emit timestamps inside an active draw list.
-		if (!pass.subpass) {
+		if (!pass.subpass && !overlap.open) {
 			RENDER_TIMESTAMP("CR: " + pass.name);
+		}
+		if (pass.kind == PASS_ASYNC_COMPUTE) {
+			if (entry.overlap_next) {
+				// Timestamp commands impose global edges. Put both logical
+				// markers before the fork and time the queues independently.
+				RENDER_TIMESTAMP("CR: " + passes[schedule[entry.order + 1].pass.index].name);
+				overlap.open = rd->begin_compute_overlap();
+			}
+			if (timing) {
+				set_pass_detail(entry.pass, "queue", "graphics_fallback");
+				set_pass_detail(entry.pass, "candidate", entry.overlap_next);
+				set_pass_detail(entry.pass, "queue_available", overlap.open);
+			}
 		}
 
 		PassContext context;
@@ -369,9 +405,28 @@ bool FrameGraph::execute(String &r_error) {
 				}
 				pass.record(context, pass.record_userdata);
 				if (pass.subpass + 1 == pass.subpass_count || !context.error.is_empty()) {
-					rd->draw_list_end();
+					if (parallel && pass.subpass_count == 1) {
+						const bool requested = rd->draw_list_end_parallel();
+						if (timing) {
+							set_pass_detail(entry.pass, "secondary_requested", requested);
+						}
+					} else {
+						rd->draw_list_end();
+					}
+				}
+				if (overlap.open) {
+					overlap.open = false;
+					const bool paired = rd->end_compute_overlap();
+					if (timing && paired) {
+						const PassHandle producer = schedule[entry.order - 1].pass;
+						set_pass_detail(producer, "queue", "async_compute");
+						set_pass_detail(producer, "wait", "graphics_prefix");
+						set_pass_detail(producer, "overlap_with", String(pass.name));
+						set_pass_detail(entry.pass, "join", "graphics_and_compute_done");
+					}
 				}
 			} break;
+			case PASS_ASYNC_COMPUTE:
 			case PASS_COMPUTE: {
 				context.compute_list = rd->compute_list_begin();
 				if (context.compute_list == RD::INVALID_ID) {

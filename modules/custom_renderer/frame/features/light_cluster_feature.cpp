@@ -32,6 +32,7 @@
 #include "frame/features/light_cluster_feature.h"
 
 #include "frame/clustered_shading_strategy.h"
+#include "core/os/os.h"
 
 void LightClusterFeature::add_passes(FrameGraph &p_graph, SceneContext &p_scene) {
 	if (!deferred_active) {
@@ -53,7 +54,11 @@ void LightClusterFeature::add_passes(FrameGraph &p_graph, SceneContext &p_scene)
 		self.resources.clustered_light_builder->clear(self.resources.deferred_light_count);
 	}, this);
 
-	auto pass = p_graph.add_pass(SNAME("Build Light Clusters"), PASS_COMPUTE, ANCHOR_PRE_OPAQUE);
+	static const bool async = OS::get_singleton()->get_environment("CUSTOM_RENDERER_ASYNC_CLUSTERS") == "1";
+	auto pass = p_graph.add_pass(SNAME("Build Light Clusters"), async ? PASS_ASYNC_COMPUTE : PASS_COMPUTE, ANCHOR_PRE_OPAQUE);
+	if (async) {
+		passes.async_clusters = pass;
+	}
 	if (p_graph.should_dump()) {
 		pass.describe(get_name(), "Deferred shading and forward lighting use clustered lights");
 	}

@@ -30,6 +30,8 @@
 
 #include "rendering_device_graph.h"
 
+#include "core/os/thread.h"
+
 #define PRINT_RENDER_GRAPH 0
 #define FORCE_FULL_ACCESS_BITS 0
 #define PRINT_RESOURCE_TRACKER_TOTAL 0
@@ -1105,10 +1107,54 @@ void RenderingDeviceGraph::_add_draw_list_begin(FramebufferCache *p_framebuffer_
 	workarounds_state.bound_any_draw_list_pipeline = false;
 }
 
-void RenderingDeviceGraph::_run_secondary_command_buffer_task(const SecondaryCommandBuffer *p_secondary) {
-	driver->command_buffer_begin_secondary(p_secondary->command_buffer, p_secondary->render_pass, 0, p_secondary->framebuffer);
+bool RenderingDeviceGraph::request_secondary() {
+	Frame &current = frames[frame];
+	if (current.secondary_command_buffers_used >= current.secondary_command_buffers.size() || !command_count) {
+		return false;
+	}
+	const auto *command = reinterpret_cast<const RecordedCommand *>(&command_data[command_data_offsets[command_count - 1]]);
+	if (command->type != RecordedCommand::TYPE_DRAW_LIST) {
+		return false;
+	}
+	const auto *draw = static_cast<const RecordedDrawListCommand *>(command);
+	if (!draw->framebuffer_cache || draw->split_cmd_buffer || WorkerThreadPool::get_singleton()->get_thread_count() < 2) {
+		return false;
+	}
+	SecondaryCommandBuffer &secondary = current.secondary_command_buffers[current.secondary_command_buffers_used++];
+	secondary.command_index = command_count - 1;
+	secondary.recorded = false;
+	secondary.worker_thread = 0;
+	return true;
+}
+
+void RenderingDeviceGraph::_prepare_secondary_commands() {
+	Frame &current = frames[frame];
+	for (uint32_t i = 0; i < current.secondary_command_buffers_used; ++i) {
+		SecondaryCommandBuffer &secondary = current.secondary_command_buffers[i];
+		const auto *draw = reinterpret_cast<const RecordedDrawListCommand *>(&command_data[command_data_offsets[secondary.command_index]]);
+		// Resolve final load/store actions after all consumers have been seen.
+		// Workers never touch the framebuffer cache or mutate graph storage.
+		secondary.render_pass = {};
+		secondary.framebuffer = {};
+		_get_draw_list_render_pass_and_framebuffer(draw, secondary.render_pass, secondary.framebuffer);
+		if (!secondary.command_buffer || !secondary.framebuffer || !secondary.render_pass || !driver->command_pool_reset(secondary.command_pool)) {
+			continue;
+		}
+		secondary.instruction_data.resize(draw->instruction_data_size);
+		memcpy(secondary.instruction_data.ptr(), draw->instruction_data(), draw->instruction_data_size);
+		secondary.task = WorkerThreadPool::get_singleton()->add_template_task(this,
+				&RenderingDeviceGraph::_run_secondary_command_buffer_task, &secondary, true, "Record secondary draw list");
+	}
+}
+
+void RenderingDeviceGraph::_run_secondary_command_buffer_task(SecondaryCommandBuffer *p_secondary) {
+	if (!driver->command_buffer_begin_secondary(p_secondary->command_buffer, p_secondary->render_pass, 0, p_secondary->framebuffer)) {
+		return;
+	}
+	p_secondary->worker_thread = Thread::get_caller_id();
 	_run_draw_list_command(p_secondary->command_buffer, p_secondary->instruction_data.ptr(), p_secondary->instruction_data.size());
 	driver->command_buffer_end(p_secondary->command_buffer);
+	p_secondary->recorded = true;
 }
 
 void RenderingDeviceGraph::_wait_for_secondary_command_buffer_tasks() {
@@ -1119,6 +1165,168 @@ void RenderingDeviceGraph::_wait_for_secondary_command_buffer_tasks() {
 			task = WorkerThreadPool::INVALID_TASK_ID;
 		}
 	}
+}
+
+void RenderingDeviceGraph::configure_compute_queue(RDD::CommandQueueID p_queue, RDD::CommandQueueFamilyID p_family) {
+	for (Frame &slot : frames) {
+		slot.fork.queue = p_queue;
+		slot.fork.pool = driver->command_pool_create(p_family, RDD::COMMAND_BUFFER_TYPE_PRIMARY);
+		if (slot.fork.pool) {
+			slot.fork.buffer = driver->command_buffer_create(slot.fork.pool);
+		}
+		slot.fork.ready = driver->semaphore_create();
+		slot.fork.done = driver->semaphore_create();
+		slot.fork.timestamps = driver->timestamp_query_pool_create(4);
+	}
+}
+
+static void schedule_boundary(RenderingDeviceDriver *, RenderingDeviceDriver::CommandBufferID, void *) {
+	// The dependency node only constrains scheduling. It records no GPU work.
+}
+
+bool RenderingDeviceGraph::begin_compute_overlap() {
+	ComputeFork &fork = frames[frame].fork;
+	if (!fork.buffer || !fork.queue || !fork.ready || !fork.done || fork.pending || fork.ready_to_record || driver_workarounds.avoid_compute_after_draw) {
+		return false;
+	}
+	add_synchronization();
+	add_driver_callback(schedule_boundary, nullptr, {}, {});
+	fork.compute_index = command_count;
+	fork.buffers_only = true;
+	fork.pending = true;
+	return true;
+}
+
+bool RenderingDeviceGraph::end_compute_overlap() {
+	ComputeFork &fork = frames[frame].fork;
+	if (!fork.pending) {
+		return false;
+	}
+	fork.pending = false;
+	fork.draw_index = command_count - 1;
+	const bool isolated = command_synchronization_index == int32_t(fork.compute_index) - 1;
+	add_synchronization();
+	add_driver_callback(schedule_boundary, nullptr, {}, {});
+	if (!isolated || !fork.buffers_only || fork.draw_index <= fork.compute_index) {
+		return false;
+	}
+	const auto *draw = reinterpret_cast<const RecordedCommand *>(&command_data[command_data_offsets[fork.draw_index]]);
+	if (draw->type != RecordedCommand::TYPE_DRAW_LIST || static_cast<const RecordedDrawListCommand *>(draw)->split_cmd_buffer) {
+		return false;
+	}
+	// RD splits a compute list at every internal barrier. Preserve all of
+	// those lists and their timestamp writes in their original order.
+	bool has_compute = false;
+	for (uint32_t j = fork.compute_index; j < fork.draw_index; ++j) {
+		const auto *command = reinterpret_cast<const RecordedCommand *>(&command_data[command_data_offsets[j]]);
+		if (command->type == RecordedCommand::TYPE_CAPTURE_TIMESTAMP) {
+			continue;
+		}
+		if (command->type != RecordedCommand::TYPE_COMPUTE_LIST || command->transition_barrier_count || command->normalization_barrier_count || command->acceleration_structure_barrier_count) {
+			return false;
+		}
+		has_compute = true;
+		for (int32_t i = command->adjacent_command_list_index; i >= 0; i = command_list_nodes[i].next_list_index) {
+			if (command_list_nodes[i].command_index == int32_t(fork.draw_index)) {
+				return false;
+			}
+		}
+	}
+	if (!has_compute) {
+		return false;
+	}
+	fork.ready_to_record = true;
+	return true;
+}
+
+void RenderingDeviceGraph::_run_level(bool p_full_barriers, int32_t p_level, const RecordedCommandSort *p_commands, uint32_t p_count,
+		RDD::CommandBufferID &r_buffer, CommandBufferPool &r_pool, int32_t &r_label, int32_t &r_label_level) {
+	ComputeFork &fork = frames[frame].fork;
+	// Synchronization nodes on both sides isolate this range from all
+	// unrelated levels. Issue the range once, retaining each internal barrier.
+	const uint32_t index = p_commands[0].index;
+	if (!fork.ready_to_record || index < fork.compute_index || index > fork.draw_index) {
+		_group_barriers_for_render_commands(r_buffer, p_commands, p_count, p_full_barriers);
+		_run_render_commands(p_level, p_commands, p_count, r_buffer, r_pool, r_label, r_label_level);
+		return;
+	}
+	if (fork.prefix != UINT32_MAX) {
+		return;
+	}
+	// Both queues wait on the prefix. The compute queue sees only buffers
+	// created for concurrent access by graphics, compute and transfer.
+	while (fork.buffer && r_pool.buffers.size() < r_pool.buffers_used + 2) {
+		RDD::CommandBufferID buffer = driver->command_buffer_create(r_pool.pool);
+		RDD::SemaphoreID semaphore = driver->semaphore_create();
+		if (!buffer || !semaphore) {
+			if (semaphore) {
+				driver->semaphore_free(semaphore);
+			}
+			break;
+		}
+		r_pool.buffers.push_back(buffer);
+		r_pool.semaphores.push_back(semaphore);
+	}
+	if (!fork.buffer || r_pool.buffers.size() < r_pool.buffers_used + 2 || !driver->command_pool_reset(fork.pool) || !driver->command_buffer_begin(fork.buffer)) {
+		fork.ready_to_record = false;
+		_group_barriers_for_render_commands(r_buffer, p_commands, p_count, p_full_barriers);
+		_run_render_commands(p_level, p_commands, p_count, r_buffer, r_pool, r_label, r_label_level);
+		return;
+	}
+	fork.prefix = r_pool.buffers_used;
+	_run_label_command_change(r_buffer, -1, -1, false, false, nullptr, 0, r_label, r_label_level);
+	if (fork.timestamps) {
+		driver->command_timestamp_query_pool_reset(r_buffer, fork.timestamps, 4);
+	}
+	driver->command_buffer_end(r_buffer);
+	if (fork.timestamps) {
+		driver->command_timestamp_write(fork.buffer, fork.timestamps, 0);
+	}
+	RecordedCommandSort step;
+	for (uint32_t i = fork.compute_index; i < fork.draw_index; ++i) {
+		step.index = i;
+		// The semaphore wait makes all incoming writes visible. Internal
+		// barriers must not reference stages unsupported by compute queues.
+		if (i != fork.compute_index) {
+			RDD::MemoryAccessBarrier barrier;
+			barrier.src_access = RDD::BARRIER_ACCESS_MEMORY_WRITE_BIT;
+			barrier.dst_access = RDD::BARRIER_ACCESS_MEMORY_READ_BIT | RDD::BARRIER_ACCESS_MEMORY_WRITE_BIT;
+			driver->command_pipeline_barrier(fork.buffer, RDD::PIPELINE_STAGE_ALL_COMMANDS_BIT, RDD::PIPELINE_STAGE_ALL_COMMANDS_BIT,
+					barrier, {}, {}, {});
+		}
+		const auto *cmd = reinterpret_cast<const RecordedCommand *>(&command_data[command_data_offsets[i]]);
+		if (cmd->type == RecordedCommand::TYPE_CAPTURE_TIMESTAMP) {
+			const auto *stamp = static_cast<const RecordedCaptureTimestampCommand *>(cmd);
+			driver->command_timestamp_write(fork.buffer, stamp->pool, stamp->index);
+		} else {
+			const auto *list = static_cast<const RecordedComputeListCommand *>(cmd);
+			driver->command_begin_compute_pass(fork.buffer);
+			_run_compute_list_command(fork.buffer, list->instruction_data(), list->instruction_data_size);
+			driver->command_end_compute_pass(fork.buffer);
+		}
+	}
+	if (fork.timestamps) {
+		driver->command_timestamp_write(fork.buffer, fork.timestamps, 1);
+	}
+	driver->command_buffer_end(fork.buffer);
+
+	r_buffer = r_pool.buffers[r_pool.buffers_used++];
+	driver->command_buffer_begin(r_buffer);
+	if (fork.timestamps) {
+		driver->command_timestamp_write(r_buffer, fork.timestamps, 2);
+	}
+	_run_label_command_change(r_buffer, -1, -1, true, true, nullptr, 0, r_label, r_label_level);
+	step.index = fork.draw_index;
+	_group_barriers_for_render_commands(r_buffer, &step, 1, p_full_barriers);
+	_run_render_commands(p_level, &step, 1, r_buffer, r_pool, r_label, r_label_level);
+	_run_label_command_change(r_buffer, -1, -1, false, false, nullptr, 0, r_label, r_label_level);
+	if (fork.timestamps) {
+		driver->command_timestamp_write(r_buffer, fork.timestamps, 3);
+	}
+	driver->command_buffer_end(r_buffer);
+	r_buffer = r_pool.buffers[r_pool.buffers_used++];
+	driver->command_buffer_begin(r_buffer);
+	_run_label_command_change(r_buffer, -1, -1, true, true, nullptr, 0, r_label, r_label_level);
 }
 
 void RenderingDeviceGraph::_run_render_commands(int32_t p_level, const RecordedCommandSort *p_sorted_commands, uint32_t p_sorted_commands_count, RDD::CommandBufferID &r_command_buffer, CommandBufferPool &r_command_buffer_pool, int32_t &r_current_label_index, int32_t &r_current_label_level) {
@@ -1230,8 +1438,29 @@ void RenderingDeviceGraph::_run_render_commands(int32_t p_level, const RecordedC
 				}
 
 				if (framebuffer && render_pass) {
-					driver->command_begin_render_pass(r_command_buffer, render_pass, framebuffer, draw_list_command->command_buffer_type, draw_list_command->region, clear_values);
-					_run_draw_list_command(r_command_buffer, draw_list_command->instruction_data(), draw_list_command->instruction_data_size);
+					RDD::CommandBufferID recorded;
+					for (uint32_t j = 0; j < frames[frame].secondary_command_buffers_used; ++j) {
+						SecondaryCommandBuffer &secondary = frames[frame].secondary_command_buffers[j];
+						if (secondary.command_index != command_index) {
+							continue;
+						}
+						if (secondary.task != WorkerThreadPool::INVALID_TASK_ID) {
+							WorkerThreadPool::get_singleton()->wait_for_task_completion(secondary.task);
+							secondary.task = WorkerThreadPool::INVALID_TASK_ID;
+						}
+						if (secondary.recorded && secondary.render_pass == render_pass && secondary.framebuffer == framebuffer) {
+							recorded = secondary.command_buffer;
+							frames[frame].worker_lists++;
+						}
+						break;
+					}
+					driver->command_begin_render_pass(r_command_buffer, render_pass, framebuffer,
+							recorded ? RDD::COMMAND_BUFFER_TYPE_SECONDARY : draw_list_command->command_buffer_type, draw_list_command->region, clear_values);
+					if (recorded) {
+						driver->command_buffer_execute_secondary(r_command_buffer, recorded);
+					} else {
+						_run_draw_list_command(r_command_buffer, draw_list_command->instruction_data(), draw_list_command->instruction_data_size);
+					}
 					driver->command_end_render_pass(r_command_buffer);
 				}
 			} break;
@@ -1790,7 +2019,9 @@ void RenderingDeviceGraph::initialize(RDD *p_driver, RenderPassCreationFunction 
 		for (uint32_t j = 0; j < p_secondary_command_buffers_per_frame; j++) {
 			SecondaryCommandBuffer &secondary = frames[i].secondary_command_buffers[j];
 			secondary.command_pool = driver->command_pool_create(p_secondary_command_queue_family, RDD::COMMAND_BUFFER_TYPE_SECONDARY);
-			secondary.command_buffer = driver->command_buffer_create(secondary.command_pool);
+			if (secondary.command_pool) {
+				secondary.command_buffer = driver->command_buffer_create(secondary.command_pool);
+			}
 			secondary.task = WorkerThreadPool::INVALID_TASK_ID;
 		}
 	}
@@ -1807,7 +2038,22 @@ void RenderingDeviceGraph::finalize() {
 		_wait_for_secondary_command_buffer_tasks();
 	}
 
+	if (!frames.is_empty() && frames[0].fork.queue) {
+		driver->command_queue_free(frames[0].fork.queue);
+	}
 	for (Frame &f : frames) {
+		if (f.fork.pool) {
+			driver->command_pool_free(f.fork.pool);
+		}
+		if (f.fork.ready) {
+			driver->semaphore_free(f.fork.ready);
+		}
+		if (f.fork.done) {
+			driver->semaphore_free(f.fork.done);
+		}
+		if (f.fork.timestamps) {
+			driver->timestamp_query_pool_free(f.fork.timestamps);
+		}
 		for (SecondaryCommandBuffer &secondary : f.secondary_command_buffers) {
 			if (secondary.command_pool.id != 0) {
 				driver->command_pool_free(secondary.command_pool);
@@ -1818,7 +2064,45 @@ void RenderingDeviceGraph::finalize() {
 	frames.clear();
 }
 
-void RenderingDeviceGraph::begin() {
+void RenderingDeviceGraph::begin(uint32_t p_frame) {
+	// The device has waited on this exact slot, including flushes and frames
+	// that submitted no graph commands. Independent rotation is unsafe here.
+	frame = p_frame;
+	Frame &current = frames[frame];
+	current.previous = {};
+	current.previous.worker_lists = current.worker_lists;
+	for (uint32_t i = 0; i < current.secondary_command_buffers_used; ++i) {
+		const SecondaryCommandBuffer &worker = current.secondary_command_buffers[i];
+		if (!worker.recorded) {
+			continue;
+		}
+		bool unique = true;
+		for (uint32_t j = 0; j < i; ++j) {
+			unique &= worker.worker_thread != current.secondary_command_buffers[j].worker_thread;
+		}
+		current.previous.worker_threads += unique;
+	}
+	current.worker_lists = 0;
+	ComputeFork &fork = current.fork;
+	current.previous.async_submitted = fork.submitted;
+	if (fork.submitted && fork.timestamps) {
+		uint64_t ticks[4] = {};
+		driver->timestamp_query_pool_get_results(fork.timestamps, 4, ticks);
+		for (uint64_t &tick : ticks) {
+			tick = driver->timestamp_query_result_to_time(tick);
+		}
+		if (ticks[0] && ticks[2] && ticks[1] >= ticks[0] && ticks[3] >= ticks[2]) {
+			current.previous.compute_ns = ticks[1] - ticks[0];
+			current.previous.graphics_ns = ticks[3] - ticks[2];
+			const uint64_t start = MAX(ticks[0], ticks[2]);
+			const uint64_t finish = MIN(ticks[1], ticks[3]);
+			current.previous.overlap_ns = finish > start ? finish - start : 0;
+		}
+	}
+	fork.submitted = false;
+	fork.prefix = UINT32_MAX;
+	fork.pending = false;
+	fork.ready_to_record = false;
 	command_data.clear();
 	command_data_offsets.clear();
 	command_normalization_barriers.clear();
@@ -2791,7 +3075,7 @@ void RenderingDeviceGraph::end(bool p_reorder_commands, bool p_full_barriers, RD
 		}
 	}
 
-	_wait_for_secondary_command_buffer_tasks();
+	_prepare_secondary_commands();
 
 	if (command_count > 0) {
 		int32_t current_label_index = -1;
@@ -2832,8 +3116,7 @@ void RenderingDeviceGraph::end(bool p_reorder_commands, bool p_full_barriers, RD
 					RecordedCommandSort *level_command_ptr = &commands_sorted[current_level_start];
 					uint32_t level_command_count = i - current_level_start;
 					_boost_priority_for_render_commands(level_command_ptr, level_command_count, boosted_priority);
-					_group_barriers_for_render_commands(r_command_buffer, level_command_ptr, level_command_count, p_full_barriers);
-					_run_render_commands(current_level, level_command_ptr, level_command_count, r_command_buffer, r_command_buffer_pool, current_label_index, current_label_level);
+					_run_level(p_full_barriers, current_level, level_command_ptr, level_command_count, r_command_buffer, r_command_buffer_pool, current_label_index, current_label_level);
 					current_level = commands_sorted[i].level;
 					current_level_start = i;
 				}
@@ -2842,8 +3125,7 @@ void RenderingDeviceGraph::end(bool p_reorder_commands, bool p_full_barriers, RD
 			RecordedCommandSort *level_command_ptr = &commands_sorted[current_level_start];
 			uint32_t level_command_count = command_count - current_level_start;
 			_boost_priority_for_render_commands(level_command_ptr, level_command_count, boosted_priority);
-			_group_barriers_for_render_commands(r_command_buffer, level_command_ptr, level_command_count, p_full_barriers);
-			_run_render_commands(current_level, level_command_ptr, level_command_count, r_command_buffer, r_command_buffer_pool, current_label_index, current_label_level);
+			_run_level(p_full_barriers, current_level, level_command_ptr, level_command_count, r_command_buffer, r_command_buffer_pool, current_label_index, current_label_level);
 
 #if PRINT_RENDER_GRAPH
 			print_line("COMMANDS", command_count, "LEVELS", current_level + 1);
@@ -2865,8 +3147,7 @@ void RenderingDeviceGraph::end(bool p_reorder_commands, bool p_full_barriers, RD
 #endif
 	}
 
-	// Advance the frame counter. It's not necessary to do this if no commands are recorded because that means no secondary command buffers were used.
-	frame = (frame + 1) % frames.size();
+	_wait_for_secondary_command_buffer_tasks();
 }
 
 #if PRINT_RESOURCE_TRACKER_TOTAL

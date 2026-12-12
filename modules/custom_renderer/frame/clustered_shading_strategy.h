@@ -66,6 +66,7 @@ struct ClusteredFramePasses {
 	ResourceHandle depth;
 	ResourceHandle lighting_camera;
 	PassHandle command_pass;
+	FrameGraph::PassBuilder async_clusters;
 	ResourceHandle lit_color;
 	ResourceHandle scene_color;
 	ResourceHandle scene_records;

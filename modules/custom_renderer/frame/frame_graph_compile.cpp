@@ -727,6 +727,40 @@ void FrameGraph::_name_resource(const String &p_name, RID p_rid) const {
 	}
 }
 
+void FrameGraph::_assign_queues() {
+	// An explicit async request can overlap only the adjacent, independent
+	// raster pass. Honor logical, external and pooled aliases before asking RD.
+	for (uint32_t i = 0; i + 1 < schedule.size(); ++i) {
+		ScheduleEntry &entry = schedule[i];
+		const PassRecord &compute = passes[entry.pass.index];
+		if (compute.kind != PASS_ASYNC_COMPUTE || !compute.record) {
+			continue;
+		}
+		const PassRecord &raster = passes[schedule[i + 1].pass.index];
+		if (raster.kind != PASS_RASTER || !raster.record || raster.subpass_count != 1 ||
+				raster.anchor == ANCHOR_PRESENT || raster.dependencies.has(entry.pass)) {
+			continue;
+		}
+		auto conflicts = [&](const LocalVector<PassAccess> &a, const LocalVector<PassAccess> &b) {
+			for (const auto &left : a) {
+				const auto &x = resources[left.resource.index];
+				for (const auto &right : b) {
+					const auto &y = resources[right.resource.index];
+					if (left.resource == right.resource ||
+							(x.pool_index != UINT32_MAX && x.pool_index == y.pool_index) ||
+							(x.external_rid.is_valid() && x.external_rid == y.external_rid) ||
+							(x.history_owner && x.history_owner == y.history_owner && x.name == y.name)) {
+						return true;
+					}
+				}
+			}
+			return false;
+		};
+		entry.overlap_next = !conflicts(compute.writes, raster.reads) &&
+				!conflicts(compute.writes, raster.writes) && !conflicts(compute.reads, raster.writes);
+	}
+}
+
 bool FrameGraph::compile(String &r_error) {
 	ERR_FAIL_COND_V_MSG(!frame_open, false, "compile: the call is not open.");
 
@@ -805,6 +839,7 @@ bool FrameGraph::compile(String &r_error) {
 	}
 	_assign_lifetimes();
 	_assign_pool();
+	_assign_queues();
 
 	for (const RemovedPass &skipped : skipped_passes) {
 		removed_passes.push_back(skipped);

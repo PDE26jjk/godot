@@ -830,11 +830,46 @@ private:
 		RDD::RenderPassID render_pass;
 		RDD::FramebufferID framebuffer;
 		WorkerThreadPool::TaskID task;
+		uint32_t command_index = 0;
+		bool recorded = false;
+		uint64_t worker_thread = 0;
 	};
 
+public:
+	// A fork is submitted between two ordinary graphics command buffers. The
+	// graphics frame fence covers both queues after the semaphore join.
+	struct ComputeFork {
+		RDD::CommandPoolID pool;
+		bool buffers_only = true;
+		RDD::CommandQueueID queue;
+		RDD::CommandBufferID buffer;
+		RDD::SemaphoreID ready;
+		RDD::SemaphoreID done;
+		RDD::QueryPoolID timestamps;
+		uint32_t prefix = UINT32_MAX;
+		uint32_t compute_index = UINT32_MAX;
+		uint32_t draw_index = UINT32_MAX;
+		bool pending = false;
+		bool submitted = false;
+		bool ready_to_record = false;
+	};
+
+	struct SchedulingStats {
+		uint32_t worker_lists = 0;
+		uint32_t worker_threads = 0;
+		bool async_submitted = false;
+		uint64_t overlap_ns = 0;
+		uint64_t graphics_ns = 0;
+		uint64_t compute_ns = 0;
+	};
+
+private:
 	struct Frame {
 		TightLocalVector<SecondaryCommandBuffer> secondary_command_buffers;
 		uint32_t secondary_command_buffers_used = 0;
+		ComputeFork fork;
+		SchedulingStats previous;
+		uint32_t worker_lists = 0;
 	};
 
 	RDD *driver = nullptr;
@@ -902,7 +937,10 @@ private:
 	void _run_raytracing_list_command(RDD::CommandBufferID p_command_buffer, const uint8_t *p_instruction_data, uint32_t p_instruction_data_size);
 	void _run_draw_list_command(RDD::CommandBufferID p_command_buffer, const uint8_t *p_instruction_data, uint32_t p_instruction_data_size);
 	void _add_draw_list_begin(FramebufferCache *p_framebuffer_cache, RDD::RenderPassID p_render_pass, RDD::FramebufferID p_framebuffer, Rect2i p_region, VectorView<AttachmentOperation> p_attachment_operations, VectorView<RDD::RenderPassClearValue> p_attachment_clear_values, BitField<RDD::PipelineStageBits> p_stages, uint32_t p_breadcrumb, bool p_split_cmd_buffer);
-	void _run_secondary_command_buffer_task(const SecondaryCommandBuffer *p_secondary);
+	void _run_secondary_command_buffer_task(SecondaryCommandBuffer *p_secondary);
+	void _prepare_secondary_commands();
+	void _run_level(bool p_full_barriers, int32_t p_level, const RecordedCommandSort *p_commands, uint32_t p_count,
+			RDD::CommandBufferID &r_buffer, CommandBufferPool &r_pool, int32_t &r_label, int32_t &r_label_level);
 	void _wait_for_secondary_command_buffer_tasks();
 	void _run_render_commands(int32_t p_level, const RecordedCommandSort *p_sorted_commands, uint32_t p_sorted_commands_count, RDD::CommandBufferID &r_command_buffer, CommandBufferPool &r_command_buffer_pool, int32_t &r_current_label_index, int32_t &r_current_label_level);
 	void _run_label_command_change(RDD::CommandBufferID p_command_buffer, int32_t p_new_label_index, int32_t p_new_level, bool p_ignore_previous_value, bool p_use_label_for_empty, const RecordedCommandSort *p_sorted_commands, uint32_t p_sorted_commands_count, int32_t &r_current_label_index, int32_t &r_current_label_level);
@@ -918,7 +956,13 @@ public:
 	~RenderingDeviceGraph();
 	void initialize(RDD *p_driver, RenderPassCreationFunction p_render_pass_creation_function, uint32_t p_frame_count, RDD::CommandQueueFamilyID p_secondary_command_queue_family, uint32_t p_secondary_command_buffers_per_frame);
 	void finalize();
-	void begin();
+	void begin(uint32_t p_frame);
+	bool request_secondary();
+	void configure_compute_queue(RDD::CommandQueueID p_queue, RDD::CommandQueueFamilyID p_family);
+	bool begin_compute_overlap();
+	bool end_compute_overlap();
+	ComputeFork &get_compute_fork(uint32_t p_frame) { return frames[p_frame].fork; }
+	SchedulingStats get_previous_scheduling_stats() const { return frames[frame].previous; }
 	void add_blas_build(RDD::AccelerationStructureID p_blas, RDD::BufferID p_scratch_buffer, ResourceTracker *p_dst_tracker, VectorView<ResourceTracker *> p_src_trackers);
 	void add_tlas_build(RDD::AccelerationStructureID p_tlas, RDD::BufferID p_scratch_buffer, RDD::BufferID p_instance_buffer, uint32_t p_instance_offset, uint32_t p_instance_count, ResourceTracker *p_dst_tracker, VectorView<ResourceTracker *> p_src_trackers);
 	void add_buffer_clear(RDD::BufferID p_dst, ResourceTracker *p_dst_tracker, uint32_t p_offset, uint32_t p_size);

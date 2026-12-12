@@ -77,6 +77,10 @@ void DeferredLightingFeature::add_passes(FrameGraph &p_graph, SceneContext &p_sc
 	if (p_graph.should_dump()) {
 		shadows.describe(get_name(), "Refresh shadow view data after shadow-map rendering");
 	}
+	if (passes.async_clusters.is_valid()) {
+		// Finish camera writes before forking the cluster and surface lists.
+		passes.async_clusters.depends_on(shadows.get_handle());
+	}
 	shadows.write(shadow_views);
 	passes.lighting_camera = camera;
 	shadows.write(camera);

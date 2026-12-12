@@ -1583,6 +1583,12 @@ public:
 	DrawListID draw_list_switch_to_next_pass();
 
 	void draw_list_end();
+	// Finish the current list and request native recording on a worker. Public
+	// RD calls and resource resolution still belong to the rendering thread.
+	bool draw_list_end_parallel();
+	bool begin_compute_overlap();
+	bool end_compute_overlap();
+	RenderingDeviceGraph::SchedulingStats get_previous_scheduling_stats() const;
 
 private:
 	/**************************/

@@ -2045,6 +2045,22 @@ RDD::BufferID RenderingDeviceDriverVulkan::buffer_create(uint64_t p_size, BitFie
 	create_info.size = p_size;
 	create_info.usage = p_usage & ~BUFFER_USAGE_DYNAMIC_PERSISTENT_BIT;
 	create_info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+	// Only buffer-only compute lists are eligible for the separate family.
+	// Include transfer workers, which may initialize the same allocations.
+	static const bool allow_async = OS::get_singleton()->get_environment("GODOT_RD_ASYNC_COMPUTE") == "1";
+	LocalVector<uint32_t> families;
+	if (allow_async && (create_info.usage & (VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT))) {
+		for (uint32_t i = 0; i < queue_families.size(); ++i) {
+			if (!queue_families[i].is_empty()) {
+				families.push_back(i);
+			}
+		}
+		if (families.size() > 1) {
+			create_info.sharingMode = VK_SHARING_MODE_CONCURRENT;
+			create_info.queueFamilyIndexCount = families.size();
+			create_info.pQueueFamilyIndices = families.ptr();
+		}
+	}
 
 	VmaMemoryUsage vma_usage = VMA_MEMORY_USAGE_UNKNOWN;
 	uint32_t vma_flags_to_remove = 0;

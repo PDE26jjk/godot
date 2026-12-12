@@ -368,6 +368,7 @@ public:
 		PassHandle pass;
 		uint32_t order = 0;
 		bool executed = false;
+		bool overlap_next = false;
 		uint64_t record_usec = 0;
 	};
 
@@ -631,6 +632,7 @@ private:
 	bool _order_passes(String &r_error);
 	void _cull_passes();
 	void _assign_lifetimes();
+	void _assign_queues();
 	void _merge_color_passes();
 	void _assign_pool();
 	// Fills a slot with the identity of one resource. The RID is created later, on
